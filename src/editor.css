@@ -369,7 +369,7 @@ aside {
 .inspector-head button.delete:hover:not(:disabled) { background: var(--fail); color: var(--red); }
 aside label, aside h3, .codex-dialog label { display: block; margin: 0 0 18px; font-weight: 600; font-size: 13px; color: var(--text); }
 aside h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-aside input, aside textarea, .codex-dialog :is(input:not([type=checkbox]), textarea, select) {
+aside input, aside label textarea, .codex-dialog :is(input:not([type=checkbox]), textarea, select) {
   display: block;
   width: 100%;
   margin-top: 8px;
@@ -382,7 +382,7 @@ aside input, aside textarea, .codex-dialog :is(input:not([type=checkbox]), texta
   border-radius: 8px;
   line-height: 1.5;
 }
-aside textarea { min-height: 114px; height: 19vh; resize: vertical; }
+aside label textarea { min-height: 114px; height: 19vh; resize: vertical; }
 aside section { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 19px; }
 .output {
   cursor: text;

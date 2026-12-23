@@ -55,6 +55,7 @@ export const example: Graph = {
 }
 
 export type PromptSource = { canvasId: string; chatId?: never } | { chatId: string; canvasId?: never }
+export type SteerTarget = { chatId: string } | { canvasId: string; nodeId: string }
 export type PromptRequest = PromptSource & { id: number; prompt: CodexPrompt }
 export type Progress = {
   nodeId: string
@@ -100,6 +101,8 @@ export interface Graphit {
   listModels(projectId: string): Promise<ModelCatalog>
   sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[]): Promise<string>
   closeChat(chatId: string): Promise<void>
+  steer(steerId: string, message: string, mentions?: Mention[]): Promise<void>
+  onSteerReady(callback: (target: SteerTarget, steerId: string) => void): () => void
   answerPrompt(id: number, answer: CodexAnswer | null): Promise<void>
   onPrompt(callback: (request: PromptRequest | null) => void): () => void
   onProgress(callback: (event: Progress, canvasId: string, graph?: Graph) => void): () => void

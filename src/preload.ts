@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { Activity, ChatProgress, Graph, Graphit, Progress, PromptRequest } from './shared'
+import type { Activity, ChatProgress, Graph, Graphit, Progress, PromptRequest, SteerTarget } from './shared'
 
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   const result = await ipcRenderer.invoke(channel, ...args)
@@ -20,6 +20,12 @@ const graphit: Graphit = {
   sendChat: (chatId, projectId, message, settings, mentions) =>
     invoke('send-chat', chatId, projectId, message, settings, mentions),
   closeChat: (chatId) => invoke('close-chat', chatId),
+  steer: (steerId, message, mentions) => invoke('steer', steerId, message, mentions),
+  onSteerReady(callback) {
+    const receive = (_event: IpcRendererEvent, target: SteerTarget, steerId: string) => callback(target, steerId)
+    ipcRenderer.on('steer-ready', receive)
+    return () => ipcRenderer.removeListener('steer-ready', receive)
+  },
   answerPrompt: (id, answer) => invoke('answer-prompt', id, answer),
   onPrompt(callback) {
     const receive = (_event: IpcRendererEvent, request: PromptRequest | null) => callback(request)

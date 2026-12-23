@@ -3,11 +3,12 @@ import { Check, CircleAlert, Flag, LoaderCircle, RotateCcw, SquareTerminal, Tras
 import { AgentReply } from './agent-reply'
 import { Status } from './canvas'
 import type { Draft } from './canvas-mentions'
+import { ChatComposer, type ComposerState } from './chat-composer'
 import { useMentionPicker, type MentionSource } from './mention-picker'
 import { ModelSettingsButton } from './model-settings'
 import { startNodeId } from './plan'
 import type { Activity, Progress, Step } from './shared'
-import type { Document } from './workspace'
+import type { Document, NodeProgress } from './workspace'
 
 function Close({ onClick }: { onClick: () => void }) {
   return <button onClick={onClick} title="Close" aria-label="Close"><X /></button>
@@ -78,7 +79,8 @@ export function ActivityPanel({ doc, results, select, close }: ActivityProps) {
 
 type InspectorProps = {
   node: Step
-  event?: Progress
+  event?: NodeProgress
+  changeComposer?: (turn: NodeProgress, state: ComposerState, accepted?: string) => void
   activity: Activity[]
   locked: boolean
   source: MentionSource
@@ -89,7 +91,8 @@ type InspectorProps = {
   retry?: () => void
 }
 
-export function Inspector({ node, event, activity, locked, source, update, close, remove, start, retry }: InspectorProps) {
+export function Inspector({ node, event, activity, locked, source, changeComposer,
+  update, close, remove, start, retry }: InspectorProps) {
   function updateDraft(field: 'title' | 'instruction', draft: Draft) {
     const updated = { ...node, [field]: draft.text }
     const mentions = { ...node.mentions }
@@ -144,6 +147,14 @@ export function Inspector({ node, event, activity, locked, source, update, close
         <section aria-live="polite">
           <h3><Status event={event} />{event.status === 'failed' ? 'Error'
             : event.status === 'running' ? 'Running' : event.status === 'stopped' ? 'Stopped' : 'Output'}</h3>
+          {event.guidance?.map((text, index) => <div key={index} className="output user">{text}</div>)}
+          {event.status === 'running' && changeComposer && (
+            <ChatComposer {...source} excludeNodeId={node.id} steerId={event.steerId}
+              state={event.composer} change={(state, text) => changeComposer(event, state, text)} />
+          )}
+          {event.status !== 'running' && event.composer?.error && (
+            <div className="output composer-error" role="alert">{event.composer.error}{'\n'}{event.composer.text}</div>
+          )}
           {event.output && (
             <div className="output">
               {event.status === 'completed' ? <AgentReply text={event.output} /> : event.output}

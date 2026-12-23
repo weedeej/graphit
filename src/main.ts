@@ -1,16 +1,17 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { chatPrompt, validRanges } from './canvas-mentions'
-import { createChat, listModels } from './codex'
+import { chatPrompt, validRanges, type Draft } from './canvas-mentions'
+import { createChat, listModels, type Live } from './codex'
 import { createResponder, type CodexAnswer } from './codex-request'
 import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
 import { runGraph } from './runner'
-import type { Activity, Progress, PromptRequest, PromptSource, RunMode } from './shared'
+import type { Activity, Mention, Progress, PromptRequest, PromptSource, RunMode, SteerTarget } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
 declare const GRAPHIT_SOURCE_ROOT: string
@@ -151,6 +152,38 @@ function openCanvas() {
       if (waiting.length === 1) displayPrompt()
     }))
   }
+  const steers = new Map<string, (draft: Draft) => Promise<void>>()
+  function liveTurn(projectId: string, target: SteerTarget, mentions: Mention[]) {
+    const source = 'canvasId' in target ? target : undefined
+    const turn: Live = {
+      call: live.forMentions(projectId, mentions, source),
+      onSteer(steer) {
+        const unregister = source && live.register(source.canvasId, source.nodeId, steer)
+        const steerId = randomUUID()
+        steers.set(steerId, async draft => {
+          await steer(chatPrompt(draft, store.data.canvases, projectId))
+          // Only confirmed user messages can extend this turn's canvas access.
+          if (draft.mentions.length) {
+            mentions = mentions.concat(draft.mentions)
+            turn.call = live.forMentions(projectId, mentions, source)
+          }
+        })
+        send('steer-ready', target, steerId)
+        return () => {
+          steers.delete(steerId)
+          unregister?.()
+        }
+      },
+    }
+    return turn
+  }
+  handle('steer', (steerId, message, mentions) => {
+    const steer = typeof steerId === 'string' && steers.get(steerId)
+    if (!steer) throw new Error('This turn is no longer running.')
+    if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a message.')
+    if (!validRanges(message, mentions)) throw new Error('Invalid message mentions.')
+    return steer({ text: message, mentions: mentions ?? [] })
+  })
   handle('run', async (graph, id, requestedMode) => {
     const { id: canvasId, projectId } = store.canvas(id)
     if (runs.has(canvasId)) throw new Error('This canvas is already running.')
@@ -172,7 +205,10 @@ function openCanvas() {
     }
     const respond = responder({ canvasId }, controller.signal)
     try {
-      const mentionContext = { projectId, canvases: store.data.canvases, canvasId, live }
+      const mentionContext = {
+        projectId, canvases: store.data.canvases,
+        live: (nodeId: string, mentions: Mention[]) => liveTurn(projectId, { canvasId, nodeId }, mentions),
+      }
       await runGraph(graph, folder, emit, controller.signal, respond, { mode, progress, onActivity, mentionContext })
     } finally {
       controller.abort()
@@ -226,7 +262,7 @@ function openCanvas() {
       chat.busy = true
       const draft = { text: message, mentions: mentions ?? [] }
       const prompt = chatPrompt(draft, store.data.canvases, projectId)
-      const reply = await chat.session.send(prompt, settings, live.forMentions(projectId, draft.mentions))
+      const reply = await chat.session.send(prompt, settings, liveTurn(projectId, { chatId }, draft.mentions))
       controller.signal.throwIfAborted()
       chat.busy = false
       return reply

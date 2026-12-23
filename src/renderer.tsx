@@ -216,6 +216,8 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
         {selected && (
           <Inspector key={selected.id} node={selected} event={results.get(selected.id)} locked={busy}
             source={{ workspace, projectId: doc.projectId, canvasName }}
+            changeComposer={busy && !stopping
+              ? (turn, state, text) => workspace.changeComposer(id, turn, state, text) : undefined}
             activity={doc.activity.filter(item => item.nodeId === selected.id)}
             close={() => select(null)} remove={remove}
             start={startNodeId(graph) !== selected.id ? () => edit({ ...graph, startId: selected.id }) : undefined}

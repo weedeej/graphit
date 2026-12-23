@@ -14,11 +14,11 @@
   min-width: 0;
   min-height: 0;
 }
-.workbench :is(.sidebar, .tabs, .activity-feed, .node-inspector, .project-list, .chat-entry, .chat-messages, .quick-chat textarea) {
+.workbench :is(.sidebar, .tabs, .activity-feed, .node-inspector, .project-list, .chat-entry, .chat-messages, .chat-composer textarea) {
   scrollbar-width: thin;
   scrollbar-color: var(--outline) transparent;
 }
-.workbench :is(.sidebar, .quick-chat, .tabs-row, .canvas-page > header, .inspector-head) button {
+.workbench :is(.sidebar, .quick-chat, .chat-composer, .tabs-row, .canvas-page > header, .inspector-head) button {
   height: 30px;
   padding-inline: 7px;
   border-radius: 6px;
@@ -153,7 +153,7 @@
   color: var(--ink);
 }
 .chat-messages > :not(:first-child) { margin-top: 10px; }
-.chat-messages .user {
+.output.user {
   width: fit-content;
   max-width: calc(100% - 16px);
   margin-left: auto;
@@ -161,8 +161,10 @@
   border-radius: 10px;
   background: var(--wash);
 }
-.chat-messages .error { color: var(--red); }
-.quick-chat form {
+.chat-messages .error, .composer-error { color: var(--red); }
+.node-inspector :is(.user, .composer-error) { margin-bottom: 10px; }
+.node-inspector .chat-composer { scroll-margin-block: 10px; }
+.chat-composer {
   display: flex;
   align-items: flex-end;
   gap: 4px;
@@ -172,8 +174,8 @@
   background: var(--panel);
   box-shadow: var(--shadow);
 }
-.quick-chat form:focus-within { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
-.quick-chat textarea {
+.chat-composer:focus-within { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+.chat-composer textarea {
   flex: 1;
   min-width: 0;
   field-sizing: content;
@@ -185,8 +187,8 @@
   color: var(--ink);
   background: transparent;
 }
-.quick-chat textarea::placeholder { color: var(--soft); }
-.quick-chat button.run { min-width: 0; }
+.chat-composer textarea::placeholder { color: var(--soft); }
+.chat-composer button.run { min-width: 0; }
 .tabs-row {
   display: flex;
   flex: none;
@@ -282,7 +284,7 @@
 .workspace-body .inspector-head { margin: -2px -5px 18px 0; }
 .workspace-body .inspector-head h2 { font-size: 15px; }
 .node-inspector label { font-size: 12px; }
-.node-inspector input, .node-inspector textarea { font-size: 13px; margin-top: 6px; }
+.node-inspector input, .node-inspector label textarea { font-size: 13px; margin-top: 6px; }
 .node-inspector h3 { font-weight: 620; }
 .node-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .node-actions button {

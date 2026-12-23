@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Selection } from './canvas'
+import type { ComposerState } from './chat-composer'
 import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
 import {
-  type CanvasDoc, type Graph, type Library, type PromptRequest, type RunMode,
+  type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
 } from './shared'
 
-export type Document = CanvasDoc & {
+// Keep drafts and acknowledged messages with the attempt when switching nodes or tabs.
+export type NodeProgress = Progress & {
+  steerId?: string
+  composer?: ComposerState
+  guidance?: string[]
+}
+
+export type Document = Omit<CanvasDoc, 'progress'> & {
+  progress: NodeProgress[]
   past: Graph[]
   future: Graph[]
   selection: Selection
@@ -96,11 +105,34 @@ export function useWorkspace(initial: Library) {
 
   useEffect(() => window.graphit.onProgress((event, id, graph) => {
     update(id, doc => {
-      const progress = [...doc.progress.filter(p => p.nodeId !== event.nodeId), event]
+      const previous = doc.progress.find(p => p.nodeId === event.nodeId)
+      const result = event.status === 'running' ? event : {
+        ...event, steerId: previous?.steerId, guidance: previous?.guidance,
+        composer: previous?.composer?.error ? previous.composer : undefined,
+      }
+      const progress = [...doc.progress.filter(p => p.nodeId !== event.nodeId), result]
       if (!graph) return { ...doc, progress }
       return { ...doc, graph, progress, past: [...doc.past, doc.graph], future: [] }
     })
   }), [update])
+
+  useEffect(() => window.graphit.onSteerReady?.((target, steerId) => {
+    if (!('canvasId' in target)) return
+    update(target.canvasId, doc => ({
+      ...doc, progress: doc.progress.map(p => p.nodeId === target.nodeId && p.status === 'running'
+        ? { ...p, steerId } : p),
+    }))
+  }), [update])
+
+  function changeComposer(id: string, turn: NodeProgress, composer: ComposerState, accepted?: string) {
+    update(id, doc => ({
+      ...doc, progress: doc.progress.map(p => {
+        if (p.nodeId !== turn.nodeId || p.steerId !== turn.steerId) return p
+        const guidance = accepted ? [...(p.guidance ?? []), accepted] : p.guidance
+        return { ...p, guidance, composer: p.status === 'running' || composer.error ? composer : undefined }
+      }),
+    }))
+  }
 
   useEffect(() => window.graphit.onActivity?.((event, id) => {
     update(id, doc => {
@@ -163,7 +195,7 @@ export function useWorkspace(initial: Library) {
 
   return {
     projects, documents, tabs, activeId, open, close, choose, choosing,
-    request, error, warn, update, interact, changeGraph, run, stop,
+    request, error, warn, update, interact, changeGraph, changeComposer, run, stop,
   }
 }
 

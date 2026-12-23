@@ -34,7 +34,7 @@ function appServer() {
   })
 }
 
-test('Quick Chat uses the clicked project, remembers follow-ups and forgets the conversation on close', async t => {
+test('Quick Chat opens above the canvas, keeps the clicked project chat when hidden and forgets it on close', async t => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-chat-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const profile = join(root, 'profile')
@@ -73,13 +73,14 @@ test('Quick Chat uses the clicked project, remembers follow-ups and forgets the 
     await showSidebar()
     const before = savedLibrary()
     const name = 'Quick Chat for Website'
-    const chat = sidebar.getByRole('region', { name })
+    const entry = sidebar.getByRole('button', { name: 'Chat for Website', exact: true })
+    const chat = page.getByRole('region', { name })
     const log = chat.getByRole('log')
     const input = chat.getByRole('textbox', { name: 'Message' })
     await button(name).click()
     await chat.waitFor()
     const lastCanvas = await sidebar.getByRole('button', { name: 'Untitled canvas' }).boundingBox()
-    assert.ok((await chat.boundingBox()).y >= lastCanvas.y + lastCanvas.height)
+    assert.ok((await entry.boundingBox()).y >= lastCanvas.y + lastCanvas.height)
     assert.ok(await active.isVisible())
 
     await input.fill('Hello')
@@ -87,10 +88,22 @@ test('Quick Chat uses the clicked project, remembers follow-ups and forgets the 
     await log.getByText('Hello', { exact: true }).waitFor()
     await log.getByText('Website heard Hello', { exact: true }).waitFor()
     await input.fill('Again')
+    await entry.click()
+    await chat.waitFor({ state: 'hidden' })
+    await entry.click()
+    await chat.waitFor()
+    assert.ok(await chat.evaluate(panel => {
+      const { x, y, width, height } = panel.getBoundingClientRect()
+      const [hit, ...behind] = document.elementsFromPoint(x + width / 2, y + height / 2)
+      return panel.contains(hit) && behind.some(element => element.role === 'application')
+    }), 'The reopened chat should receive pointer events above the canvas')
+    await log.getByText('Website heard Hello', { exact: true }).waitFor()
+    assert.equal(await input.inputValue(), 'Again')
     await input.press('Enter')
     await log.getByText('Website heard Hello then Again', { exact: true }).waitFor()
     await button('Close chat').click()
     await chat.waitFor({ state: 'hidden' })
+    await entry.waitFor({ state: 'hidden' })
     await button(name).click()
     await input.waitFor()
     assert.doesNotMatch(await log.innerText(), /Hello|Again/)

@@ -1,6 +1,7 @@
 .workbench {
   --rail: color-mix(in srgb, var(--canvas) 78%, var(--panel));
   --bar: color-mix(in srgb, var(--panel) 84%, var(--canvas));
+  --sidebar-width: clamp(216px, 17vw, 280px);
   --mono: "Cascadia Mono", Consolas, monospace;
   flex-direction: row;
   font-size: 13px;
@@ -17,17 +18,17 @@
   scrollbar-width: thin;
   scrollbar-color: var(--outline) transparent;
 }
-.workbench :is(.sidebar, .tabs-row, .canvas-page > header, .inspector-head) button {
+.workbench :is(.sidebar, .quick-chat, .tabs-row, .canvas-page > header, .inspector-head) button {
   height: 30px;
   padding-inline: 7px;
   border-radius: 6px;
 }
-.workbench :is(.sidebar, .tabs-row, .canvas-page > header) .lucide { width: 16px; height: 16px; }
-.workbench :is(.tabs-row, .canvas-page > header, .sidebar) button:focus-visible {
+.workbench :is(.sidebar, .quick-chat, .tabs-row, .canvas-page > header) .lucide { width: 16px; height: 16px; }
+.workbench :is(.tabs-row, .canvas-page > header, .sidebar, .quick-chat) button:focus-visible {
   outline-offset: -2px;
 }
 .sidebar {
-  width: clamp(216px, 17vw, 280px);
+  width: var(--sidebar-width);
   padding: 0 12px;
   border-right: 1px solid var(--line);
   color: var(--text);
@@ -78,7 +79,7 @@
   padding-left: 2px;
 }
 .project-row .project-folder[aria-expanded=true]:not(:hover) { background: transparent; }
-.project-row button[aria-pressed=true] { color: var(--accent); background: var(--wash); }
+.project-row button[aria-pressed=true], .chat-entry button[aria-expanded=true] { color: var(--accent); background: var(--wash); }
 .workbench .project-folder .lucide { color: var(--soft); }
 .workbench .project-folder .lucide:first-child { width: 14px; height: 14px; margin-right: -3px; }
 .project-canvases {
@@ -86,7 +87,7 @@
   padding-left: 8px;
   margin: 3px 0 0 12px;
 }
-.project-canvases button {
+.project-canvases button, .chat-entry button {
   width: 100%;
   padding-inline: 9px;
   justify-content: flex-start;
@@ -103,16 +104,27 @@
 .project-canvases button[aria-current]:hover:not(:disabled) { background: var(--wash); }
 .workbench .project-canvases .lucide { width: 15px; height: 15px; }
 .sidebar button span, .tab span, .activity-node span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-entry {
+  margin-inline: -12px;
+  padding: 12px;
+  border-top: 1px solid var(--line);
+}
+.quick-chat:not([hidden]) { display: flex; }
 .quick-chat {
-  display: flex;
-  flex: 1;
-  min-height: 0;
+  position: fixed;
+  z-index: 13;
+  left: calc(var(--sidebar-width) + 12px);
+  bottom: 12px;
+  width: clamp(305px, 26vw, 410px);
+  max-width: calc(100vw - var(--sidebar-width) - 24px);
+  height: 50vh;
   flex-direction: column;
   gap: 8px;
-  margin-inline: -12px;
   padding: 8px 12px 12px;
-  border-top: 1px solid var(--line);
+  border: 1px solid var(--outline);
+  border-radius: 12px;
   background: var(--bar);
+  box-shadow: var(--shadow);
 }
 .quick-chat .inspector-head { margin: 0 -5px 0 2px; gap: 8px; }
 .quick-chat .inspector-head > .lucide { color: var(--accent); }
@@ -308,8 +320,9 @@
 .no-tabs button { background: var(--panel); border: 1px solid var(--line); padding-inline: 14px; }
 .workbench .alert { z-index: 20; top: 113px; box-shadow: var(--shadow); }
 @media (max-width: 1000px) {
+  .workbench { --sidebar-width: min(270px, 85vw); }
   .sidebar-scrim { position: fixed; inset: 0; background: #10142444; z-index: 11; }
-  .sidebar { position: fixed; inset: 0 auto 0 0; width: min(270px, 85vw); z-index: 12; box-shadow: var(--shadow); }
+  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 12; box-shadow: var(--shadow); }
   .canvas-page > header { padding-inline: 10px 13px; gap: 2px; }
   .canvas-page .activity-toggle span { display: none; }
   .canvas-page header i { margin-inline: 5px; }

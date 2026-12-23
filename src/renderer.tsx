@@ -251,6 +251,7 @@ function App({ initial }: { initial: Library }) {
         event.preventDefault()
         setVisible(false)
       }
+      if (event.target instanceof Element && event.target.closest('.quick-chat, .chat-entry')) event.stopPropagation()
     }}>
       <Sidebar {...navigation} chat={chat} setChat={setChat} />
       <div className="work-area">

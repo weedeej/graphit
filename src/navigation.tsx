@@ -36,7 +36,7 @@ function SidebarToggle({ visible, toggle }: Pick<NavigationProps, 'visible' | 't
   return <button title={label} aria-label={label} onClick={toggle}><PanelLeft /></button>
 }
 
-export type Chat = { id: string; project: Project }
+export type Chat = { id: string; project: Project; expanded: boolean }
 type ChatMessage = { role: 'user' | 'agent' | 'error'; text: string }
 type ChatProps = {
   chat: Chat
@@ -58,6 +58,10 @@ function QuickChat({ chat, input, visible, close, warn }: ChatProps) {
   useEffect(() => () => {
     window.graphit.closeChat(id).catch(e => warn(message(e)))
   }, [id, warn])
+
+  useLayoutEffect(() => {
+    if (visible) input.current?.focus()
+  }, [visible, input])
 
   useLayoutEffect(() => {
     const element = log.current!
@@ -92,7 +96,7 @@ function QuickChat({ chat, input, visible, close, warn }: ChatProps) {
   }
 
   return (
-    <section className="quick-chat" aria-label={'Quick Chat for ' + label}>
+    <section id="quick-chat" className="quick-chat" aria-label={'Quick Chat for ' + label} hidden={!visible}>
       <div className="inspector-head">
         <MessageCircleMore />
         <h2 title={project.folder}>{label}</h2>
@@ -110,7 +114,7 @@ function QuickChat({ chat, input, visible, close, warn }: ChatProps) {
         {waiting && <span className="status running" role="status" aria-label="Waiting for reply"><LoaderCircle /></span>}
       </div>
       <form onSubmit={event => { event.preventDefault(); void send() }}>
-        <textarea ref={input} autoFocus aria-label="Message" placeholder="Message" rows={1}
+        <textarea ref={input} aria-label="Message" placeholder="Message" rows={1}
           value={draft} onChange={event => setDraft(event.target.value)}
           onKeyDown={event => {
             if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
@@ -177,8 +181,9 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chat, se
                   <button title="Quick Chat" aria-label={'Quick Chat for ' + label}
                     aria-pressed={chat?.project.id === id}
                     onClick={() => {
-                      if (chat?.project.id === id) chatInput.current?.focus()
-                      else setChat({ id: crypto.randomUUID(), project })
+                      if (chat?.project.id !== id) setChat({ id: crypto.randomUUID(), project, expanded: true })
+                      else if (!chat.expanded) setChat({ ...chat, expanded: true })
+                      else chatInput.current?.focus()
                     }}>
                     <MessageCircleMore />
                   </button>
@@ -201,9 +206,18 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chat, se
             )
           })}
         </div>
-        {chat && <QuickChat key={chat.id} chat={chat} input={chatInput} visible={visible}
-          close={() => setChat()} warn={workspace.warn} />}
+        {chat && (
+          <div className="chat-entry">
+            <button title={chat.project.folder} aria-label={'Chat for ' + folderName(chat.project.folder)}
+              aria-expanded={chat.expanded} aria-controls="quick-chat"
+              onClick={() => setChat({ ...chat, expanded: !chat.expanded })}>
+              <MessageCircleMore /><span>{folderName(chat.project.folder)}</span>
+            </button>
+          </div>
+        )}
       </nav>
+      {chat && <QuickChat key={chat.id} chat={chat} input={chatInput} visible={visible && chat.expanded}
+        close={() => setChat()} warn={workspace.warn} />}
     </>
   )
 }

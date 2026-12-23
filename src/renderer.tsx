@@ -8,9 +8,9 @@ import {
 import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
 import './editor.css'
-import { Canvas, fitOptions, sameEdge, Status } from './canvas'
+import { Canvas, fitOptions, sameEdge, Status, type Selection } from './canvas'
 import { executionOrder } from './plan'
-import { example, type Access, type Edge, type Graph, type Progress, type Step } from './shared'
+import { example, type Access, type Graph, type Progress, type Step } from './shared'
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error)
@@ -57,7 +57,6 @@ function Inspector({ node, event, locked, update, close, remove }: InspectorProp
 
 const modes = { 'read-only': 'Read-only', 'workspace-write': 'File write' }
 type History = { past: Graph[]; current: Graph; future: Graph[] }
-type Selection = string | Edge | null
 
 function Editor({ workspace: initialWorkspace, initial }: { workspace: string; initial: Graph }) {
   const [workspace, setWorkspace] = useState(initialWorkspace)
@@ -130,12 +129,13 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
 
   function remove() {
     if (!selection || busy) return
+    const target = typeof selection === 'string' ? new Set([selection]) : selection
     edit({
       ...graph,
-      nodes: graph.nodes.filter((n) => n.id !== selection),
-      edges: graph.edges.filter((e) => typeof selection === 'string'
-        ? e.source !== selection && e.target !== selection
-        : !sameEdge(e, selection)),
+      nodes: target instanceof Set ? graph.nodes.filter((n) => !target.has(n.id)) : graph.nodes,
+      edges: graph.edges.filter((e) => target instanceof Set
+        ? !target.has(e.source) && !target.has(e.target)
+        : !sameEdge(e, target)),
     })
     select(null)
   }

@@ -146,7 +146,16 @@ button.run.stop:hover:not(:disabled) { background: #bc2841; }
 button.run svg { width: 15px; }
 .workspace-body { flex: 1; min-height: 0; display: flex; }
 .canvas { flex: 1; min-width: 0; position: relative; }
-.react-flow { background-color: var(--canvas); --xy-node-border-radius: 15px; }
+.react-flow {
+  background-color: var(--canvas);
+  --xy-node-border-radius: 15px;
+  --xy-selection-background-color: color-mix(in srgb, var(--focus) 10%, transparent);
+  --xy-selection-border: 1px solid var(--focus);
+}
+.react-flow__pane.selection { cursor: crosshair; }
+/* Keep selected nodes clickable and let Space-drag reach the pane even over a node. */
+.react-flow__nodesselection-rect { display: none; }
+.react-flow__pane.draggable .react-flow__viewport * { pointer-events: none !important; }
 .react-flow__attribution { background-color: transparent; }
 .react-flow__attribution a { color: var(--soft); }
 .react-flow__node:focus-visible { outline: 2px solid var(--focus); outline-offset: 5px; border-radius: 15px; }

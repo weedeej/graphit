@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Background, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow,
-  getBezierPath, useReactFlow, useViewport,
+  Background, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, SelectionMode,
+  getBezierPath, useReactFlow, useStore, useViewport,
   type Edge as FlowEdge, type EdgeProps, type Node, type NodeProps, type Viewport, type XYPosition,
 } from '@xyflow/react'
 import {
@@ -69,12 +69,19 @@ const edgeTypes = { wire: Connection }
 
 export const sameEdge = (a: Edge, b: Edge) => a.source === b.source && a.target === b.target
 
+// Clicks open the inspector. A marquee selects nodes without resizing the canvas.
+export type Selection = string | Set<string> | Edge | null
+
+function positions(nodes: TaskNode[]) {
+  return new Map(nodes.map(({ id, position }) => [id, position]))
+}
+
 type Props = {
   graph: Graph
   events: Map<string, Progress>
   locked: boolean
-  selection: string | Edge | null
-  select: (selection: Props['selection']) => void
+  selection: Selection
+  select: (selection: Selection) => void
   edit: (graph: Graph) => void
   undo?: () => void
   redo?: () => void
@@ -100,21 +107,21 @@ export function Canvas({ graph, events, locked, selection, select, edit, undo, r
   const frame = useRef<HTMLDivElement>(null)
   const previousView = useRef<Viewport | null>(null)
   const flow = useReactFlow()
-  const [drag, setDrag] = useState<{ id: string; position: XYPosition }>()
+  const [drag, setDrag] = useState<Map<string, XYPosition>>()
   const order = useMemo(() => executionOrder(graph), [graph])
   const selectedId = typeof selection === 'string' ? selection : undefined
   const nodes: TaskNode[] = graph.nodes.map((step) => ({
     id: step.id,
     type: 'task',
     width, height,
-    selected: step.id === selectedId,
-    position: drag?.id === step.id ? drag.position : { x: step.x, y: step.y },
+    selected: selection instanceof Set ? selection.has(step.id) : step.id === selectedId,
+    position: drag?.get(step.id) ?? { x: step.x, y: step.y },
     data: { step, number: order.indexOf(step) + 1, event: events.get(step.id) },
     ariaLabel: step.title.trim() || 'Untitled node',
     ariaRole: 'button',
   }))
   const edges: Wire[] = graph.edges.map((edge) => {
-    const selected = !!selection && typeof selection !== 'string' && sameEdge(selection, edge)
+    const selected = !!selection && typeof selection !== 'string' && !(selection instanceof Set) && sameEdge(selection, edge)
     const from = events.get(edge.source)?.status
     const to = events.get(edge.target)?.status
     const active = from === 'completed' && to === 'running'
@@ -126,6 +133,23 @@ export function Canvas({ graph, events, locked, selection, select, edit, undo, r
       markerEnd: { type: MarkerType.ArrowClosed, color, markerUnits: 'userSpaceOnUse', width: 16, height: 16 },
     }
   })
+
+  // Read the full box because React Flow can omit selection changes for repeated marquees.
+  const marquee = useStore(({ userSelectionActive, userSelectionRect: box, transform }) => {
+    if (!userSelectionActive || !box) return null
+    if (!box.width || !box.height) return []
+    const [x, y, zoom] = transform
+    return flow.getIntersectingNodes({
+      x: (box.x - x) / zoom, y: (box.y - y) / zoom,
+      width: box.width / zoom, height: box.height / zoom,
+    }).map((node) => node.id)
+  }, (a, b) => a === b || !!(a && b && a.length === b.length && a.every((id, i) => id === b[i])))
+
+  useEffect(() => {
+    if (!marquee) return
+    previousView.current = null
+    select(marquee.length ? new Set(marquee) : null)
+  }, [marquee, select])
 
   // Bring a selected node into view when the inspector opens without changing the zoom.
   useEffect(() => {
@@ -184,12 +208,15 @@ export function Canvas({ graph, events, locked, selection, select, edit, undo, r
         fitView fitViewOptions={fitOptions} minZoom={0.1} maxZoom={2.5}
         nodesConnectable={!locked} nodesDraggable={!locked}
         onMoveStart={(event) => { if (event) previousView.current = null }}
+        selectionOnDrag selectionMode={SelectionMode.Partial} autoPanOnSelection={false}
+        panOnDrag={false} panActivationKeyCode="Space"
         selectNodesOnDrag={false} deleteKeyCode={null} multiSelectionKeyCode={null}
         onNodeClick={(_, node) => select(node.id)}
-        onNodeDrag={(_, node) => setDrag({ id: node.id, position: node.position })}
-        onNodeDragStop={(_, node) => {
+        onNodeDrag={(_, _node, moved) => setDrag(positions(moved))}
+        onNodeDragStop={(_, _node, moved) => {
           setDrag(undefined)
-          edit({ ...graph, nodes: graph.nodes.map((n) => n.id === node.id ? { ...n, ...node.position } : n) })
+          const final = positions(moved)
+          edit({ ...graph, nodes: graph.nodes.map((n) => final.has(n.id) ? { ...n, ...final.get(n.id) } : n) })
         }}
         onEdgeClick={(_, edge) => !locked && select({ source: edge.source, target: edge.target })}
         onPaneClick={() => select(null)}

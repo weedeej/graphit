@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { Activity, Graph, Graphit, Progress, PromptRequest } from './shared'
+import type { Activity, ChatProgress, Graph, Graphit, Progress, PromptRequest } from './shared'
 
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   const result = await ipcRenderer.invoke(channel, ...args)
@@ -34,6 +34,11 @@ const graphit: Graphit = {
     const receive = (_event: IpcRendererEvent, activity: Activity, canvasId: string) => callback(activity, canvasId)
     ipcRenderer.on('activity', receive)
     return () => ipcRenderer.removeListener('activity', receive)
+  },
+  onChatProgress(callback) {
+    const receive = (_event: IpcRendererEvent, progress: ChatProgress, chatId: string) => callback(progress, chatId)
+    ipcRenderer.on('chat-progress', receive)
+    return () => ipcRenderer.removeListener('chat-progress', receive)
   },
 }
 

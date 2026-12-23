@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react'
 import { Check, CircleAlert, Flag, LoaderCircle, RotateCcw, SquareTerminal, Trash2, X } from 'lucide-react'
+import { AgentReply } from './agent-reply'
 import { Status } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { useMentionPicker, type MentionSource } from './mention-picker'
@@ -11,14 +12,13 @@ function Close({ onClick }: { onClick: () => void }) {
   return <button onClick={onClick} title="Close" aria-label="Close"><X /></button>
 }
 
-function Entry({ item, event }: { item: Activity; event?: Progress }) {
-  if (item.kind === 'commentary') return <div className="output commentary">{item.text}</div>
-  const running = item.status === 'running' && event?.status === 'running'
+export function ActivityEntry({ item, active }: { item: Omit<Activity, 'nodeId'>; active: boolean }) {
+  if (item.kind === 'commentary') return <div className="output commentary"><AgentReply text={item.text} /></div>
   return (
     <div className="tool-entry">
       <SquareTerminal />
       <span className="output">{item.text}</span>
-      {running && <LoaderCircle aria-label="Running" />}
+      {active && item.status === 'running' && <LoaderCircle aria-label="Running" />}
       {item.status === 'completed' && <Check aria-label="Completed" />}
       {item.status === 'failed' && <CircleAlert aria-label="Failed" />}
     </div>
@@ -66,7 +66,7 @@ export function ActivityPanel({ doc, results, select, close }: ActivityProps) {
         {activity.map((item, index) => (
           <div className="activity-item" key={JSON.stringify([item.nodeId, item.id])}>
             {item.nodeId !== activity[index - 1]?.nodeId && link(item.nodeId)}
-            <Entry item={item} event={results.get(item.nodeId)} />
+            <ActivityEntry item={item} active={results.get(item.nodeId)?.status === 'running'} />
           </div>
         ))}
         {progress.filter(event => !logged.has(event.nodeId)).map(event => link(event.nodeId))}
@@ -127,13 +127,17 @@ export function Inspector({ node, event, activity, locked, source, update, close
         <section aria-live="polite">
           <h3><Status event={event} />{event.status === 'failed' ? 'Error'
             : event.status === 'running' ? 'Running' : event.status === 'stopped' ? 'Stopped' : 'Output'}</h3>
-          {event.output && <div className="output">{event.output}</div>}
+          {event.output && (
+            <div className="output">
+              {event.status === 'completed' ? <AgentReply text={event.output} /> : event.output}
+            </div>
+          )}
         </section>
       )}
       {activity.length > 0 && (
         <section role="log">
           <h3>Activity</h3>
-          {activity.map(item => <Entry key={item.id} item={item} event={event} />)}
+          {activity.map(item => <ActivityEntry key={item.id} item={item} active={event?.status === 'running'} />)}
         </section>
       )}
     </aside>

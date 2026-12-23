@@ -3,9 +3,9 @@ import { existsSync, readFileSync } from 'node:fs'
 import { delimiter, isAbsolute, join, relative } from 'node:path'
 import { createInterface } from 'node:readline'
 import { version } from '../package.json'
-import { activityFeed } from './codex-activity'
+import { activityFeed, chatFeed } from './codex-activity'
 import type { CodexResponder } from './codex-request'
-import { additionKey, type Activity, type Addition } from './shared'
+import { additionKey, type Activity, type Addition, type ChatProgress } from './shared'
 
 declare const GRAPHIT_SOURCE_ROOT: string
 
@@ -119,23 +119,26 @@ export async function runNode(
   cwd: string, prompt: string, signal: AbortSignal, respond: CodexResponder,
   onActivity?: (activity: Omit<Activity, 'nodeId'>) => void,
 ): Promise<Result> {
-  const session = openSession(cwd, signal, respond, 'node', onActivity && activityFeed(onActivity))
+  const session = openSession(cwd, signal, respond, 'node')
   try {
-    return parseResult(await session.send(prompt))
+    return parseResult(await session.send(prompt, onActivity && activityFeed(onActivity)))
   } finally {
     session.close()
   }
 }
 
-export function createChat(cwd: string, signal: AbortSignal, respond: CodexResponder) {
+export function createChat(
+  cwd: string, signal: AbortSignal, respond: CodexResponder, onProgress?: (event: ChatProgress) => void,
+) {
   const { send } = openSession(cwd, signal, respond, 'chat')
-  return { send }
+  return { send: (message: string) => send(message, chatFeed(onProgress)) }
 }
+
+type Feed = ReturnType<typeof activityFeed> | ReturnType<typeof chatFeed>
 
 // Each node or chat owns one ephemeral thread and its subagents on a dedicated app server.
 function openSession(
   cwd: string, signal: AbortSignal, respond: CodexResponder, kind: 'node' | 'chat',
-  notify?: ReturnType<typeof activityFeed>,
 ) {
   signal.throwIfAborted()
   const guidance = prototypeGuidance(cwd)
@@ -146,6 +149,8 @@ function openSession(
   const patches = new Map<string, unknown>()
   let threadId: string | undefined
   let turn: {
+    id?: string
+    notify?: Feed
     input: string[]
     answer: string
     resolve: (answer: string) => void
@@ -227,6 +232,8 @@ function openSession(
           }
           threadId = session.thread.id
           if (turn) startTurn(turn.input)
+        } else if (id === 'turn/start' && turn) {
+          turn.id ??= result?.turn?.id
         }
         continue
       }
@@ -247,8 +254,13 @@ function openSession(
         if (method === 'item/completed') patches.delete(key)
       }
       if (!turn || !threadId || params?.threadId !== threadId) continue
-      notify?.(method, params)
-      if (method === 'item/completed' && params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {
+      const turnId = params.turnId ?? params.turn?.id
+      if (turn.id && turnId && turnId !== turn.id) continue
+      if (method === 'turn/started') turn.id ??= turnId
+      const answer = turn.notify?.(method, params)
+      if (typeof answer === 'string') turn.answer = answer
+      if (kind === 'node' && method === 'item/completed' &&
+          params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {
         turn.answer = params.item.text
       }
       if (method === 'turn/completed') {
@@ -263,14 +275,14 @@ function openSession(
   }
   void receive().catch(close)
 
-  function sendMessage(message: string) {
+  function sendMessage(message: string, notify?: Feed) {
     return new Promise<string>((resolve, reject) => {
       if (closed) throw closed
       if (turn) throw new Error('A Codex turn is already running.')
       const input = [message]
       if (kind === 'node') input.push('\n\n' + guidance + instructions)
       else if (!threadId && guidance) input.push('\n\n' + guidance)
-      turn = { input, answer: '', resolve, reject }
+      turn = { input, notify, answer: '', resolve, reject }
       if (threadId) startTurn(input)
       else request('initialize', {
         clientInfo: { name: 'graphit', title: 'Graphit', version },

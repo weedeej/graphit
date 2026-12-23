@@ -205,7 +205,8 @@ function openCanvas() {
       if (!chat) {
         chat = {
           projectId, controller, busy: false,
-          session: createChat(folder, controller.signal, responder({ chatId }, controller.signal)),
+          session: createChat(folder, controller.signal, responder({ chatId }, controller.signal),
+            event => send('chat-progress', event, chatId)),
         }
         chats.set(chatId, chat)
       }

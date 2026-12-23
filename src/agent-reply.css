@@ -1,0 +1,53 @@
+.agent-reply {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.agent-reply :is(p, pre, blockquote, ul, ol, hr) { margin: 0; }
+.agent-reply :is(p, pre, blockquote, ul, ol, hr, .reply-table):not(:first-child) { margin-top: 8px; }
+.agent-reply :is(h1, h2, h3, h4, h5, h6) {
+  display: block;
+  margin: 0;
+  color: var(--ink);
+  font-size: inherit;
+  line-height: 1.4;
+  font-weight: 660;
+  letter-spacing: -.025em;
+}
+.agent-reply :is(h1, h2, h3, h4, h5, h6):not(:first-child) { margin-top: 14px; }
+.agent-reply h1 { font-size: 17px; }
+.agent-reply h2 { font-size: 15px; }
+.agent-reply strong { font-weight: 660; }
+.agent-reply :is(ul, ol) { padding-left: 1.5em; }
+.agent-reply li + li, .agent-reply li :is(ul, ol) { margin-top: 4px; }
+.agent-reply li::marker { color: var(--accent); font-weight: 580; }
+.agent-reply blockquote {
+  padding-left: 10px;
+  border-left: 3px solid var(--outline);
+  color: var(--text);
+}
+.agent-reply hr { border: 0; border-top: 1px solid var(--line); }
+.agent-reply .reply-reference { color: var(--accent); }
+.agent-reply code { font-family: var(--mono); letter-spacing: normal; font-size: 12px; }
+.agent-reply :not(pre) > code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--hover);
+  color: var(--ink);
+  box-decoration-break: clone;
+}
+.agent-reply :is(pre, .reply-table) {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--outline) transparent;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas);
+  line-height: 1.5;
+  font-size: 12px;
+}
+.agent-reply pre { padding: 8px 10px; }
+.agent-reply table { width: 100%; border-spacing: 0; overflow-wrap: normal; background: var(--panel); }
+.agent-reply :is(th, td) { padding: 6px 8px; text-align: left; vertical-align: top; }
+.agent-reply th { font-weight: 620; background: var(--canvas); color: var(--ink); }
+.agent-reply td { border-top: 1px solid var(--line); }

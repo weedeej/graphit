@@ -1,12 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
   ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, LoaderCircle, MessageCircleMore, Minus,
   PanelLeft, Plus, Workflow, X,
 } from 'lucide-react'
+import { AgentReply } from './agent-reply'
 import { Status } from './canvas'
 import { ChatComposer } from './chat-composer'
 import { interactionTime, minute } from './interaction-time'
-import type { Project } from './shared'
+import { ActivityEntry } from './panels'
+import type { Activity, Project } from './shared'
 import { message, type Document, type Workspace } from './workspace'
 
 export function folderName(folder: string) {
@@ -66,7 +68,12 @@ export function useChats() {
   return { ...chats, expand, open, close }
 }
 
-type ChatMessage = { role: 'user' | 'agent' | 'error'; text: string }
+type ChatTurn = {
+  text: string
+  activity: Omit<Activity, 'nodeId'>[]
+  reply: string
+  status: 'waiting' | 'completed' | 'error'
+}
 type ChatProps = {
   chat: Chat
   input: RefObject<HTMLTextAreaElement | null>
@@ -80,8 +87,11 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
   const { id, project } = chat
   const { warn } = workspace
   const label = folderName(project.folder)
-  const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [waiting, setWaiting] = useState(false)
+  const [turns, setTurns] = useState<ChatTurn[]>([])
+  const current = turns.at(-1)
+  const waiting = current?.status === 'waiting'
+  const runningTool = waiting && current.activity.findLast(item => item.kind === 'tool' && item.status === 'running')
+  const waitingStatus = { role: 'status', 'aria-label': 'Waiting for reply' }
   const log = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
 
@@ -103,22 +113,40 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
   }, [])
 
   useLayoutEffect(() => {
-    if (visible && follow.current) log.current?.lastElementChild?.scrollIntoView({ block: 'nearest' })
-  }, [messages, waiting, visible])
+    const element = log.current!
+    if (visible && follow.current) element.scrollTop = element.scrollHeight
+  }, [turns, visible])
 
   async function send(text: string, prompt: string) {
     follow.current = true
-    setWaiting(true)
-    setMessages(prev => [...prev, { role: 'user', text }])
+    const index = turns.length
+    setTurns(prev => [...prev, { text, activity: [], reply: '', status: 'waiting' }])
     input.current?.focus()
+
+    function update(change: (turn: ChatTurn) => ChatTurn) {
+      setTurns(prev => prev.with(index, change(prev[index])))
+    }
+
+    const unsubscribe = window.graphit.onChatProgress((event, chatId) => {
+      if (chatId !== id) return
+      update(turn => {
+        if (event.kind === 'answer') return { ...turn, reply: event.text }
+        if (event.kind === 'commentary' && !event.text) {
+          return { ...turn, activity: turn.activity.filter(item => item.id !== event.id) }
+        }
+        const row = turn.activity.findIndex(item => item.id === event.id)
+        const activity = row < 0 ? [...turn.activity, event] : turn.activity.with(row, event)
+        return { ...turn, activity }
+      })
+    })
     try {
       const reply = await window.graphit.sendChat(id, project.id, prompt)
-      setMessages(prev => [...prev, { role: 'agent', text: reply }])
+      update(turn => ({ ...turn, reply, status: 'completed' }))
     } catch (e) {
-      const error = messages.length ? 'Chat ended. ' + message(e) : message(e)
-      setMessages(prev => [...prev, { role: 'error', text: error }])
+      const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)
+      update(turn => ({ ...turn, reply, status: 'error' }))
     } finally {
-      setWaiting(false)
+      unsubscribe()
     }
   }
 
@@ -136,10 +164,19 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
           if (visible) follow.current = element.scrollTop + element.clientHeight >= element.scrollHeight - 1
         }}
       >
-        {messages.map(({ role, text }, index) => (
-          <div key={index} className={'output ' + role} role={role === 'error' ? 'alert' : undefined}>{text}</div>
+        {turns.map(({ text, activity, reply, status }, index) => (
+          <Fragment key={index}>
+            <div className="output user">{text}</div>
+            {activity.map(item => (
+              <div key={item.id} {...(item === runningTool && waitingStatus)}>
+                <ActivityEntry item={item} active={status === 'waiting'} />
+              </div>
+            ))}
+            {status === 'error' ? <div className="output error" role="alert">{reply}</div>
+              : reply && <div className="output agent"><AgentReply text={reply} /></div>}
+          </Fragment>
         ))}
-        {waiting && <span className="status running" role="status" aria-label="Waiting for reply"><LoaderCircle /></span>}
+        {waiting && !runningTool && <span className="status running" {...waitingStatus}><LoaderCircle /></span>}
       </div>
       <ChatComposer input={visible ? input : undefined} workspace={workspace} projectId={project.id}
         canvasName={canvasName} waiting={waiting} send={send} />

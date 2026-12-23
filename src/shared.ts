@@ -52,6 +52,7 @@ export type Activity = {
   text: string
   status?: 'running' | 'completed' | 'failed'
 }
+export type ChatProgress = Omit<Activity, 'nodeId'> | { kind: 'answer'; text: string }
 export type RunMode = 'run' | 'resume' | { retry: string }
 export type Project = { id: string; folder: string }
 export type CanvasDoc = {
@@ -84,6 +85,7 @@ export interface Graphit {
   onPrompt(callback: (request: PromptRequest | null) => void): () => void
   onProgress(callback: (event: Progress, canvasId: string, graph?: Graph) => void): () => void
   onActivity(callback: (event: Activity, canvasId: string) => void): () => void
+  onChatProgress(callback: (event: ChatProgress, chatId: string) => void): () => void
 }
 
 declare global {

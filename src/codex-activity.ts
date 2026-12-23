@@ -1,5 +1,5 @@
 import { basename } from 'node:path'
-import type { Activity } from './shared'
+import type { Activity, ChatProgress } from './shared'
 
 type Entry = Omit<Activity, 'nodeId'>
 type Change = { path: string; kind?: { type: string } }
@@ -7,8 +7,8 @@ type Item = {
   id: string
   type: string
   text?: string
-  phase?: string
-  moderation?: { moderated?: boolean; display?: { mode: string } }
+  phase?: string | null
+  moderation?: { moderated?: boolean; display?: { mode: string } | null } | null
   status?: string
   command?: string
   commandActions?: { type: string; path?: string }[]
@@ -18,6 +18,12 @@ type Item = {
   tool?: string
   server?: string
   namespace?: string
+}
+type Notification = { item?: Item; itemId?: string; delta?: string; changes?: Change[] }
+
+function visibleMessage(item: Item) {
+  const display = item.moderation?.display
+  return !item.moderation?.moderated && (!display || display.mode === 'show')
 }
 
 // Shell arguments, queries, tool results and file contents may contain private data.
@@ -80,7 +86,7 @@ export function activityFeed(emit: (event: Entry) => void) {
     publish({ id, kind: 'commentary', text: safe })
   }
 
-  return (method: string, params: { item?: Item; itemId?: string; delta?: string; changes?: Change[] }) => {
+  return (method: string, params: Notification) => {
     const { item, itemId, delta, changes } = params
     if (method === 'item/agentMessage/delta' && itemId && delta && commentary.has(itemId)) {
       const text = commentary.get(itemId)! + delta
@@ -96,8 +102,7 @@ export function activityFeed(emit: (event: Entry) => void) {
     if (item.type === 'agentMessage') {
       const text = item.text || commentary.get(id) || ''
       if (done) commentary.delete(id)
-      const display = item.moderation?.display
-      if (item.phase !== 'commentary' || item.moderation?.moderated || (display && display.mode !== 'show')) return
+      if (item.phase !== 'commentary' || !visibleMessage(item)) return
       if (!done) commentary.set(id, text)
       message(id, text)
       return
@@ -106,5 +111,44 @@ export function activityFeed(emit: (event: Entry) => void) {
     if (!text) return
     const failed = ['failed', 'declined', 'interrupted'].includes(item.status ?? '') || !!item.exitCode
     publish({ id, kind: 'tool', text, status: failed ? 'failed' : done ? 'completed' : 'running' })
+  }
+}
+
+// A chat turn also has a provisional reply. Only the completed message supplies
+// the authoritative text, including for older providers that omit the phase.
+export function chatFeed(emit?: (event: ChatProgress) => void) {
+  const shownCommentary = new Set<string>()
+  const activity = emit && activityFeed(event => {
+    if (event.kind === 'commentary') shownCommentary.add(event.id)
+    emit(event)
+  })
+  const hidden = new Set<string>()
+  let reply: { id: string; text: string } | undefined
+
+  return (method: string, params: Notification) => {
+    const { item, itemId, delta } = params
+    const id = item?.id ?? itemId
+    const blocked = (item?.type === 'agentMessage' && !visibleMessage(item)) || (id != null && hidden.has(id))
+    if (blocked && id) {
+      hidden.add(id)
+      if (shownCommentary.delete(id)) emit?.({ id, kind: 'commentary', text: '' })
+    }
+    if (!blocked) activity?.(method, params)
+    if (method === 'item/agentMessage/delta' && delta && !blocked && reply && itemId === reply.id) {
+      reply.text += delta
+      emit?.({ kind: 'answer', text: reply.text })
+    }
+    if (item?.type !== 'agentMessage') return
+    const answer = item.phase === 'partial_answer' || item.phase === 'final_answer'
+    if (method === 'item/started' && item.id && answer && !blocked) {
+      reply = { id: item.id, text: item.text ?? '' }
+      if (reply.text) emit?.({ kind: 'answer', text: reply.text })
+    }
+    if (method !== 'item/completed' || (!answer && item.phase != null)) return
+    const previous = reply?.id === item.id ? reply : undefined
+    if (previous) reply = undefined
+    const text = blocked ? '' : item.text ?? ''
+    if ((answer || previous) && text !== (previous?.text ?? '')) emit?.({ kind: 'answer', text })
+    return text
   }
 }

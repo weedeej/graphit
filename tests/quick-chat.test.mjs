@@ -13,7 +13,13 @@ function appServer() {
   const send = packet => console.log(JSON.stringify(packet))
   const threadId = 'chat'
   const messages = []
-  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  // Arm each pause before sending the updates the test will inspect.
+  async function waitForFile(name) {
+    for await (const { filename } of require('node:fs/promises').watch('.', { persistent: false })) {
+      if (filename === name) return
+    }
+  }
+  require('node:readline').createInterface({ input: process.stdin }).on('line', async line => {
     const { method, id, params } = JSON.parse(line)
     if (id === undefined) return
     if (method === 'thread/start') {
@@ -30,6 +36,38 @@ function appServer() {
     const item = { id: turnId, type: 'agentMessage', phase: 'final_answer', text }
     send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
     if (params.input[0].text === 'Wait until closed') return
+    if (params.input[0].text === 'Check the branch') {
+      const event = (method, data) => send({ method, params: { threadId, turnId, ...data } })
+      const note = { id: 'note', type: 'agentMessage', phase: 'commentary', text: '' }
+      const withdrawn = { ...note, id: 'withdrawn' }
+      const command = { id: 'cmd', type: 'commandExecution', command: 'git status --short' }
+      const run = waitForFile('run')
+      event('item/started', { item: note })
+      event('item/agentMessage/delta', { itemId: note.id, delta: 'Checking' })
+      event('item/agentMessage/delta', { itemId: note.id, delta: ' local changes.' })
+      event('item/started', { item: withdrawn })
+      event('item/agentMessage/delta', { itemId: withdrawn.id, delta: 'Temporary update' })
+      await run
+
+      const answer = waitForFile('answer')
+      event('item/completed', { item: { ...note, text: 'Checking local changes.' } })
+      event('item/completed', { item: {
+        ...withdrawn, text: 'Hidden details', moderation: { display: { mode: 'hide' } },
+      } })
+      event('item/started', { item: { ...command, status: 'inProgress' } })
+      event('item/commandExecution/outputDelta', { itemId: command.id, delta: 'private output' })
+      await answer
+
+      const finish = waitForFile('finish')
+      event('item/completed', { item: { ...command, status: 'completed', exitCode: 0 } })
+      event('item/started', { item: { ...item, text: '' } })
+      event('item/agentMessage/delta', { itemId: item.id, delta: '## Branch' })
+      event('item/agentMessage/delta', { itemId: item.id, turnId: 'other', delta: ' unrelated' })
+      event('item/agentMessage/delta', { itemId: item.id, delta: ' overview' })
+      await finish
+      item.text = '## Branch overview\n\n- **Clean** on `main`\n\n```sh\ngit status\n```\n\n' +
+        '<button>Injected</button> [Unsafe](javascript:unsafe)'
+    }
     send({ method: 'item/completed', params: { threadId, turnId, item } })
     send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } })
   })
@@ -168,6 +206,52 @@ test('Quick Chat opens above the canvas, keeps the clicked project chat when hid
       await reportsInput.fill('Totals')
       await reportsInput.press('Enter')
       await reportsLog.getByText('Reports heard Summary then Details then Totals', { exact: true }).waitFor()
+      assert.deepEqual(savedLibrary(), before)
+    })
+
+    await t.test('streams updates and a partial answer, then shows one formatted reply', async () => {
+      const reportsName = 'Quick Chat for Reports'
+      const reportsChat = page.getByRole('region', { name: reportsName })
+      const reportsInput = reportsChat.getByRole('textbox', { name: 'Message' })
+      await button(reportsName).click()
+      await reportsInput.fill('Wait until closed')
+      await reportsInput.press('Enter')
+      await reportsChat.getByRole('status', { name: 'Waiting for reply' }).waitFor()
+      await button(name).click()
+      await input.fill('Check the branch')
+      await input.press('Enter')
+      await log.getByText('Checking local changes.', { exact: true }).waitFor()
+      await log.getByText('Temporary update', { exact: true }).waitFor()
+
+      writeFileSync(join(website, 'run'), '')
+      await log.getByText('Run git status', { exact: true }).waitFor()
+      await log.getByLabel('Running').waitFor()
+      assert.match(await log.innerText(), /Checking local changes\./)
+      assert.doesNotMatch(await log.innerText(), /Temporary update|Hidden details/)
+      assert.doesNotMatch(await log.innerText(), /private output|--short/)
+      writeFileSync(join(website, 'answer'), '')
+      await log.getByText('Branch overview').waitFor()
+      await log.getByLabel('Completed').waitFor()
+      assert.equal(await log.getByLabel('Running').count(), 0)
+      assert.doesNotMatch(await log.innerText(), /private output|--short|unrelated/)
+      const pending = chat.getByRole('status', { name: 'Waiting for reply' })
+      assert.ok(await pending.isVisible())
+
+      await button(reportsName).click()
+      assert.doesNotMatch(await reportsChat.getByRole('log').innerText(), /Checking local changes|git status|Branch overview/)
+      await button('Close chat').click()
+      await entry.click()
+      await log.getByText('Branch overview').waitFor()
+      writeFileSync(join(website, 'finish'), '')
+      await pending.waitFor({ state: 'hidden' })
+      await log.getByRole('heading', { name: 'Branch overview' }).waitFor()
+      assert.equal((await log.innerText()).match(/Branch overview/g)?.length, 1)
+      const line = log.getByRole('listitem')
+      assert.equal(await line.getByRole('strong').innerText(), 'Clean')
+      assert.equal(await line.getByRole('code').innerText(), 'main')
+      assert.equal((await log.locator('pre code').innerText()).trim(), 'git status')
+      assert.equal(await log.getByRole('button', { name: 'Injected' }).count(), 0)
+      assert.equal(await log.getByRole('link', { name: 'Unsafe' }).count(), 0)
       assert.deepEqual(savedLibrary(), before)
     })
   } finally {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, PanelLeft, Plus, Workflow, X,
+  ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, MessageCircleMore, PanelLeft, Plus, Workflow, X,
 } from 'lucide-react'
 import { Status } from './canvas'
 import type { Document, Workspace } from './workspace'
@@ -79,6 +79,9 @@ export function Sidebar({ workspace, visible, toggle, activate, choose }: Naviga
                     {expanded ? <ChevronDown /> : <ChevronRight />}
                     {expanded ? <FolderOpen /> : <Folder />}
                     <span>{label}</span>
+                  </button>
+                  <button title="Quick Chat" aria-label={'Quick Chat for ' + label} disabled>
+                    <MessageCircleMore />
                   </button>
                   <button title="Add canvas" aria-label={'Add canvas to ' + label} disabled={choosing} onClick={() => choose(id)}>
                     <Plus />

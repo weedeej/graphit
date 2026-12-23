@@ -1,12 +1,12 @@
-import { executionOrder } from './plan'
+import { graphOrder } from './plan'
 import type { Graph } from './shared'
 
 export const width = 300
 export const height = 140
 
 // Match the spacing of the built-in graph.
-const columnSpacing = 414
-const rowSpacing = 256
+export const columnSpacing = 414
+export const rowSpacing = 256
 
 type Cell = {
   index: number
@@ -53,7 +53,7 @@ function arrangeComponent(cells: Set<Cell>, top: number) {
 
 export function arrangeGraph(graph: Graph): Graph {
   if (graph.nodes.length < 2) return graph
-  const order = executionOrder(graph)
+  const order = graphOrder(graph)
   const cells = new Map<string, Cell>()
   graph.nodes.forEach(({ id }, index) => {
     cells.set(id, { index, parents: [], children: [], column: 0, row: 0 })

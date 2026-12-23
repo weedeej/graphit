@@ -1,6 +1,18 @@
-export type Step = { id: string; title: string; instruction: string; x: number; y: number }
+export type Addition = { title: string; description: string }
+export type Step = {
+  id: string
+  title: string
+  instruction: string
+  x: number
+  y: number
+  additionOf?: string
+}
 export type Edge = { source: string; target: string }
 export type Graph = { title: string; nodes: Step[]; edges: Edge[] }
+
+export function additionKey(title: string, description: string) {
+  return JSON.stringify([title, description].map(text => text.trim().replace(/\s+/g, ' ').toLowerCase()))
+}
 
 export const example: Graph = {
   title: 'Workspace overview',
@@ -25,6 +37,7 @@ export type Progress = {
   nodeId: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
   output?: string
+  additions?: Addition[]
 }
 
 export interface Graphit {

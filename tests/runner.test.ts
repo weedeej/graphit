@@ -1,0 +1,74 @@
+// Run from the project root: node_modules/.bin/esbuild tests/runner.test.ts --bundle --platform=node | node
+import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import test from 'node:test'
+import { runGraph } from '../src/runner'
+import type { Graph, Progress } from '../src/shared'
+
+test('extra work belongs to the reporting task and stays out of downstream results', async t => {
+  const graph: Graph = {
+    title: 'Changes',
+    nodes: ['first', 'separate', 'next', 'previous'].map(id => ({
+      id, title: id, instruction: 'Do ' + id, x: 0, y: 0,
+      ...(id === 'previous' && { additionOf: 'first' }),
+    })),
+    edges: [{ source: 'first', target: 'next' }, { source: 'first', target: 'previous' }],
+  }
+  const addition = { title: 'Keyboard support', description: 'Added navigation by arrow keys.' }
+  const results = [
+    { status: 'completed', output: 'Done', nodeId: 'separate', additions: [
+      { ...addition, title: '  Keyboard  support ', nodeId: 'separate' }, addition,
+      null, { title: ' ', description: 'Missing title' }, { title: 'Invalid', description: 0 },
+    ] },
+    { status: 'completed', output: 'Separate result' },
+    { status: 'failed', output: 'Blocked after editing', additions: [addition] },
+  ]
+  const prompts: { otherUserNodes: unknown[]; upstream: unknown[] }[] = []
+  const previous = process.env.GRAPHIT_CODEX
+  process.env.GRAPHIT_CODEX = process.execPath
+  t.after(() => {
+    if (previous === undefined) delete process.env.GRAPHIT_CODEX
+    else process.env.GRAPHIT_CODEX = previous
+  })
+
+  // Emulate the Codex app server locally, with no account or executable required.
+  t.mock.method(childProcess, 'spawn', () => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    const reply = (packet: object) => stdout.write(JSON.stringify(packet) + '\n')
+    const threadId = 'test'
+    stdin.on('data', chunk => {
+      const { id, method, params } = JSON.parse(chunk.toString())
+      if (id === undefined) return
+      const responses: Record<string, object> = {
+        'account/read': { account: {} },
+        'config/read': { config: {} },
+        'thread/start': {
+          thread: { id: threadId }, cwd: process.cwd(), sandbox: { type: 'workspaceWrite', networkAccess: false },
+        },
+      }
+      reply({ id, result: responses[method] ?? {} })
+      if (method !== 'turn/start') return
+      prompts.push(JSON.parse(params.input[0].text))
+      const item = { type: 'agentMessage', text: JSON.stringify(results.shift()) }
+      reply({ method: 'item/completed', params: { threadId, item } })
+      reply({ method: 'turn/completed', params: { threadId, turn: { status: 'completed' } } })
+    })
+    return Object.assign(new EventEmitter(), { stdin, stdout, stderr: new PassThrough() })
+  })
+
+  const progress: Progress[] = []
+  await runGraph(graph, process.cwd(), 'workspace-write', event => progress.push(event), new AbortController().signal)
+  assert.deepEqual(progress.filter(event => event.status !== 'running'), [
+    { nodeId: 'first', status: 'completed', output: 'Done', additions: [addition] },
+    { nodeId: 'separate', status: 'completed', output: 'Separate result', additions: [] },
+    { nodeId: 'next', status: 'failed', output: 'Blocked after editing', additions: [addition] },
+  ])
+  assert.deepEqual(prompts[0].otherUserNodes, [
+    { title: 'separate', instruction: 'Do separate' }, { title: 'next', instruction: 'Do next' },
+  ])
+  assert.deepEqual(prompts[1].upstream, [])
+  assert.deepEqual(prompts[2].upstream, [{ title: 'first', direct: true, output: 'Done' }])
+})

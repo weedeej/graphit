@@ -25,20 +25,21 @@ export function Status({ event }: { event?: Progress }) {
   )
 }
 
-type TaskNode = Node<{ step: Step; number: number; event?: Progress }, 'task'>
+type TaskNode = Node<{ step: Step; number?: number; event?: Progress }, 'task'>
 type Wire = FlowEdge<{ remove: () => void }, 'wire'>
 
 function Task({ data: { step, number, event }, isConnectable }: NodeProps<TaskNode>) {
+  const addition = !!step.additionOf
   return (
-    <article className={'task ' + (event?.status ?? '')}>
-      <Handle type="target" position={Position.Left} isConnectable={isConnectable} title="Input" />
+    <article className={'task ' + (addition ? 'addition' : event?.status ?? '')}>
+      <Handle type="target" position={Position.Left} isConnectable={isConnectable} title={addition ? undefined : 'Input'} />
       <div className="task-title">
-        <span className="number">{number}</span>
+        {!addition && <span className="number">{number}</span>}
         <h2>{step.title.trim() || 'Untitled node'}</h2>
-        <Status event={event} />
+        {!addition && <Status event={event} />}
       </div>
       <p>{step.instruction}</p>
-      <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />
+      {!addition && <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />}
     </article>
   )
 }
@@ -107,27 +108,41 @@ export function Canvas({ graph, events, locked, selection, select, edit, undo, r
   const previousView = useRef<Viewport | null>(null)
   const flow = useReactFlow()
   const [drag, setDrag] = useState<Map<string, XYPosition>>()
-  const order = useMemo(() => executionOrder(graph), [graph])
+  const numbers = useMemo(() => new Map(executionOrder(graph).map(({ id }, i) => [id, i + 1])), [graph])
+  const additionCount = graph.nodes.length - numbers.size
+  const previousCount = useRef(additionCount)
+  useEffect(() => {
+    if (additionCount > previousCount.current) {
+      previousView.current = null
+      void flow.fitView(fitOptions)
+    }
+    previousCount.current = additionCount
+  }, [additionCount, flow])
+
   const selectedId = typeof selection === 'string' ? selection : undefined
   const nodes: TaskNode[] = graph.nodes.map((step) => ({
     id: step.id,
     type: 'task',
     width, height,
+    // Fixed card sizes let React Flow retain handle bounds and fit new cards before resize events.
+    measured: { width, height },
     selected: selection instanceof Set ? selection.has(step.id) : step.id === selectedId,
     position: drag?.get(step.id) ?? { x: step.x, y: step.y },
-    data: { step, number: order.indexOf(step) + 1, event: events.get(step.id) },
+    connectable: step.additionOf ? false : undefined,
+    data: { step, number: numbers.get(step.id), event: events.get(step.id) },
     ariaLabel: step.title.trim() || 'Untitled node',
     ariaRole: 'button',
   }))
   const edges: Wire[] = graph.edges.map((edge) => {
-    const selected = !!selection && typeof selection !== 'string' && !(selection instanceof Set) && sameEdge(selection, edge)
+    const selectable = numbers.has(edge.target)
+    const selected = selectable && !!selection && typeof selection !== 'string' && !(selection instanceof Set) && sameEdge(selection, edge)
     const from = events.get(edge.source)?.status
     const to = events.get(edge.target)?.status
     const active = from === 'completed' && to === 'running'
     const color = selected || active ? '#5148e6' : from === 'completed' ? '#1caa78' : '#989eb7'
     return {
       ...edge, id: edge.source + ':' + edge.target, type: 'wire',
-      selected, animated: active, data: { remove },
+      selected, selectable, focusable: selectable, animated: active, data: { remove },
       style: { stroke: color, strokeWidth: selected ? 2.8 : 2 },
       markerEnd: { type: MarkerType.ArrowClosed, color, markerUnits: 'userSpaceOnUse', width: 16, height: 16 },
     }
@@ -174,7 +189,8 @@ export function Canvas({ graph, events, locked, selection, select, edit, undo, r
   }, [selectedId, flow])
 
   function connect(edge: Edge) {
-    if (locked || graph.edges.some((existing) => sameEdge(existing, edge))) return
+    if (locked || !numbers.has(edge.source) || !numbers.has(edge.target)) return
+    if (graph.edges.some((existing) => sameEdge(existing, edge))) return
     const next = { ...graph, edges: [...graph.edges, edge] }
     try {
       executionOrder(next)
@@ -224,7 +240,7 @@ export function Canvas({ graph, events, locked, selection, select, edit, undo, r
           const final = positions(moved)
           edit({ ...graph, nodes: graph.nodes.map((n) => final.has(n.id) ? { ...n, ...final.get(n.id) } : n) })
         }}
-        onEdgeClick={(_, edge) => !locked && select({ source: edge.source, target: edge.target })}
+        onEdgeClick={(_, edge) => !locked && select(edge.selectable ? { source: edge.source, target: edge.target } : null)}
         onPaneClick={() => select(null)}
         onConnect={({ source, target }) => connect({ source, target })}
         onConnectEnd={(event, state) => {

@@ -159,7 +159,7 @@ button.run svg { width: 15px; }
 .react-flow__attribution { background-color: transparent; }
 .react-flow__attribution a { color: var(--soft); }
 .react-flow__node:focus-visible { outline: 2px solid var(--focus); outline-offset: 5px; border-radius: 15px; }
-.react-flow__edge:hover path.react-flow__edge-path { stroke: var(--focus) !important; }
+.react-flow__edge.selectable:hover path.react-flow__edge-path { stroke: var(--focus) !important; }
 .react-flow__edge.selectable { cursor: pointer; }
 
 .task {
@@ -172,6 +172,8 @@ button.run svg { width: 15px; }
   cursor: pointer;
   transition: border-color 130ms, box-shadow 130ms, background-color 130ms;
 }
+.task.addition, .react-flow__node:focus-visible:has(.addition) { border-radius: 0; }
+.task.addition .react-flow__handle { visibility: hidden; transform: translateY(-50%); }
 .task:hover { border-color: var(--focus); box-shadow: 0 4px 14px #25215b14; }
 .react-flow__node.dragging .task { cursor: grabbing; box-shadow: 0 10px 26px #28234f1c; }
 .task-title { display: flex; align-items: center; gap: 11px; }

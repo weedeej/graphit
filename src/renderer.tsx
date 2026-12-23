@@ -9,7 +9,8 @@ import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
 import './editor.css'
 import { Canvas, fitOptions, sameEdge, Status, type Selection } from './canvas'
-import { executionOrder } from './plan'
+import { withAdditions } from './additions'
+import { executionOrder, taskGraph } from './plan'
 import { example, type Access, type Graph, type Progress, type Step } from './shared'
 
 function message(error: unknown) {
@@ -29,22 +30,28 @@ function Inspector({ node, event, locked, update, close, remove }: InspectorProp
   return (
     <aside>
       <div className="inspector-head">
-        <h2>Node</h2>
+        {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
         <button onClick={remove} title="Delete node" aria-label="Delete node" disabled={locked} className="delete"><Trash2 /></button>
         <button onClick={close} title="Close" aria-label="Close"><X /></button>
       </div>
-      <label>Title
-        <input
-          autoFocus={!node.title && !node.instruction} value={node.title} readOnly={locked}
-          onChange={(e) => update('title', e.target.value)} placeholder="Untitled node"
-        />
-      </label>
-      <label>Instructions
-        <textarea
-          value={node.instruction} readOnly={locked}
-          onChange={(e) => update('instruction', e.target.value)} placeholder="What should Codex do?"
-        />
-      </label>
+      {node.additionOf ? (
+        <div className="output">{node.instruction}</div>
+      ) : (
+        <>
+          <label>Title
+            <input
+              autoFocus={!node.title && !node.instruction} value={node.title} readOnly={locked}
+              onChange={(e) => update('title', e.target.value)} placeholder="Untitled node"
+            />
+          </label>
+          <label>Instructions
+            <textarea
+              value={node.instruction} readOnly={locked}
+              onChange={(e) => update('instruction', e.target.value)} placeholder="What should Codex do?"
+            />
+          </label>
+        </>
+      )}
       {event && (
         <section aria-live="polite">
           <h3><Status event={event} />{event.status === 'failed' ? 'Error' : event.status === 'stopped' ? 'Stopped' : 'Output'}</h3>
@@ -76,8 +83,9 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
   const saved = useRef(initial)
   const flow = useReactFlow()
   const selected = graph.nodes.find((n) => n.id === selection)
+  const tasks = taskGraph(graph)
   const signature = JSON.stringify({
-    ...graph, nodes: graph.nodes.map(({ id, title, instruction }) => ({ id, title, instruction })),
+    ...tasks, nodes: tasks.nodes.map(({ id, title, instruction }) => ({ id, title, instruction })),
   })
   const results = signature === ran ? events : new Map<string, Progress>()
   const latest = [...results.values()].at(-1)
@@ -90,6 +98,13 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
 
   useEffect(() => window.graphit.onProgress((event) => {
     setEvents((prev) => new Map(prev).set(event.nodeId, event))
+    const { nodeId, additions } = event
+    if (!additions?.length) return
+    setHistory((history) => {
+      const next = withAdditions(history.current, nodeId, additions)
+      if (next === history.current) return history
+      return { past: [...history.past, history.current], current: next, future: [] }
+    })
   }), [])
 
   function edit(next: Graph, field?: string) {
@@ -129,7 +144,13 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
 
   function remove() {
     if (!selection || busy) return
-    const target = typeof selection === 'string' ? new Set([selection]) : selection
+    const target = typeof selection === 'string' ? new Set([selection])
+      : selection instanceof Set ? new Set(selection) : selection
+    if (target instanceof Set) {
+      for (const node of graph.nodes) {
+        if (node.additionOf && target.has(node.additionOf)) target.add(node.id)
+      }
+    }
     edit({
       ...graph,
       nodes: target instanceof Set ? graph.nodes.filter((n) => !target.has(n.id)) : graph.nodes,
@@ -185,7 +206,7 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
   }
 
   async function run() {
-    const missing = executionOrder(graph).find((step) => !step.instruction.trim())
+    const missing = executionOrder(tasks).find((step) => !step.instruction.trim())
     if (missing) {
       select(missing.id)
       warn('Add instructions to this node before running.')
@@ -198,7 +219,7 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
     setRan(signature)
     requestAnimationFrame(() => void flow.fitView(fitOptions))
     try {
-      await window.graphit.run(graph, access)
+      await window.graphit.run(tasks, access)
     } catch (e) {
       warn(message(e))
     } finally {
@@ -253,7 +274,7 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
             title={latest.output && latest.status === 'failed' ? latest.output : 'Show node'}
           >
             <Status event={latest} />
-            {latest.status === 'failed' ? 'Failed' : latest.status === 'stopped' ? 'Stopped' : results.size + ' / ' + graph.nodes.length}
+            {latest.status === 'failed' ? 'Failed' : latest.status === 'stopped' ? 'Stopped' : results.size + ' / ' + tasks.nodes.length}
           </button>
         )}
         <i />
@@ -276,7 +297,7 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
         </div>
         {busy
           ? <button className="run stop" disabled={stopping} onClick={stop}><Square fill="currentColor" />{stopping ? 'Stopping' : 'Stop'}</button>
-          : <button className="run" disabled={choosing || !workspace || !graph.nodes.length} onClick={run}><Play fill="currentColor" />Run</button>}
+          : <button className="run" disabled={choosing || !workspace || !tasks.nodes.length} onClick={run}><Play fill="currentColor" />Run</button>}
       </header>
       <div className="workspace-body">
         <Canvas

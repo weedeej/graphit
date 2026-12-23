@@ -1,5 +1,5 @@
 import { runNode } from './codex'
-import { executionOrder } from './plan'
+import { executionOrder, taskGraph } from './plan'
 import type { Access, Graph, Progress } from './shared'
 
 export async function runGraph(
@@ -15,11 +15,12 @@ export async function runGraph(
   const empty = order.find(node => !node.instruction.trim())
   if (empty) throw new Error('Add instructions to ' + (empty.title.trim() || 'the untitled node') + ' before running.')
 
+  const { edges } = taskGraph(graph)
   const outputs = new Map<string, string>()
   const ancestors = new Map<string, Set<string>>()
   for (const node of order) {
     const nodeId = node.id
-    const parents = graph.edges.filter(edge => edge.target === nodeId).map(edge => edge.source)
+    const parents = edges.filter(edge => edge.target === nodeId).map(edge => edge.source)
     const upstream = new Set(parents)
     for (const parent of parents) {
       for (const ancestor of ancestors.get(parent)!) upstream.add(ancestor)
@@ -28,6 +29,7 @@ export async function runGraph(
     const prompt = JSON.stringify({
       graph: graph.title,
       currentNode: { title: node.title, instruction: node.instruction },
+      otherUserNodes: order.filter(step => step.id !== nodeId).map(({ title, instruction }) => ({ title, instruction })),
       upstream: order.filter(step => upstream.has(step.id)).map(({ id, title }) => ({
         title, direct: parents.includes(id), output: outputs.get(id),
       })),
@@ -36,7 +38,7 @@ export async function runGraph(
     try {
       const result = await runNode(workspace, access, prompt, signal)
       signal.throwIfAborted()
-      emit({ nodeId, ...result })
+      emit({ ...result, nodeId })
       if (result.status === 'failed') return
       outputs.set(nodeId, result.output)
     } catch (error) {

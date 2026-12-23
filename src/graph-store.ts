@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { graphOrder } from './plan'
 import { example, type Graph } from './shared'
 
 export function checkGraph(graph: unknown): asserts graph is Graph {
@@ -11,10 +12,12 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
     !Array.isArray(value.edges) ||
     !value.nodes.every((node) =>
       typeof node?.id === 'string' && typeof node.title === 'string' &&
+      (node.additionOf === undefined || typeof node.additionOf === 'string') &&
       typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y)
     ) ||
     !value.edges.every((edge) => typeof edge?.source === 'string' && typeof edge.target === 'string')
   ) throw new Error('Invalid Graphit graph.')
+  if (value.nodes.some(node => node.additionOf !== undefined)) graphOrder(value as Graph)
 }
 
 export function loadGraph(profile: string): Graph | null {

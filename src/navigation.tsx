@@ -36,7 +36,34 @@ function SidebarToggle({ visible, toggle }: Pick<NavigationProps, 'visible' | 't
   return <button title={label} aria-label={label} onClick={toggle}><PanelLeft /></button>
 }
 
-export type Chat = { id: string; project: Project; expanded: boolean }
+type Chat = { id: string; project: Project }
+
+export function useChats() {
+  const [chats, setChats] = useState<{ list: Chat[]; expandedId?: string }>({ list: [] })
+
+  function open(project: Project) {
+    const id = crypto.randomUUID()
+    setChats(({ list }) => {
+      const existing = list.find(chat => chat.project.id === project.id)
+      if (existing) return { list, expandedId: existing.id }
+      return { list: [...list, { id, project }], expandedId: id }
+    })
+  }
+
+  function expand(expandedId?: string) {
+    setChats(({ list }) => ({ list, expandedId }))
+  }
+
+  function close(id: string) {
+    setChats(({ list, expandedId }) => ({
+      list: list.filter(chat => chat.id !== id),
+      expandedId: expandedId === id ? undefined : expandedId,
+    }))
+  }
+
+  return { ...chats, expand, open, close }
+}
+
 type ChatMessage = { role: 'user' | 'agent' | 'error'; text: string }
 type ChatProps = {
   chat: Chat
@@ -97,7 +124,7 @@ function QuickChat({ chat, input, visible, minimize, close, warn }: ChatProps) {
   }
 
   return (
-    <section id="quick-chat" className="quick-chat" aria-label={'Quick Chat for ' + label} hidden={!visible}>
+    <section id={'quick-chat-' + id} className="quick-chat" aria-label={'Quick Chat for ' + label} hidden={!visible}>
       <div className="inspector-head">
         <MessageCircleMore />
         <h2 title={project.folder}>{label}</h2>
@@ -116,7 +143,7 @@ function QuickChat({ chat, input, visible, minimize, close, warn }: ChatProps) {
         {waiting && <span className="status running" role="status" aria-label="Waiting for reply"><LoaderCircle /></span>}
       </div>
       <form onSubmit={event => { event.preventDefault(); void send() }}>
-        <textarea ref={input} aria-label="Message" placeholder="Message" rows={1}
+        <textarea ref={visible ? input : undefined} aria-label="Message" placeholder="Message" rows={1}
           value={draft} onChange={event => setDraft(event.target.value)}
           onKeyDown={event => {
             if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
@@ -131,13 +158,17 @@ function QuickChat({ chat, input, visible, minimize, close, warn }: ChatProps) {
   )
 }
 
-type SidebarProps = NavigationProps & { chat?: Chat; setChat: (chat?: Chat) => void }
+type SidebarProps = NavigationProps & { chats: ReturnType<typeof useChats> }
 
-export function Sidebar({ workspace, visible, toggle, activate, choose, chat, setChat }: SidebarProps) {
+export function Sidebar({ workspace, visible, toggle, activate, choose, chats }: SidebarProps) {
   const { documents, projects, activeId, choosing } = workspace
   const [collapsed, setCollapsed] = useState(new Set<string>())
   const chatInput = useRef<HTMLTextAreaElement>(null)
   const chatEntry = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    if (visible) chatEntry.current?.scrollIntoView({ block: 'nearest' })
+  }, [chats.expandedId, visible])
+
   const projectId = documents.find(doc => doc.id === activeId)?.projectId
   useEffect(() => {
     if (projectId) setCollapsed(prev => {
@@ -165,6 +196,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chat, se
             const { id, folder } = project
             const label = folderName(folder)
             const expanded = !collapsed.has(id)
+            const chat = chats.list.find(item => item.project.id === id)
             return (
               <div key={id} className="project-group">
                 <div className="project-row">
@@ -182,11 +214,10 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chat, se
                     <span>{label}</span>
                   </button>
                   <button title="Quick Chat" aria-label={'Quick Chat for ' + label}
-                    aria-pressed={chat?.project.id === id}
+                    aria-pressed={!!chat}
                     onClick={() => {
-                      if (chat?.project.id !== id) setChat({ id: crypto.randomUUID(), project, expanded: true })
-                      else if (!chat.expanded) setChat({ ...chat, expanded: true })
-                      else chatInput.current?.focus()
+                      if (chat && chat.id === chats.expandedId) chatInput.current?.focus()
+                      else chats.open(project)
                     }}>
                     <MessageCircleMore />
                   </button>
@@ -209,22 +240,29 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chat, se
             )
           })}
         </div>
-        {chat && (
+        {chats.list.length > 0 && (
           <div className="chat-entry">
-            <button ref={chatEntry} title={chat.project.folder} aria-label={'Chat for ' + folderName(chat.project.folder)}
-              aria-expanded={chat.expanded} aria-controls="quick-chat"
-              onClick={() => setChat({ ...chat, expanded: !chat.expanded })}>
-              <MessageCircleMore /><span>{folderName(chat.project.folder)}</span>
-            </button>
+            {chats.list.map(({ id, project }) => {
+              const expanded = id === chats.expandedId
+              const label = folderName(project.folder)
+              return (
+                <button key={id} ref={expanded ? chatEntry : undefined} title={project.folder} aria-label={'Chat for ' + label}
+                  aria-expanded={expanded} aria-controls={'quick-chat-' + id}
+                  onClick={() => chats.expand(expanded ? undefined : id)}>
+                  <MessageCircleMore /><span>{label}</span>
+                </button>
+              )
+            })}
           </div>
         )}
       </nav>
-      {chat && <QuickChat key={chat.id} chat={chat} input={chatInput} visible={visible && chat.expanded}
+      {chats.list.map(chat => <QuickChat key={chat.id} chat={chat} input={chatInput}
+        visible={visible && chat.id === chats.expandedId}
         minimize={() => {
-          setChat({ ...chat, expanded: false })
+          chats.expand(undefined)
           chatEntry.current?.focus()
         }}
-        close={() => setChat()} warn={workspace.warn} />}
+        close={() => chats.close(chat.id)} warn={workspace.warn} />)}
     </>
   )
 }

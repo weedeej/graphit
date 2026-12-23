@@ -10,7 +10,7 @@ import './editor.css'
 import './shell.css'
 import { Canvas, sameEdge, Status, type Selection } from './canvas'
 import { CodexDialog } from './codex-dialog'
-import { canvasName, folderName, Sidebar, Tabs, type Chat } from './navigation'
+import { canvasName, folderName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { runOrder, startNodeId } from './plan'
 import { example, type Graph, type Library, type RunMode } from './shared'
@@ -227,7 +227,7 @@ function App({ initial }: { initial: Library }) {
   const project = projects.find(p => p.id === doc?.projectId)
   const viewports = useRef(new Map<string, Viewport>())
   const [visible, setVisible] = useState(!compact.matches)
-  const [chat, setChat] = useState<Chat>()
+  const chats = useChats()
 
   useEffect(() => {
     const adapt = () => setVisible(!compact.matches)
@@ -253,7 +253,7 @@ function App({ initial }: { initial: Library }) {
       }
       if (event.target instanceof Element && event.target.closest('.quick-chat, .chat-entry')) event.stopPropagation()
     }}>
-      <Sidebar {...navigation} chat={chat} setChat={setChat} />
+      <Sidebar {...navigation} chats={chats} />
       <div className="work-area">
         <Tabs {...navigation} />
         {doc && project ? (
@@ -268,9 +268,9 @@ function App({ initial }: { initial: Library }) {
           </div>
         )}
       </div>
-      {request && (request.canvasId !== undefined || request.chatId === chat?.id) && (
+      {request && (request.canvasId !== undefined || chats.list.some(chat => chat.id === request.chatId)) && (
         <CodexDialog key={request.id} request={request}
-          stop={() => request.canvasId !== undefined ? workspace.stop(request.canvasId) : setChat(undefined)}
+          stop={() => request.canvasId !== undefined ? workspace.stop(request.canvasId) : chats.close(request.chatId)}
           stopping={!!documents.find(d => d.id === request.canvasId)?.stopping} />
       )}
       {error && (

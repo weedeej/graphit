@@ -29,6 +29,7 @@ function appServer() {
     const text = basename(process.cwd()) + ' heard ' + messages.join(' then ')
     const item = { id: turnId, type: 'agentMessage', phase: 'final_answer', text }
     send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
+    if (params.input[0].text === 'Wait until closed') return
     send({ method: 'item/completed', params: { threadId, turnId, item } })
     send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } })
   })
@@ -42,7 +43,9 @@ test('Quick Chat opens above the canvas, keeps the clicked project chat when hid
   const reports = join(root, 'Reports')
   for (const folder of [profile, website, reports]) mkdirSync(folder)
   writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace: website }))
-  writeFileSync(join(website, 'app-server'), '(' + appServer.toString() + ')()')
+  for (const folder of [website, reports]) {
+    writeFileSync(join(folder, 'app-server'), '(' + appServer.toString() + ')()')
+  }
   const read = (...path) => JSON.parse(readFileSync(join(profile, ...path), 'utf8'))
   const savedLibrary = () => {
     const library = read('library.json')
@@ -121,6 +124,52 @@ test('Quick Chat opens above the canvas, keeps the clicked project chat when hid
     await input.press('Enter')
     await log.getByText('Website heard Fresh', { exact: true }).waitFor()
     assert.deepEqual(savedLibrary(), before)
+
+    await t.test('each project keeps one chat with its own draft, thread and pending reply', async () => {
+      const reportsName = 'Quick Chat for Reports'
+      const reportsEntry = sidebar.getByRole('button', { name: 'Chat for Reports', exact: true })
+      const reportsChat = page.getByRole('region', { name: reportsName })
+      const reportsInput = reportsChat.getByRole('textbox', { name: 'Message' })
+      const reportsLog = reportsChat.getByRole('log')
+
+      await input.fill('Wait until closed')
+      await button(reportsName).evaluate(launcher => {
+        launcher.click()
+        launcher.click()
+      })
+      await reportsEntry.first().waitFor()
+      assert.equal(await reportsEntry.count(), 1)
+      assert.equal(await reportsInput.inputValue(), '')
+      assert.doesNotMatch(await reportsLog.innerText(), /Fresh/)
+      await reportsInput.fill('Summary')
+      await reportsInput.press('Enter')
+      await reportsLog.getByText('Reports heard Summary', { exact: true }).waitFor()
+      await reportsInput.fill('Details')
+      await button(reportsName).click()
+      assert.equal(await reportsEntry.count(), 1)
+      await button(name).click()
+      assert.equal(await entry.count(), 1)
+      assert.equal(await input.inputValue(), 'Wait until closed')
+      assert.doesNotMatch(await log.innerText(), /Summary/)
+      await input.press('Enter')
+      const pending = chat.getByRole('status', { name: 'Waiting for reply' })
+      await pending.waitFor()
+
+      await reportsEntry.click()
+      assert.equal(await reportsInput.inputValue(), 'Details')
+      await reportsInput.press('Enter')
+      await reportsLog.getByText('Reports heard Summary then Details', { exact: true }).waitFor()
+      await entry.click()
+      assert.ok(await pending.isVisible())
+      await button('Close chat').click()
+      await entry.waitFor({ state: 'hidden' })
+      assert.ok(await reportsEntry.isVisible())
+      await button(reportsName).click()
+      await reportsInput.fill('Totals')
+      await reportsInput.press('Enter')
+      await reportsLog.getByText('Reports heard Summary then Details then Totals', { exact: true }).waitFor()
+      assert.deepEqual(savedLibrary(), before)
+    })
   } finally {
     await app.close()
   }

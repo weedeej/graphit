@@ -173,35 +173,39 @@ function openCanvas() {
   })
   handle('stop', id => runs.get(store.canvas(id).id)?.abort())
 
-  let chat: {
-    id: string
+  const chats = new Map<string, {
     projectId: string
     controller: AbortController
     session: ReturnType<typeof createChat>
     busy: boolean
-  } | undefined
-  function closeChat() {
-    chat?.controller.abort()
-    chat = undefined
+  }>()
+  function closeChats() {
+    for (const chat of chats.values()) chat.controller.abort()
+    chats.clear()
   }
   handle('close-chat', id => {
     checkChatId(id)
-    if (chat?.id === id) closeChat()
+    chats.get(id)?.controller.abort()
+    chats.delete(id)
   })
   handle('send-chat', async (chatId, projectId, message) => {
     checkChatId(chatId)
     if (typeof projectId !== 'string' || !projectId.trim()) throw new Error('Unknown project.')
     if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a chat message.')
-    if (chat && (chat.id !== chatId || chat.projectId !== projectId)) {
+    let chat = chats.get(chatId)
+    if (chat ? chat.projectId !== projectId : [...chats.values()].some(open => open.projectId === projectId)) {
       throw new Error('This message does not belong to the open chat.')
     }
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
     const controller = chat?.controller ?? new AbortController()
     try {
       const folder = store.projectFolder(projectId)
-      chat ??= {
-        id: chatId, projectId, controller, busy: false,
-        session: createChat(folder, controller.signal, responder({ chatId }, controller.signal)),
+      if (!chat) {
+        chat = {
+          projectId, controller, busy: false,
+          session: createChat(folder, controller.signal, responder({ chatId }, controller.signal)),
+        }
+        chats.set(chatId, chat)
       }
       chat.busy = true
       const reply = await chat.session.send(message)
@@ -211,12 +215,12 @@ function openCanvas() {
     } catch (error) {
       controller.abort()
       // A closed chat can still be unwinding after its replacement has opened.
-      if (chat?.controller === controller) chat = undefined
+      if (chats.get(chatId)?.controller === controller) chats.delete(chatId)
       throw error
     }
   })
   function stopAll() {
-    closeChat()
+    closeChats()
     for (const [id, run] of runs) {
       run.abort()
       // Closing the last window may terminate Electron before the run promise settles.
@@ -226,8 +230,8 @@ function openCanvas() {
   }
   win.on('close', stopAll)
   view.on('render-process-gone', stopAll)
-  view.on('did-navigate', closeChat)
-  view.on('destroyed', closeChat)
+  view.on('did-navigate', closeChats)
+  view.on('destroyed', closeChats)
   win.once('ready-to-show', () => win.show())
   void win.loadFile(page)
 }

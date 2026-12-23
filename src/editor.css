@@ -122,9 +122,10 @@ header i { margin: 0 16px; }
   font-weight: 520;
   color: var(--text);
 }
-.workspace { margin-left: 16px; }
+.workspace { flex: none; max-width: 23vw; margin-left: 16px; }
+.workspace span { overflow: hidden; text-overflow: ellipsis; }
 .progress { margin-left: 12px; gap: 5px; }
-.access:disabled { opacity: .85; }
+.workspace:disabled, .access:disabled { opacity: .85; }
 .progress.completed { color: var(--green); }
 .progress.failed { color: var(--red); }
 .progress.running { color: var(--accent); }
@@ -333,7 +334,7 @@ aside section { margin-top: 22px; border-top: 1px solid var(--line); padding-top
   box-shadow: var(--shadow);
 }
 @media (max-width: 930px) {
-  .workspace { display: none; }
+  .workspace { margin-left: 8px; }
   header { height: 60px; padding: 0 16px; }
   header i { margin: 0 9px; }
   button.run { min-width: 76px; margin-left: 8px; }

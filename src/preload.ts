@@ -9,6 +9,7 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
 
 const graphit: Graphit = {
   load: () => invoke('load'),
+  chooseWorkspace: () => invoke('choose-workspace'),
   save: (graph) => invoke('save', graph),
   run: (graph, access) => invoke('run', graph, access),
   stop: () => invoke('stop'),

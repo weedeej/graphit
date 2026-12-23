@@ -16,17 +16,17 @@ const example: Graph = {
   title: 'Workspace overview',
   nodes: [
     { id: 'files', x: 0, y: 128, title: 'Map the workspace',
-      instruction: 'List the tracked files in this prototype’s root, src and scripts folders.' },
+      instruction: 'List the main files and directories in the selected folder. Skip generated files.' },
     { id: 'docs', x: 414, y: 0, title: 'Read the docs',
-      instruction: 'Read README.md and AGENTS.md. Summarize the project and its development rules.' },
-    { id: 'icon', x: 414, y: 256, title: 'Inspect the icon',
-      instruction: 'Read scripts/build.mjs and src/main.ts. Explain how the desktop window gets its icon.' },
+      instruction: 'Summarize any project documentation and development instructions you find.' },
+    { id: 'structure', x: 414, y: 256, title: 'Inspect the structure',
+      instruction: 'Explain how the main files fit together and where a newcomer could start.' },
     { id: 'overview', x: 828, y: 128, title: 'Write a brief',
-      instruction: 'Combine the findings into a short overview for a developer joining Graphit. Reply here only.' },
+      instruction: 'Combine the findings into a short overview for someone new to this folder. Reply here only.' },
   ],
   edges: [
-    { source: 'files', target: 'docs' }, { source: 'files', target: 'icon' },
-    { source: 'docs', target: 'overview' }, { source: 'icon', target: 'overview' },
+    { source: 'files', target: 'docs' }, { source: 'files', target: 'structure' },
+    { source: 'docs', target: 'overview' }, { source: 'structure', target: 'overview' },
   ],
 }
 
@@ -77,7 +77,10 @@ const modes = { 'read-only': 'Read-only', 'workspace-write': 'Workspace write' }
 type History = { past: Graph[]; current: Graph; future: Graph[] }
 type Selection = string | Edge | null
 
-function Editor({ workspace, initial }: { workspace: string; initial: Graph }) {
+function Editor({ workspace: initialWorkspace, initial }: { workspace: string; initial: Graph }) {
+  const [workspace, setWorkspace] = useState(initialWorkspace)
+  const [choosing, setChoosing] = useState(false)
+  const folderName = workspace.split(/[\\/]/).pop() || workspace || 'Choose folder'
   const [history, setHistory] = useState<History>({ past: [], current: initial, future: [] })
   const { past, current: graph, future } = history
   const [selection, select] = useState<Selection>(null)
@@ -181,6 +184,24 @@ function Editor({ workspace, initial }: { workspace: string; initial: Graph }) {
     }
   })
 
+  async function chooseWorkspace() {
+    setMenu(null)
+    setChoosing(true)
+    try {
+      const next = await window.graphit.chooseWorkspace()
+      if (!next || next === workspace) return
+      setWorkspace(next)
+      setAccess('read-only')
+      setRan('')
+      setEvents(new Map())
+      warn('')
+    } catch (e) {
+      warn(message(e))
+    } finally {
+      setChoosing(false)
+    }
+  }
+
   async function run() {
     const missing = executionOrder(graph).find((step) => !step.instruction.trim())
     if (missing) {
@@ -237,7 +258,13 @@ function Editor({ workspace, initial }: { workspace: string; initial: Graph }) {
           )}
         </div>
         <div className="spacer" />
-        <span className="workspace" title={workspace}><FolderGit2 />{workspace.split(/[\\/]/).pop()}</span>
+        <button
+          className="workspace" title={workspace || 'Choose folder'}
+          aria-label={workspace ? `Choose workspace folder, currently ${workspace}` : 'Choose folder'}
+          disabled={busy || choosing} onClick={chooseWorkspace}
+        >
+          <FolderGit2 /><span>{folderName}</span><ChevronDown />
+        </button>
         {latest && (
           <button
             className={'progress ' + latest.status} onClick={() => select(latest.nodeId)}
@@ -267,7 +294,7 @@ function Editor({ workspace, initial }: { workspace: string; initial: Graph }) {
         </div>
         {busy
           ? <button className="run stop" disabled={stopping} onClick={stop}><Square fill="currentColor" />{stopping ? 'Stopping' : 'Stop'}</button>
-          : <button className="run" disabled={!graph.nodes.length} onClick={run}><Play fill="currentColor" />Run</button>}
+          : <button className="run" disabled={choosing || !workspace || !graph.nodes.length} onClick={run}><Play fill="currentColor" />Run</button>}
       </header>
       <div className="workspace-body">
         <Canvas

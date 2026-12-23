@@ -10,6 +10,7 @@ export type Progress = {
 
 export interface Graphit {
   load(): Promise<{ workspace: string; graph: Graph | null }>
+  chooseWorkspace(): Promise<string | null>
   save(graph: Graph): Promise<void>
   run(graph: Graph, access: Access): Promise<void>
   stop(): Promise<void>

@@ -4,16 +4,19 @@ Open [Graphit.exe](release/Graphit/Graphit.exe) on Windows. Graphit uses your ex
 
 ## Run a graph
 
-1. Try the example or open the menu beside the graph title and choose **New graph**.
-2. Click **Add node** and enter the task in the node's instructions. Drag from a node's right port to the next node's left port to pass its result along.
-3. **Read-only** is the default. Choose **Workspace write** to let Codex edit the app in the `graphit-prototype` checkout.
-4. Click **Run**. Follow the highlights and click any node to inspect its output. **Stop** ends the run. It does not undo earlier file changes.
+1. Click the current workspace name in the top bar and choose a folder in the Windows folder picker.
+2. Try the example or open the menu beside the graph title and choose **New graph**.
+3. Click **Add node** and enter the task in the node's instructions. Drag from a node's right port to the next node's left port to pass its result along.
+4. **Read-only** is the default. Choose **Workspace write** to let Codex edit files in the selected folder.
+5. Click **Run**. Follow the highlights and click any node to inspect its output. **Stop** ends the run. It does not undo earlier file changes.
 
 Graphit saves your current graph locally in `%APPDATA%\graphit-prototype\graph.json`. Run output is temporary.
 
-## How the workspace link works
+## Working folder
 
-Graphit starts each node in a fresh Codex CLI thread in `graphit-prototype`. Each thread receives the local prototype instructions and the shared Graphit rules. The sibling `graphit` repository stays read-only.
+Graphit initially uses `graphit-prototype` and remembers your last folder in your local app profile. Switching folders keeps your graph and resets access to **Read-only**.
+
+Each node starts a fresh Codex CLI thread in the selected folder and follows any applicable project instructions. To work on Graphit itself, select the `graphit-prototype` checkout. The local prototype instructions and shared Graphit rules apply there.
 
 Nodes run in dependency order. Each receives the results of its upstream nodes. A failed step stops the run.
 

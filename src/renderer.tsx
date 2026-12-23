@@ -10,10 +10,10 @@ import './editor.css'
 import './shell.css'
 import { Canvas, sameEdge, Status, type Selection } from './canvas'
 import { CodexDialog } from './codex-dialog'
-import { canvasName, folderName, Sidebar, Tabs, useChats } from './navigation'
+import { folderName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { runOrder, startNodeId } from './plan'
-import { example, type Graph, type Library, type RunMode } from './shared'
+import { canvasName, example, type Graph, type Library, type RunMode } from './shared'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
 
 type EditorProps = {
@@ -217,7 +217,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
           <Inspector key={selected.id} node={selected} event={results.get(selected.id)} locked={busy}
             source={{ workspace, projectId: doc.projectId, canvasName }}
             changeComposer={busy && !stopping
-              ? (turn, state, text) => workspace.changeComposer(id, turn, state, text) : undefined}
+              ? (turn, state) => workspace.changeComposer(id, turn, state) : undefined}
             activity={doc.activity.filter(item => item.nodeId === selected.id)}
             close={() => select(null)} remove={remove}
             start={startNodeId(graph) !== selected.id ? () => edit({ ...graph, startId: selected.id }) : undefined}

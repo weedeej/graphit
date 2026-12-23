@@ -11,7 +11,7 @@ type ComposerProps = MentionSource & {
   input?: RefObject<HTMLTextAreaElement | null>
   excludeNodeId?: string
   state?: ComposerState
-  change: (state: ComposerState, accepted?: string) => void
+  change: (state: ComposerState) => void
   send?: (draft: Draft) => void
   steerId?: string
 }
@@ -48,7 +48,7 @@ export function ChatComposer({ input, excludeNodeId, state, change, send, steerI
       } catch (e) {
         error = message(e)
       }
-      // Follow the inspector's composer only if it was visible before inserting the response.
+      // Keep a visible inspector composer in view when its draft changes.
       const textarea = ref.current
       const panel = textarea?.closest('aside')?.getBoundingClientRect()
       if (textarea && panel) {
@@ -56,7 +56,7 @@ export function ChatComposer({ input, excludeNodeId, state, change, send, steerI
         follow.current = bounds.top < panel.bottom && bounds.bottom > panel.top
       }
       if (error !== undefined) change({ ...draft, error })
-      else change({ text: '', mentions: [] }, draft.text.trim())
+      else change({ text: '', mentions: [] })
     }
   }
 

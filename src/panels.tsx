@@ -16,6 +16,12 @@ function Close({ onClick }: { onClick: () => void }) {
 
 export function ActivityEntry({ item, active }: { item: Omit<Activity, 'nodeId'>; active: boolean }) {
   if (item.kind === 'commentary') return <div className="output commentary"><AgentReply text={item.text} /></div>
+  if (item.kind === 'steer') return (
+    <div className={item.sender ? 'output steer' : 'output steer user'}>
+      <strong>{item.sender ? 'Message from ' + item.sender : 'You steered'}</strong>
+      <span>{item.text}</span>
+    </div>
+  )
   return (
     <div className="tool-entry">
       <SquareTerminal />
@@ -80,7 +86,7 @@ export function ActivityPanel({ doc, results, select, close }: ActivityProps) {
 type InspectorProps = {
   node: Step
   event?: NodeProgress
-  changeComposer?: (turn: NodeProgress, state: ComposerState, accepted?: string) => void
+  changeComposer?: (turn: NodeProgress, state: ComposerState) => void
   activity: Activity[]
   locked: boolean
   source: MentionSource
@@ -147,10 +153,9 @@ export function Inspector({ node, event, activity, locked, source, changeCompose
         <section aria-live="polite">
           <h3><Status event={event} />{event.status === 'failed' ? 'Error'
             : event.status === 'running' ? 'Running' : event.status === 'stopped' ? 'Stopped' : 'Output'}</h3>
-          {event.guidance?.map((text, index) => <div key={index} className="output user">{text}</div>)}
           {event.status === 'running' && changeComposer && (
             <ChatComposer {...source} excludeNodeId={node.id} steerId={event.steerId}
-              state={event.composer} change={(state, text) => changeComposer(event, state, text)} />
+              state={event.composer} change={state => changeComposer(event, state)} />
           )}
           {event.status !== 'running' && event.composer?.error && (
             <div className="output composer-error" role="alert">{event.composer.error}{'\n'}{event.composer.text}</div>

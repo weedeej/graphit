@@ -84,6 +84,11 @@ test('Quick Chat and the node inspector steer their own running turns', async t 
     const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
     const inspector = page.getByRole('complementary', { name: 'Node' })
     const nodeInput = inspector.getByRole('textbox', { name: 'Message' })
+    async function checkSteers(log, messages) {
+      assert.equal(await log.getByText('You steered', { exact: true }).count(), messages.length)
+      for (const text of messages) assert.equal(await log.getByText(text, { exact: true }).count(), 1, text)
+      assert.doesNotMatch(await log.innerText(), /Message from|Review navigation|Try this|Outdated guidance|Add a subtitle/)
+    }
     await button('Run').click()
     await page.getByRole('log').getByText('Working on Review pages').waitFor()
     await button('Show Review').click()
@@ -142,11 +147,18 @@ test('Quick Chat and the node inspector steer their own running turns', async t 
     await button('Steer agent', inspector).click()
     await inspector.getByText('Checking mobile layout').waitFor()
     await inspector.getByText('Check mobile', { exact: true }).waitFor()
+    await checkSteers(inspector.getByRole('log'), ['Check mobile'])
     await nodeInput.fill('Include links')
     await nodeInput.press('Enter')
     await inspector.getByText('Review pages then Check mobile then Include links', { exact: true }).waitFor()
     await nodeInput.waitFor({ state: 'hidden' })
     assert.doesNotMatch(await inspector.innerText(), /Keep it brief|Write a headline/)
+    const accepted = ['Check mobile', 'Include links']
+    await checkSteers(inspector.getByRole('log'), accepted)
+    await button('Activity').click()
+    const activity = page.getByRole('complementary', { name: 'Activity' }).getByRole('log')
+    await checkSteers(activity, accepted)
+    assert.doesNotMatch(await activity.innerText(), /Keep it brief|Write a headline/)
 
     await button('Chat for Website').click()
     // Finish before confirming delivery, then send the old error during the next turn.
@@ -162,6 +174,11 @@ test('Quick Chat and the node inspector steer their own running turns', async t 
     await button('Steer agent', chat).click()
     await log.getByText('Write a caption then Use plain language', { exact: true }).waitFor()
     assert.doesNotMatch(await chat.innerText(), /Outdated guidance|Check mobile|Include links|Add a subtitle|Late rejection/)
+    await checkSteers(log, ['Keep it brief', 'Use plain language'])
+    await button('Close chat').click()
+    await button(name).click()
+    assert.doesNotMatch(await log.innerText(), /You steered|Keep it brief|Use plain language/)
+    await checkSteers(activity, accepted)
   } finally {
     await app.close()
   }

@@ -86,12 +86,29 @@ test('nodes and Quick Chat can inspect and steer a running node only through a s
   }
   const env = { ...process.env, GRAPHIT_CODEX: process.execPath }
   delete env.ELECTRON_RUN_AS_NODE
-  const app = await _electron.launch({
-    cwd: fileURLToPath(new URL('..', import.meta.url)), args: ['.', '--user-data-dir=' + profile], env,
-  })
-  try {
-    assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
-    const page = await app.firstWindow()
+  async function session(check) {
+    const app = await _electron.launch({
+      cwd: fileURLToPath(new URL('..', import.meta.url)), args: ['.', '--user-data-dir=' + profile], env,
+    })
+    try {
+      assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
+      await check(await app.firstWindow())
+    } finally {
+      await app.close()
+    }
+  }
+
+  async function checkMessages(log) {
+    const entries = log.getByText(/^Message from |^You steered$|^Review @Editor|^Check links$|^Finish review$/)
+    assert.deepEqual(await entries.allTextContents(), [
+      'Message from Editor · Coordinate', 'Check links',
+      'You steered', 'Review @Editor [redacted]',
+      'Message from Quick Chat', 'Finish review',
+    ])
+    assert.doesNotMatch(await log.innerText(), /Wrong turn|Too early|Reject this|Stale access|Too late|Hold|dummy-value|Monitor @Release/)
+  }
+
+  await session(async page => {
     const button = name => page.getByRole('button', { name, exact: true })
     const choose = name => page.getByRole('option', { name, exact: true }).click()
     const completed = page.getByRole('button', { name: /1 \/ 1/ })
@@ -141,6 +158,19 @@ test('nodes and Quick Chat can inspect and steer a running node only through a s
     const after = read(node.after)
     assert.deepEqual(after.nodes.map(n => n.nodeId), ['task'])
     assert.equal(after.nodes[0].activity.at(-1).text, 'Checking links')
+    assert.doesNotMatch(JSON.stringify(after.nodes[0].activity), /Check links/)
+    assert.doesNotMatch(await page.getByRole('log').innerText(), /Message from|Check links/)
+
+    await page.getByRole('tab', { name: 'Release' }).click()
+    await button('Show Proofread').click()
+    const guidance = page.getByRole('textbox', { name: 'Message' })
+    await guidance.fill('Review @ed')
+    await choose('Editor In tabs')
+    await guidance.pressSequentially('token=dummy-value')
+    await guidance.press('Enter')
+    await page.getByRole('log').getByText('You steered').waitFor()
+    await button('Activity').click()
+    await page.getByRole('tab', { name: 'Editor' }).click()
 
     if (!await button('Quick Chat for Website').isVisible()) await button('Show sidebar').click()
     await button('Quick Chat for Website').click()
@@ -158,6 +188,7 @@ test('nodes and Quick Chat can inspect and steer a running node only through a s
     }
     const check = await ask('Release In tabs', 'Reject this')
     assert.equal(read(check.progress).nodes[0].canSteer, true)
+    assert.doesNotMatch(check.progress.contentItems[0].text, /@Editor|dummy-value|Monitor @Release|Check links/)
     assert.equal(check.sent.success, false)
     for (const option of [null, 'Proofread']) {
       const denied = await ask(option, 'Stale access')
@@ -174,6 +205,10 @@ test('nodes and Quick Chat can inspect and steer a running node only through a s
     assert.equal(result.nodes[0].output, 'Reviewed')
     assert.equal(result.nodes[0].canSteer, false)
     assert.equal(done.sent.success, false)
+    assert.doesNotMatch(await chat.getByRole('log').innerText(), /Message from|Finish review/)
+    await checkMessages(page.getByRole('complementary', { name: 'Activity' }).getByRole('log'))
+    await button('Show Proofread').click()
+    await checkMessages(page.getByRole('complementary', { name: 'Node' }).getByRole('log'))
 
     await startTarget('Checking revised draft')
     const pending = ask('Release Current In tabs', 'Hold')
@@ -181,12 +216,21 @@ test('nodes and Quick Chat can inspect and steer a running node only through a s
     await button('Stop').click()
     assert.equal((await pending).sent.success, false)
     const steers = readFileSync(join(folder, 'steers'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
-    assert.equal(steers.length, 4)
+    assert.equal(steers.length, 5)
     assert.match(steers[0].input[0].text, /Check links/)
-    assert.match(steers[1].input[0].text, /Reject this/)
-    assert.match(steers[2].input[0].text, /Finish review/)
-    assert.match(steers[3].input[0].text, /Hold/)
-  } finally {
-    await app.close()
-  }
+    assert.match(steers[1].input[0].text, /Review @Editor token=dummy-value[\s\S]*Monitor @Release/)
+    assert.match(steers[2].input[0].text, /Reject this/)
+    assert.match(steers[3].input[0].text, /Finish review/)
+    assert.match(steers[4].input[0].text, /Hold/)
+    await button('Resume').waitFor()
+  })
+
+  const saved = readFileSync(join(profile, 'canvases', 'release', 'canvas.json'), 'utf8')
+  assert.doesNotMatch(saved, /dummy-value|Monitor @Release/)
+  await session(async page => {
+    await page.getByRole('button', { name: 'Activity', exact: true }).click()
+    await checkMessages(page.getByRole('log'))
+    await page.getByRole('button', { name: 'Show Proofread' }).click()
+    await checkMessages(page.getByRole('log'))
+  })
 })

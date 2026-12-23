@@ -67,8 +67,9 @@ export type Progress = {
 export type Activity = {
   nodeId: string
   id: string
-  kind: 'commentary' | 'tool'
+  kind: 'commentary' | 'tool' | 'steer'
   text: string
+  sender?: string
   status?: 'running' | 'completed' | 'failed'
 }
 export type ChatProgress = Omit<Activity, 'nodeId'> | { kind: 'answer'; text: string }
@@ -87,6 +88,13 @@ export type Library = {
   canvases: CanvasDoc[]
   tabs: string[]
   activeId: string
+}
+
+export function canvasName(doc: CanvasDoc, docs: CanvasDoc[]) {
+  if (doc.graph.title.trim()) return doc.graph.title.trim()
+  const blank = docs.filter(other => other.projectId === doc.projectId && !other.graph.title.trim())
+  const index = blank.indexOf(doc)
+  return index > 0 ? 'Untitled canvas ' + (index + 1) : 'Untitled canvas'
 }
 
 export interface Graphit {

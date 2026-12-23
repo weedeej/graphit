@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 import type { Activity, ChatProgress } from './shared'
 
@@ -24,6 +25,17 @@ type Notification = { item?: Item; itemId?: string; delta?: string; changes?: Ch
 function visibleMessage(item: Item) {
   const display = item.moderation?.display
   return !item.moderation?.moderated && (!display || display.mode === 'show')
+}
+
+function redact(text: string) {
+  const sensitive = /(?:\b[\w-]*(?:password|token|api[_-]?key|secret|authorization|cookie)["']?\s*[:=]|\bbearer\s+|\bsk-)[^\n]*/gi
+  return text.replace(sensitive, '[redacted]')
+}
+
+export function steerActivity(text: string, sender?: string): Entry {
+  const event: Entry = { id: randomUUID(), kind: 'steer', text: redact(text.trim()) }
+  if (sender) event.sender = redact(sender)
+  return event
 }
 
 // Shell arguments, queries, tool results and file contents may contain private data.
@@ -81,9 +93,7 @@ export function activityFeed(emit: (event: Entry) => void) {
 
   function message(id: string, text: string) {
     if (!text.trim() || text.trimStart().startsWith('{')) return
-    const sensitive = /(?:\b[\w-]*(?:password|token|api[_-]?key|secret|authorization|cookie)["']?\s*[:=]|\bbearer\s+|\bsk-)[^\n]*/gi
-    const safe = text.replace(sensitive, '[redacted]')
-    publish({ id, kind: 'commentary', text: safe })
+    publish({ id, kind: 'commentary', text: redact(text) })
   }
 
   return (method: string, params: Notification) => {

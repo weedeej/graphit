@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { chatPrompt, validRanges, type Draft } from './canvas-mentions'
 import { createChat, listModels, type Live } from './codex'
+import { steerActivity } from './codex-activity'
 import { createResponder, type CodexAnswer } from './codex-request'
 import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
@@ -67,7 +68,7 @@ function openCanvas() {
   })
 
   let store: LibraryStore
-  const live = new LiveCanvases(() => store.data.canvases)
+  const live = new LiveCanvases(() => store.data.canvases, logSteer)
   let choosing = false
   const runs = new Map<string, AbortController>()
   function send(channel: string, ...args: unknown[]) {
@@ -152,6 +153,15 @@ function openCanvas() {
       if (waiting.length === 1) displayPrompt()
     }))
   }
+  function recordActivity(canvasId: string, event: Activity) {
+    const item = store.activity(canvasId, event)
+    send('activity', item, canvasId)
+  }
+  function logSteer(target: SteerTarget, text: string, sender?: string) {
+    const event = steerActivity(text, sender)
+    if ('chatId' in target) send('chat-progress', event, target.chatId)
+    else recordActivity(target.canvasId, { ...event, nodeId: target.nodeId })
+  }
   const steers = new Map<string, (draft: Draft) => Promise<void>>()
   function liveTurn(projectId: string, target: SteerTarget, mentions: Mention[]) {
     const source = 'canvasId' in target ? target : undefined
@@ -162,6 +172,7 @@ function openCanvas() {
         const steerId = randomUUID()
         steers.set(steerId, async draft => {
           await steer(chatPrompt(draft, store.data.canvases, projectId))
+          logSteer(target, draft.text)
           // Only confirmed user messages can extend this turn's canvas access.
           if (draft.mentions.length) {
             mentions = mentions.concat(draft.mentions)
@@ -199,10 +210,7 @@ function openCanvas() {
       const changedGraph = store.checkpoint(canvasId, event)
       send('progress', event, canvasId, changedGraph)
     }
-    const onActivity = (event: Activity) => {
-      const item = store.activity(canvasId, event)
-      send('activity', item, canvasId)
-    }
+    const onActivity = (event: Activity) => recordActivity(canvasId, event)
     const respond = responder({ canvasId }, controller.signal)
     try {
       const mentionContext = {

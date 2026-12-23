@@ -10,18 +10,11 @@ import { ChatComposer, type ComposerState } from './chat-composer'
 import { interactionTime, minute } from './interaction-time'
 import { ModelSettingsButton } from './model-settings'
 import { ActivityEntry } from './panels'
-import type { Activity, ModelSettings, Project } from './shared'
+import { canvasName, type Activity, type ModelSettings, type Project } from './shared'
 import { message, type Document, type Workspace } from './workspace'
 
 export function folderName(folder: string) {
   return folder.split(/[\\/]/).pop() || folder || 'Choose folder'
-}
-
-export function canvasName(doc: Document, docs: Document[]) {
-  if (doc.graph.title.trim()) return doc.graph.title.trim()
-  const blank = docs.filter(other => other.projectId === doc.projectId && !other.graph.title.trim())
-  const index = blank.indexOf(doc)
-  return index > 0 ? 'Untitled canvas ' + (index + 1) : 'Untitled canvas'
 }
 
 function CanvasIcon({ doc }: { doc: Document }) {
@@ -72,7 +65,7 @@ export function useChats() {
 
 type ChatTurn = {
   text: string
-  activity: (Omit<Activity, 'nodeId'> | { kind: 'user'; id: string; text: string })[]
+  activity: Omit<Activity, 'nodeId'>[]
   steerId?: string
   reply: string
   status: 'waiting' | 'completed' | 'error'
@@ -122,15 +115,6 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
     if (visible && follow.current) element.scrollTop = element.scrollHeight
   }, [turns, visible])
 
-  function changeComposer(state: ComposerState, accepted?: string) {
-    setComposer(state)
-    if (!accepted) return
-    follow.current = true
-    const index = turns.length - 1
-    const item = { kind: 'user' as const, id: crypto.randomUUID(), text: accepted }
-    setTurns(prev => prev.with(index, { ...prev[index], activity: [...prev[index].activity, item] }))
-  }
-
   async function send(draft: Draft) {
     follow.current = true
     const index = turns.length
@@ -146,6 +130,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
     })
     const unsubscribe = window.graphit.onChatProgress((event, chatId) => {
       if (chatId !== id) return
+      if (event.kind === 'steer' && !event.sender) follow.current = true
       update(turn => {
         if (event.kind === 'answer') return { ...turn, reply: event.text }
         if (event.kind === 'commentary' && !event.text) {
@@ -187,7 +172,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
         {turns.map(({ text, activity, reply, status }, index) => (
           <Fragment key={index}>
             <div className="output user">{text}</div>
-            {activity.map(item => item.kind === 'user' ? <div key={item.id} className="output user">{item.text}</div> : (
+            {activity.map(item => (
               <div key={item.id} {...(item === runningTool && waitingStatus)}>
                 <ActivityEntry item={item} active={status === 'waiting'} />
               </div>
@@ -199,7 +184,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
         {waiting && !runningTool && <span className="status running" {...waitingStatus}><LoaderCircle /></span>}
       </div>
       <ChatComposer input={visible ? input : undefined} workspace={workspace} projectId={project.id}
-        canvasName={canvasName} state={composer} change={changeComposer}
+        canvasName={canvasName} state={composer} change={setComposer}
         send={waiting ? undefined : send} steerId={waiting ? current.steerId : undefined} />
     </section>
   )

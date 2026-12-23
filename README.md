@@ -19,7 +19,7 @@ Click the gear in the header of Quick Chat or a runnable node to choose **Model*
 3. Click **Run**. Graphit follows arrows from Start. Tasks outside those paths stay idle. Each task receives its upstream results.
 4. Open **Activity** for live Codex commentary and tool actions. Select a task to see its own activity and output. Respond in Graphit if Codex asks for approval or more information.
 
-To steer a running agent, type a message in Quick Chat or the running node’s inspector and press **Enter**.
+To steer a running agent, type a message in Quick Chat or the running node’s inspector and press **Enter**. When a node receives guidance from you or another agent, Graphit saves the message and sender in the node’s log and the canvas **Activity** log. Quick Chat keeps guidance you send to its agent only until you close the chat.
 
 Tasks along a single path run in order. If **Plan** connects to both **Write code** and **Write docs**, the two branches can run together. If both connect to **Review**, it waits until both finish. A second arrow from **Plan** to **Write code** would duplicate an existing connection, so Graphit ignores it.
 

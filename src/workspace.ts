@@ -6,11 +6,10 @@ import {
   type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
 } from './shared'
 
-// Keep drafts and acknowledged messages with the attempt when switching nodes or tabs.
+// Keep drafts with the attempt when switching nodes or tabs.
 export type NodeProgress = Progress & {
   steerId?: string
   composer?: ComposerState
-  guidance?: string[]
 }
 
 export type Document = Omit<CanvasDoc, 'progress'> & {
@@ -107,7 +106,7 @@ export function useWorkspace(initial: Library) {
     update(id, doc => {
       const previous = doc.progress.find(p => p.nodeId === event.nodeId)
       const result = event.status === 'running' ? event : {
-        ...event, steerId: previous?.steerId, guidance: previous?.guidance,
+        ...event, steerId: previous?.steerId,
         composer: previous?.composer?.error ? previous.composer : undefined,
       }
       const progress = [...doc.progress.filter(p => p.nodeId !== event.nodeId), result]
@@ -124,12 +123,11 @@ export function useWorkspace(initial: Library) {
     }))
   }), [update])
 
-  function changeComposer(id: string, turn: NodeProgress, composer: ComposerState, accepted?: string) {
+  function changeComposer(id: string, turn: NodeProgress, composer: ComposerState) {
     update(id, doc => ({
       ...doc, progress: doc.progress.map(p => {
         if (p.nodeId !== turn.nodeId || p.steerId !== turn.steerId) return p
-        const guidance = accepted ? [...(p.guidance ?? []), accepted] : p.guidance
-        return { ...p, guidance, composer: p.status === 'running' || composer.error ? composer : undefined }
+        return { ...p, composer: p.status === 'running' || composer.error ? composer : undefined }
       }),
     }))
   }

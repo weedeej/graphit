@@ -392,9 +392,10 @@ function openSession(
     if (status && status !== 'inProgress') return
     turn.id = id
     const active = turn
-    turn.unregister = turn.live?.onSteer?.(async message => {
-      if (!threadId || turn !== active) throw new Error('This turn is no longer running.')
-      await server.steer(threadId, id, message)
+    turn.unregister = turn.live?.onSteer?.(message => {
+      if (!threadId || turn !== active) return Promise.reject(new Error('This turn is no longer running.'))
+      // Let callers log confirmation before the next packet can complete this turn.
+      return server.steer(threadId, id, message)
     })
   }
 

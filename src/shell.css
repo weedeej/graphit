@@ -153,16 +153,18 @@
   color: var(--ink);
 }
 .chat-messages > :not(:first-child) { margin-top: 10px; }
-.output.user {
+.output.user, .output.steer {
   width: fit-content;
   max-width: calc(100% - 16px);
-  margin-left: auto;
   padding: 7px 10px;
   border-radius: 10px;
   background: var(--wash);
 }
+.output.user { margin-left: auto; }
+.output.steer { margin-block: 10px; }
+.output.steer strong { display: block; color: var(--accent); font-weight: 620; }
 .chat-messages .error, .composer-error { color: var(--red); }
-.node-inspector :is(.user, .composer-error) { margin-bottom: 10px; }
+.node-inspector .composer-error { margin-bottom: 10px; }
 .node-inspector .chat-composer { scroll-margin-block: 10px; }
 .chat-composer {
   display: flex;

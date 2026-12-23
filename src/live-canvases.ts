@@ -1,5 +1,5 @@
-import { runOrder } from './plan'
-import type { CanvasDoc, Mention, Step } from './shared'
+import { runOrder, startNodeId } from './plan'
+import { canvasName, type CanvasDoc, type Mention, type Step } from './shared'
 
 export type Steer = (message: string) => Promise<void>
 export type CanvasCall = (tool: string, args: unknown) => Promise<unknown>
@@ -47,10 +47,21 @@ function nodeKey(canvasId: string, nodeId: string) {
 
 type Source = { canvasId: string; nodeId: string }
 
+function senderName(canvases: CanvasDoc[], source?: Source) {
+  if (!source) return 'Quick Chat'
+  const canvas = canvases.find(doc => doc.id === source.canvasId)!
+  const node = canvas.graph.nodes.find(step => step.id === source.nodeId)!
+  const name = node.title.trim() || (node.id === startNodeId(canvas.graph) ? 'Start Node' : 'Untitled node')
+  return canvasName(canvas, canvases) + ' · ' + name
+}
+
 export class LiveCanvases {
   private readonly active = new Map<string, { steer: Steer; activityStart: number }>()
 
-  constructor(private readonly getCanvases: () => CanvasDoc[]) {}
+  constructor(
+    private readonly getCanvases: () => CanvasDoc[],
+    private readonly onSteer: (target: Source, text: string, sender: string) => void,
+  ) {}
 
   register(canvasId: string, nodeId: string, steer: Steer) {
     const key = nodeKey(canvasId, nodeId)
@@ -86,6 +97,7 @@ export class LiveCanvases {
         if (isSelf(nodeId)) throw new Error('A Graphit node cannot steer itself.')
         const turn = currentTurn(nodes[0])
         if (!turn) throw new Error('This node is not accepting guidance. Check its live progress.')
+        const name = senderName(this.getCanvases(), source)
         const sender = source ? 'node ' + JSON.stringify(source) : 'Quick Chat'
         try {
           await turn.steer('Guidance from a Graphit peer agent in ' + sender + '. ' +
@@ -93,6 +105,7 @@ export class LiveCanvases {
         } catch (cause) {
           throw new Error('Graphit could not confirm delivery to this node. Check its live progress.', { cause })
         }
+        this.onSteer({ canvasId, nodeId }, message, name)
         return { canvasId, nodeId, accepted: true }
       }
 
@@ -107,7 +120,8 @@ export class LiveCanvases {
           return {
             nodeId: id, title, additionOf, status: additionOf ? 'addition' : result?.status ?? 'idle',
             output: result?.output, canSteer: !!turn && !isSelf(id),
-            activity: turn ? activity.slice(turn.activityStart).filter(item => item.nodeId === id)
+            // Incoming guidance is private to the receiving node and its local log.
+            activity: turn ? activity.slice(turn.activityStart).filter(item => item.nodeId === id && item.kind !== 'steer')
               .map(({ kind, text, status }) => ({ kind, text, status })) : [],
           }
         }),

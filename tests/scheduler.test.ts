@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test'
 import { setImmediate as drain } from 'node:timers/promises'
 import { progressAfterEdit, progressForRun, runOrder } from '../src/plan'
 import { runGraph } from '../src/runner'
-import type { Graph, Progress, RunMode } from '../src/shared'
+import type { Graph, ModelSettings, Progress, RunMode } from '../src/shared'
 
 // Both branches feed the join, but the left branch has an extra step.
 const graph: Graph = {
@@ -166,4 +166,20 @@ test('changes invalidate affected dependencies without discarding unrelated work
   assert.deepEqual(kept({ ...graph, edges: [...graph.edges, { source: 'right', target: 'deeper' }] }),
     ['start', 'left', 'right'])
   assert.deepEqual(runOrder({ ...graph, startId: 'right' }).map(n => n.id), ['right', 'join'])
+})
+
+test('model settings edits invalidate only the changed node and its dependents on resume', () => {
+  function configured(modelSettings: ModelSettings) {
+    return { ...graph, nodes: graph.nodes.map(n => n.id === 'left' ? { ...n, modelSettings } : n) }
+  }
+  const overrides: ModelSettings[] = [
+    { model: 'test-model' }, { effort: 'low' }, { serviceTier: 'priority' }, { cyberAccessProgram: 'daybreakRed' },
+  ]
+  for (const settings of overrides) {
+    const edited = configured(settings)
+    const current = progressAfterEdit(graph, edited, checkpoints)
+    assert.deepEqual(progressForRun(edited, current, 'resume').map(event => event.nodeId), ['start', 'right'])
+    assert.deepEqual(progressAfterEdit(edited, structuredClone(edited), checkpoints), checkpoints)
+  }
+  assert.deepEqual(progressAfterEdit(graph, configured({}), checkpoints), checkpoints)
 })

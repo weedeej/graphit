@@ -8,6 +8,8 @@ Click **New Project** and choose a folder. Choosing a folder you've already open
 
 Switch canvases by clicking a tab or a canvas in the sidebar. Closing a tab leaves the saved canvas in the sidebar. Each canvas keeps its graph, results and activity.
 
+Click the gear in the header of Quick Chat or a runnable node to choose **Model**, **Reasoning**, **Speed mode** and **Cyber access**. Codex supplies the available choices and defaults for the project. Graphit saves each node's settings with its canvas. Quick Chat keeps its settings until you close the chat.
+
 ## Run a graph
 
 1. Click the **Start Node** on a fresh canvas and enter its instructions. To start elsewhere, select a task and choose **Set as Start Node**.
@@ -27,7 +29,7 @@ Parallel tasks share a project folder. Codex receives context about peer tasks, 
 - **Retry node** reruns just the selected task using its upstream results. Graphit clears results that depended on the previous attempt. Use **Resume** to continue downstream.
 - **Run** starts a fresh execution from Start.
 
-Editing a task's title, instructions or reachable inputs clears its checkpoint and affected downstream results. Moving cards or renaming the canvas preserves checkpoints. Each node keeps its activity log when you edit or rerun it.
+Editing a task's title, instructions, model settings or reachable inputs clears its checkpoint and affected downstream results. Moving cards or renaming the canvas preserves checkpoints. Each node keeps its activity log when you edit or rerun it.
 
 ## Starting folder and permissions
 

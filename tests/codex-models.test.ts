@@ -1,0 +1,152 @@
+// node_modules/.bin/esbuild tests/codex-models.test.ts --bundle --platform=node | node
+import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import test, { type TestContext } from 'node:test'
+import { createChat, listModels } from '../src/codex'
+import { runGraph } from '../src/runner'
+import type { ModelSettings, Progress } from '../src/shared'
+
+const cwd = process.cwd()
+const respond = async () => assert.fail('Unexpected Codex request')
+const selected: ModelSettings = {
+  model: 'other', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'daybreakBlue',
+}
+const model = {
+  model: 'base', displayName: 'Base', isDefault: true, defaultReasoningEffort: 'medium',
+  supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Description' }],
+  serviceTiers: [{ id: 'priority', name: 'Fast', description: 'Description' }],
+  defaultServiceTier: null, availableAccessPrograms: { cyber: ['standard'], daybreakAvailability: 'unknown' },
+}
+
+type Params = Record<string, unknown>
+function appServer(t: TestContext, replies: Record<string, (params: Params) => object> = {}) {
+  const previous = process.env.GRAPHIT_CODEX
+  process.env.GRAPHIT_CODEX = process.execPath
+  t.after(() => {
+    if (previous === undefined) delete process.env.GRAPHIT_CODEX
+    else process.env.GRAPHIT_CODEX = previous
+  })
+  const threads: Params[] = []
+  const turns: Params[] = []
+  const inputs: PassThrough[] = []
+  t.mock.method(childProcess, 'spawn', () => {
+    const stdin = new PassThrough()
+    const stdout = new PassThrough()
+    inputs.push(stdin)
+    const send = (packet: object) => stdout.write(JSON.stringify(packet) + '\n')
+    stdin.on('data', chunk => {
+      const { id, method, params } = JSON.parse(chunk.toString())
+      if (id === undefined) return
+      if (method === 'thread/start') threads.push(params)
+      if (method === 'turn/start') turns.push(params)
+      if (replies[method]) return send({ id, ...replies[method](params) })
+      const defaults: Record<string, object> = {
+        'config/read': { config: {} },
+        'model/list': { data: [model], nextCursor: null },
+        'thread/start': { thread: { id: String(threads.length) }, cwd, model: 'base', reasoningEffort: 'low' },
+      }
+      send({ id, result: defaults[method] ?? {} })
+      if (method !== 'turn/start') return
+      const text = params.outputSchema ? JSON.stringify({ status: 'completed', output: 'Done', additions: [] }) : 'Reply'
+      const { threadId } = params
+      send({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text } } })
+      send({ method: 'turn/completed', params: { threadId, turn: { status: 'completed' } } })
+    })
+    return Object.assign(new EventEmitter(), { stdin, stdout, stderr: new PassThrough() })
+  })
+  return { threads, turns, inputs }
+}
+
+test('lists visible models and project defaults without opening a thread or returning private config', async t => {
+  const { threads, inputs } = appServer(t, {
+    'config/read': params => ({ result: { config: params.cwd === cwd ? {
+      model_provider: 'project', model: 'other', model_reasoning_effort: 'low', service_tier: 'priority',
+      developer_instructions: 'private',
+    } : {} } }),
+    'model/list': ({ cursor, modelProvider }) => {
+      if (modelProvider !== 'project') return { result: { data: [] } }
+      if (!cursor) return { result: { data: [model, { ...model, model: 'hidden', hidden: true }], nextCursor: 'more' } }
+      return { result: { data: [{
+        ...model, model: 'other', displayName: 'Other', isDefault: false, serviceTiers: [],
+        availableAccessPrograms: null, defaultServiceTier: 'default',
+      }], nextCursor: null } }
+    },
+  })
+  assert.deepEqual(await listModels(cwd), {
+    defaults: { model: 'other', effort: 'low', serviceTier: 'priority' },
+    models: [
+      { model: 'base', displayName: 'Base', efforts: ['medium'], defaultEffort: 'medium',
+        serviceTiers: [{ id: 'priority', name: 'Fast' }], cyber: ['standard'] },
+      { model: 'other', displayName: 'Other', efforts: ['medium'], defaultEffort: 'medium',
+        serviceTiers: [], cyber: [], defaultServiceTier: 'default' },
+    ],
+  })
+  assert.deepEqual(threads, [])
+  assert.ok(inputs[0].writableEnded)
+})
+
+test('uses catalog defaults when the project has no configured overrides', async t => {
+  appServer(t)
+  assert.deepEqual((await listModels(cwd)).defaults, { model: 'base', effort: 'medium' })
+})
+
+test('reports a model discovery failure and closes the server', async t => {
+  const { inputs } = appServer(t, { 'model/list': () => ({ error: { message: 'Models unavailable' } }) })
+  await assert.rejects(listModels(cwd), /Models unavailable/)
+  assert.ok(inputs[0].writableEnded)
+})
+
+test('node settings reach Codex without changing the permission policy or the next node', async t => {
+  const { threads, turns } = appServer(t)
+  const events: Progress[] = []
+  await runGraph({
+    title: 'Checks',
+    nodes: [
+      { id: 'a', title: 'A', instruction: 'Check', x: 0, y: 0, modelSettings: selected },
+      { id: 'b', title: 'B', instruction: 'Check', x: 0, y: 1 },
+    ],
+    edges: [{ source: 'a', target: 'b' }],
+  }, cwd, event => events.push(event), new AbortController().signal, respond)
+  assert.equal(events.at(-1)?.status, 'completed', events.at(-1)?.output)
+  for (const thread of threads) assert.deepEqual(thread, { cwd, ephemeral: true })
+  assert.deepEqual(turns.map(({ threadId, outputSchema, input, ...settings }) => settings), [
+    { model: 'other', effort: 'high', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue' },
+    {},
+  ])
+})
+
+test('a chat can change and clear model settings on the same thread', async t => {
+  const { turns } = appServer(t)
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const chat = createChat(cwd, controller.signal, respond)
+  assert.equal(await chat.send('First'), 'Reply')
+  await chat.send('Second', selected)
+  await chat.send('Third', { serviceTier: 'default', cyberAccessProgram: 'standard' })
+  await chat.send('Fourth')
+  assert.deepEqual(turns.map(({ input, ...params }) => params), [
+    { threadId: '1' },
+    { threadId: '1', model: 'other', effort: 'high', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue' },
+    { threadId: '1', model: 'base', effort: 'low', serviceTierForTurn: 'default', cyberAccessProgram: 'standard' },
+    { threadId: '1' },
+  ])
+})
+
+test('a chat without configured reasoning restores the model default after an override', async t => {
+  const { turns } = appServer(t, {
+    'thread/start': () => ({ result: { cwd, thread: { id: 'root' }, model: 'base', reasoningEffort: null } }),
+    'model/list': ({ cursor }) => ({ result: cursor
+      ? { data: [model], nextCursor: null }
+      : { data: [{ ...model, model: 'other', defaultReasoningEffort: 'low' }], nextCursor: 'more' } }),
+  })
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const chat = createChat(cwd, controller.signal, respond)
+  await chat.send('First', selected)
+  await chat.send('Reset')
+  assert.equal(turns[1].threadId, 'root')
+  assert.equal(turns[1].model, 'base')
+  assert.equal(turns[1].effort, 'medium')
+})

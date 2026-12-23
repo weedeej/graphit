@@ -3,7 +3,17 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { validMentions } from './canvas-mentions'
 import { graphOrder } from './plan'
-import { example, type Graph } from './shared'
+import { cyberAccessPrograms, example, type Graph, type ModelSettings } from './shared'
+
+export function validModelSettings(value: unknown): value is ModelSettings | undefined {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false
+  return Object.entries(value).every(([key, setting]) => {
+    if (key === 'cyberAccessProgram') return setting === undefined || cyberAccessPrograms.includes(setting)
+    return (key === 'model' || key === 'effort' || key === 'serviceTier') &&
+      (setting === undefined || (typeof setting === 'string' && !!setting.trim()))
+  })
+}
 
 export function checkGraph(graph: unknown): asserts graph is Graph {
   const value = graph as Partial<Graph> | null
@@ -15,7 +25,7 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
       typeof node?.id === 'string' && typeof node.title === 'string' &&
       (node.additionOf === undefined || typeof node.additionOf === 'string') &&
       typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y) &&
-      validMentions(node)
+      validModelSettings(node.modelSettings) && validMentions(node)
     ) ||
     !value.edges.every((edge) => typeof edge?.source === 'string' && typeof edge.target === 'string')
   ) throw new Error('Invalid Graphit graph.')

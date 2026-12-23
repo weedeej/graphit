@@ -41,3 +41,23 @@ test('a failed snapshot leaves the saved canvas intact', (t) => {
   assert.throws(() => saveGraph(profile, { ...saved, title: 'Unsaved edit' }))
   assert.deepEqual(loadGraph(profile), saved)
 })
+
+test('model settings persist per node and invalid overrides leave the saved graph intact', t => {
+  const profile = mkdtempSync('.graphit-test-')
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const graph = structuredClone(example)
+  graph.nodes[0].modelSettings = {
+    model: 'test-model', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'daybreakBlue',
+  }
+  graph.nodes[1].modelSettings = { effort: 'low' }
+  saveGraph(profile, graph)
+
+  for (const modelSettings of [
+    null, [], { model: ' ' }, { effort: false }, { serviceTier: {} },
+    { cyberAccessProgram: 'unknown' }, { approvalPolicy: 'never' },
+  ]) {
+    const nodes = [{ ...graph.nodes[0], modelSettings }, ...graph.nodes.slice(1)]
+    assert.throws(() => saveGraph(profile, { ...graph, nodes }), /Invalid Graphit graph/)
+  }
+  assert.deepEqual(loadGraph(profile), graph)
+})

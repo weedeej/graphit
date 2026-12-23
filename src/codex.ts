@@ -5,7 +5,8 @@ import { createInterface } from 'node:readline'
 import { version } from '../package.json'
 import { activityFeed, chatFeed } from './codex-activity'
 import type { CodexResponder } from './codex-request'
-import { additionKey, type Activity, type Addition, type ChatProgress } from './shared'
+import { additionKey, cyberAccessPrograms, type Activity, type Addition, type ChatProgress,
+  type ModelCatalog, type ModelOption, type ModelSettings } from './shared'
 
 declare const GRAPHIT_SOURCE_ROOT: string
 
@@ -66,6 +67,9 @@ type Session = {
   thread: { id: string }
   instructionSources: string[]
   cwd: string
+  model: string
+  modelProvider: string
+  reasoningEffort: string | null
 }
 type Result = { status: 'completed' | 'failed'; output: string; additions: Addition[] }
 
@@ -115,13 +119,139 @@ function prototypeGuidance(cwd: string) {
   return `Shared project instructions from ${sharedPath}\n${sharedRules}\n\n`
 }
 
+function openServer(cwd: string) {
+  const child = spawn(executable(), ['app-server', '--stdio'], { cwd, windowsHide: true })
+  const lines = createInterface({ input: child.stdout })
+  const input = lines[Symbol.asyncIterator]()
+  child.stderr.resume()
+  let failure: Error | undefined
+  const fail = (reason: Error) => {
+    failure ??= reason
+    lines.close()
+  }
+  child.once('error', () => {
+    fail(new Error('Cannot start Codex CLI. Install @openai/codex or set GRAPHIT_CODEX to the native executable.'))
+  })
+  child.stdin.on('error', fail)
+  lines.once('error', fail)
+
+  const send = (packet: object) => child.stdin.write(JSON.stringify(packet) + '\n')
+  // Client calls are serial. Server requests have an independent ID space.
+  const request = (method: string, params: object) => send({ id: method, method, params })
+  function initialize() {
+    request('initialize', {
+      clientInfo: { name: 'graphit', title: 'Graphit', version },
+      capabilities: { experimentalApi: true, requiredHumanApproval: true },
+    })
+  }
+  async function* messages() {
+    for await (const line of input) {
+      const packet = JSON.parse(line)
+      if (!packet.method && packet.error) throw new Error(packet.error.message)
+      if (!packet.method && packet.id === 'initialize') send({ method: 'initialized' })
+      yield packet
+    }
+    if (failure) throw failure
+  }
+  function close() {
+    lines.close()
+    // EOF lets the app server shut down its own MCP clients.
+    child.stdout.resume()
+    child.stdin.end()
+  }
+  return { child, send, request, initialize, messages, close }
+}
+
+type CatalogModel = {
+  model: string
+  displayName: string
+  isDefault: boolean
+  hidden: boolean
+  supportedReasoningEfforts: { reasoningEffort: string }[]
+  defaultReasoningEffort: string
+  serviceTiers: ModelOption['serviceTiers']
+  defaultServiceTier: string | null
+  availableAccessPrograms: { cyber: string[] } | null
+}
+type ModelPage = { data: CatalogModel[]; nextCursor: string | null }
+
+function modelPages(server: ReturnType<typeof openServer>, modelProvider?: string, includeHidden = false) {
+  const cursors = new Set<string>()
+  function load(cursor?: string) {
+    if (cursor) {
+      if (cursors.has(cursor)) throw new Error('Codex repeated a model list page.')
+      cursors.add(cursor)
+    }
+    server.request('model/list', { modelProvider, includeHidden, cursor })
+  }
+  load()
+  return load
+}
+
+function modelOption(item: CatalogModel): ModelOption {
+  const option: ModelOption = {
+    model: item.model,
+    displayName: item.displayName || item.model,
+    efforts: item.supportedReasoningEfforts?.map(entry => entry.reasoningEffort) ?? [],
+    serviceTiers: item.serviceTiers?.map(({ id, name }) => ({ id, name })) ?? [],
+    cyber: cyberAccessPrograms.filter(program => item.availableAccessPrograms?.cyber.includes(program)),
+  }
+  if (item.defaultReasoningEffort) option.defaultEffort = item.defaultReasoningEffort
+  if (item.defaultServiceTier) option.defaultServiceTier = item.defaultServiceTier
+  return option
+}
+
+// Read only the selected project's picker data. Never send its full config to the renderer.
+export async function listModels(cwd: string): Promise<ModelCatalog> {
+  const server = openServer(cwd)
+  try {
+    const defaults: ModelSettings = {}
+    const models: ModelOption[] = []
+    let nextPage: ReturnType<typeof modelPages> | undefined
+    server.initialize()
+    for await (const { id, method, result } of server.messages()) {
+      if (method) {
+        if (id !== undefined) throw new Error('Unexpected Codex request while listing models.')
+        continue
+      }
+      if (id === 'initialize') {
+        server.request('config/read', { cwd })
+      } else if (id === 'config/read') {
+        const { model, model_provider, model_reasoning_effort, service_tier } = result.config
+        if (model) defaults.model = model
+        if (model_reasoning_effort) defaults.effort = model_reasoning_effort
+        if (service_tier) defaults.serviceTier = service_tier
+        nextPage = modelPages(server, model_provider ?? undefined)
+      } else if (id === 'model/list' && nextPage) {
+        const { data, nextCursor }: ModelPage = result
+        for (const item of data) {
+          if (item.hidden) continue
+          if (item.isDefault) defaults.model ??= item.model
+          models.push(modelOption(item))
+        }
+        if (!nextCursor) {
+          const model = models.find(option => option.model === defaults.model)
+          if (model?.defaultEffort) defaults.effort ??= model.defaultEffort
+          if (model?.defaultServiceTier) defaults.serviceTier ??= model.defaultServiceTier
+          return { defaults, models }
+        }
+        nextPage(nextCursor)
+      }
+    }
+    throw new Error('Codex closed before returning models.')
+  } finally {
+    server.close()
+  }
+}
+
 export async function runNode(
   cwd: string, prompt: string, signal: AbortSignal, respond: CodexResponder,
   onActivity?: (activity: Omit<Activity, 'nodeId'>) => void,
+  settings?: ModelSettings,
 ): Promise<Result> {
   const session = openSession(cwd, signal, respond, 'node')
   try {
-    return parseResult(await session.send(prompt, onActivity && activityFeed(onActivity)))
+    return parseResult(await session.send(prompt, onActivity && activityFeed(onActivity), settings))
   } finally {
     session.close()
   }
@@ -131,7 +261,7 @@ export function createChat(
   cwd: string, signal: AbortSignal, respond: CodexResponder, onProgress?: (event: ChatProgress) => void,
 ) {
   const { send } = openSession(cwd, signal, respond, 'chat')
-  return { send: (message: string) => send(message, chatFeed(onProgress)) }
+  return { send: (message: string, settings?: ModelSettings) => send(message, chatFeed(onProgress), settings) }
 }
 
 type Feed = ReturnType<typeof activityFeed> | ReturnType<typeof chatFeed>
@@ -142,15 +272,18 @@ function openSession(
 ) {
   signal.throwIfAborted()
   const guidance = prototypeGuidance(cwd)
-  const child = spawn(executable(), ['app-server', '--stdio'], { cwd, windowsHide: true })
-  const lines = createInterface({ input: child.stdout })
-  child.stderr.resume()
+  const server = openServer(cwd)
+  const { child, send, request } = server
   const pending = new Map<RequestId, AbortController>()
   const patches = new Map<string, unknown>()
   let threadId: string | undefined
+  let initial: Session
+  let effortPage: ReturnType<typeof modelPages> | undefined
+  let previous: ModelSettings = {}
   let turn: {
     id?: string
     notify?: Feed
+    settings: ModelSettings
     input: string[]
     answer: string
     resolve: (answer: string) => void
@@ -167,27 +300,18 @@ function openSession(
     for (const controller of pending.values()) controller.abort()
     pending.clear()
     patches.clear()
-    lines.close()
-    // EOF lets the app server shut down its own MCP clients.
-    child.stdout.resume()
-    child.stdin.end()
+    server.close()
   }
   const stop = () => {
     const running = !!turn
     close(signal.reason)
     if (running && child.exitCode === null) child.kill()
   }
-  child.once('error', () => {
-    close(new Error('Cannot start Codex CLI. Install @openai/codex or set GRAPHIT_CODEX to the native executable.'))
-  })
   child.once('exit', () => {
     // A final response may still be buffered on stdout when a busy process exits.
     if (!turn) close()
   })
-  lines.once('error', close)
-  child.stdin.on('error', stop)
   signal.addEventListener('abort', stop, { once: true })
-  const send = (packet: object) => child.stdin.write(JSON.stringify(packet) + '\n')
   async function reply(id: RequestId, method: string, params: Record<string, unknown>) {
     pending.get(id)?.abort()
     const controller = new AbortController()
@@ -204,25 +328,34 @@ function openSession(
     }
   }
 
-  // Client calls are serial. Server requests have an independent ID space.
-  const request = (method: string, params: object) => send({ id: method, method, params })
-  function startTurn(input: string[]) {
+  function startTurn() {
+    if (!turn) return
+    const { settings, input } = turn
+    // Model and effort persist on the thread. Restore them when an override is removed.
+    const effort = settings.effort ?? (previous.effort ? initial.reasoningEffort : undefined)
+    if (effort === null && !effortPage) {
+      // A null initial effort inherits the model default. Sending null won't clear a sticky effort.
+      effortPage = modelPages(server, initial.modelProvider, true)
+      return
+    }
     request('turn/start', {
       threadId,
+      model: settings.model ?? (previous.model ? initial.model : undefined),
+      effort,
+      serviceTierForTurn: settings.serviceTier,
+      cyberAccessProgram: settings.cyberAccessProgram,
       input: input.map(text => ({ type: 'text', text, text_elements: [] })),
       outputSchema: kind === 'node' ? outputSchema : undefined,
     })
+    previous = settings
   }
 
   // Keep reading between chat messages so withdrawals and server exits are handled while idle.
   async function receive() {
-    for await (const line of lines) {
+    for await (const { id, method, params, result } of server.messages()) {
       if (closed) return
-      const { id, method, params, error, result } = JSON.parse(line)
       if (!method) {
-        if (error) throw new Error(error.message)
         if (id === 'initialize') {
-          send({ method: 'initialized' })
           request('thread/start', { cwd, ephemeral: true })
         } else if (id === 'thread/start') {
           const session: Session = result
@@ -230,8 +363,17 @@ function openSession(
           if (guidance && !session.instructionSources?.some(path => !relative(join(cwd, 'AGENTS.md'), path))) {
             throw new Error('Codex could not load workspace instructions from ' + join(cwd, 'AGENTS.md'))
           }
+          initial = session
           threadId = session.thread.id
-          if (turn) startTurn(turn.input)
+          startTurn()
+        } else if (id === 'model/list' && effortPage) {
+          const { data, nextCursor }: ModelPage = result
+          const match = data.find(item => item.model === initial.model)
+          if (!match && nextCursor) effortPage(nextCursor)
+          else {
+            initial.reasoningEffort = match?.defaultReasoningEffort ?? null
+            startTurn()
+          }
         } else if (id === 'turn/start' && turn) {
           turn.id ??= result?.turn?.id
         }
@@ -275,19 +417,16 @@ function openSession(
   }
   void receive().catch(close)
 
-  function sendMessage(message: string, notify?: Feed) {
+  function sendMessage(message: string, notify?: Feed, settings: ModelSettings = {}) {
     return new Promise<string>((resolve, reject) => {
       if (closed) throw closed
       if (turn) throw new Error('A Codex turn is already running.')
       const input = [message]
       if (kind === 'node') input.push('\n\n' + guidance + instructions)
       else if (!threadId && guidance) input.push('\n\n' + guidance)
-      turn = { input, notify, answer: '', resolve, reject }
-      if (threadId) startTurn(input)
-      else request('initialize', {
-        clientInfo: { name: 'graphit', title: 'Graphit', version },
-        capabilities: { experimentalApi: true, requiredHumanApproval: true },
-      })
+      turn = { input, notify, settings, answer: '', resolve, reject }
+      if (threadId) startTurn()
+      else server.initialize()
     })
   }
   return { send: sendMessage, close }

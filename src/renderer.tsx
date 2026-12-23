@@ -220,15 +220,9 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
             close={() => select(null)} remove={remove}
             start={startNodeId(graph) !== selected.id ? () => edit({ ...graph, startId: selected.id }) : undefined}
             retry={results.has(selected.id) ? () => run({ retry: selected.id }) : undefined}
-            update={(field, draft) => {
-              const updated = { ...selected, [field]: draft.text }
-              const mentions = { ...selected.mentions }
-              if (draft.mentions.length) mentions[field] = draft.mentions
-              else delete mentions[field]
-              if (mentions.title || mentions.instruction) updated.mentions = mentions
-              else delete updated.mentions
+            update={(updated, field) => {
               const nodes = graph.nodes.map(node => node === selected ? updated : node)
-              edit({ ...graph, nodes }, field + ':' + selected.id)
+              edit({ ...graph, nodes }, field && field + ':' + selected.id)
             }}
           />
         )}

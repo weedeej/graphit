@@ -3,9 +3,9 @@ import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { createChat } from './codex'
+import { createChat, listModels } from './codex'
 import { createResponder, type CodexAnswer } from './codex-request'
-import { checkGraph } from './graph-store'
+import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
 import { runGraph } from './runner'
 import type { Activity, Progress, PromptRequest, PromptSource, RunMode } from './shared'
@@ -28,6 +28,10 @@ function runMode(mode: unknown): RunMode {
 
 function checkChatId(id: unknown): asserts id is string {
   if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid chat ID.')
+}
+
+function checkProjectId(id: unknown): asserts id is string {
+  if (typeof id !== 'string' || !id.trim()) throw new Error('Unknown project.')
 }
 
 function openCanvas() {
@@ -174,6 +178,10 @@ function openCanvas() {
     }
   })
   handle('stop', id => runs.get(store.canvas(id).id)?.abort())
+  handle('list-models', projectId => {
+    checkProjectId(projectId)
+    return listModels(store.projectFolder(projectId))
+  })
 
   const chats = new Map<string, {
     projectId: string
@@ -190,10 +198,11 @@ function openCanvas() {
     chats.get(id)?.controller.abort()
     chats.delete(id)
   })
-  handle('send-chat', async (chatId, projectId, message) => {
+  handle('send-chat', async (chatId, projectId, message, settings) => {
     checkChatId(chatId)
-    if (typeof projectId !== 'string' || !projectId.trim()) throw new Error('Unknown project.')
+    checkProjectId(projectId)
     if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a chat message.')
+    if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
     let chat = chats.get(chatId)
     if (chat ? chat.projectId !== projectId : [...chats.values()].some(open => open.projectId === projectId)) {
       throw new Error('This message does not belong to the open chat.')
@@ -211,7 +220,7 @@ function openCanvas() {
         chats.set(chatId, chat)
       }
       chat.busy = true
-      const reply = await chat.session.send(message)
+      const reply = await chat.session.send(message, settings)
       controller.signal.throwIfAborted()
       chat.busy = false
       return reply

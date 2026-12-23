@@ -16,7 +16,8 @@ const graphit: Graphit = {
   save: (graph, canvasId) => invoke('save', graph, canvasId),
   run: (graph, canvasId, mode) => invoke('run', graph, canvasId, mode),
   stop: (canvasId) => invoke('stop', canvasId),
-  sendChat: (chatId, projectId, message) => invoke('send-chat', chatId, projectId, message),
+  listModels: projectId => invoke('list-models', projectId),
+  sendChat: (chatId, projectId, message, settings) => invoke('send-chat', chatId, projectId, message, settings),
   closeChat: (chatId) => invoke('close-chat', chatId),
   answerPrompt: (id, answer) => invoke('answer-prompt', id, answer),
   onPrompt(callback) {

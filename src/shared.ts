@@ -2,10 +2,28 @@ import type { CodexAnswer, CodexPrompt } from './codex-request'
 
 export type Addition = { title: string; description: string }
 export type Mention = { id: string; nodeId?: string; start: number; end: number }
+export const cyberAccessPrograms = ['standard', 'daybreakBlue', 'daybreakRed'] as const
+export type ModelSettings = {
+  model?: string
+  effort?: string
+  serviceTier?: string
+  cyberAccessProgram?: typeof cyberAccessPrograms[number]
+}
+export type ModelOption = {
+  model: string
+  displayName: string
+  efforts: string[]
+  defaultEffort?: string
+  serviceTiers: { id: string; name: string }[]
+  defaultServiceTier?: string
+  cyber: NonNullable<ModelSettings['cyberAccessProgram']>[]
+}
+export type ModelCatalog = { defaults: ModelSettings; models: ModelOption[] }
 export type Step = {
   id: string
   title: string
   instruction: string
+  modelSettings?: ModelSettings
   mentions?: { title?: Mention[]; instruction?: Mention[] }
   x: number
   y: number
@@ -79,7 +97,8 @@ export interface Graphit {
   save(graph: Graph, canvasId: string): Promise<void>
   run(graph: Graph, canvasId: string, mode: RunMode): Promise<void>
   stop(canvasId: string): Promise<void>
-  sendChat(chatId: string, projectId: string, message: string): Promise<string>
+  listModels(projectId: string): Promise<ModelCatalog>
+  sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings): Promise<string>
   closeChat(chatId: string): Promise<void>
   answerPrompt(id: number, answer: CodexAnswer | null): Promise<void>
   onPrompt(callback: (request: PromptRequest | null) => void): () => void

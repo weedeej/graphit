@@ -7,8 +7,9 @@ import { AgentReply } from './agent-reply'
 import { Status } from './canvas'
 import { ChatComposer } from './chat-composer'
 import { interactionTime, minute } from './interaction-time'
+import { ModelSettingsButton } from './model-settings'
 import { ActivityEntry } from './panels'
-import type { Activity, Project } from './shared'
+import type { Activity, ModelSettings, Project } from './shared'
 import { message, type Document, type Workspace } from './workspace'
 
 export function folderName(folder: string) {
@@ -88,6 +89,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
   const { warn } = workspace
   const label = folderName(project.folder)
   const [turns, setTurns] = useState<ChatTurn[]>([])
+  const [modelSettings, setModelSettings] = useState<ModelSettings>()
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
   const runningTool = waiting && current.activity.findLast(item => item.kind === 'tool' && item.status === 'running')
@@ -140,7 +142,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
       })
     })
     try {
-      const reply = await window.graphit.sendChat(id, project.id, prompt)
+      const reply = await window.graphit.sendChat(id, project.id, prompt, modelSettings)
       update(turn => ({ ...turn, reply, status: 'completed' }))
     } catch (e) {
       const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)
@@ -155,6 +157,8 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
       <div className="inspector-head">
         <MessageCircleMore />
         <h2 title={project.folder}>{label}</h2>
+        {visible && <ModelSettingsButton projectId={project.id} value={modelSettings}
+          onChange={setModelSettings} disabled={waiting} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
         <button title="Close chat" aria-label="Close chat" onClick={close}><X /></button>
       </div>

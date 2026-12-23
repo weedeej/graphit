@@ -4,6 +4,7 @@ import { AgentReply } from './agent-reply'
 import { Status } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { useMentionPicker, type MentionSource } from './mention-picker'
+import { ModelSettingsButton } from './model-settings'
 import { startNodeId } from './plan'
 import type { Activity, Progress, Step } from './shared'
 import type { Document } from './workspace'
@@ -81,7 +82,7 @@ type InspectorProps = {
   activity: Activity[]
   locked: boolean
   source: MentionSource
-  update: (field: 'title' | 'instruction', draft: Draft) => void
+  update: (node: Step, field?: 'title' | 'instruction') => void
   close: () => void
   remove: () => void
   start?: () => void
@@ -89,19 +90,35 @@ type InspectorProps = {
 }
 
 export function Inspector({ node, event, activity, locked, source, update, close, remove, start, retry }: InspectorProps) {
+  function updateDraft(field: 'title' | 'instruction', draft: Draft) {
+    const updated = { ...node, [field]: draft.text }
+    const mentions = { ...node.mentions }
+    if (draft.mentions.length) mentions[field] = draft.mentions
+    else delete mentions[field]
+    if (mentions.title || mentions.instruction) updated.mentions = mentions
+    else delete updated.mentions
+    update(updated, field)
+  }
+
   const options = { source, readOnly: locked, excludeNodeId: node.id }
   const title = useMentionPicker({
     ...options, draft: { text: node.title, mentions: node.mentions?.title ?? [] },
-    update: draft => update('title', draft),
+    update: draft => updateDraft('title', draft),
   })
   const instruction = useMentionPicker({
     ...options, draft: { text: node.instruction, mentions: node.mentions?.instruction ?? [] },
-    update: draft => update('instruction', draft),
+    update: draft => updateDraft('instruction', draft),
   })
   return (
     <aside className="node-inspector" aria-label="Node">
       <div className="inspector-head">
         {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
+        {!node.additionOf && <ModelSettingsButton projectId={source.projectId} value={node.modelSettings}
+          disabled={locked} onChange={modelSettings => {
+            const updated = { ...node, modelSettings }
+            if (!modelSettings) delete updated.modelSettings
+            update(updated)
+          }} />}
         <button onClick={remove} title="Delete node" aria-label="Delete node" disabled={locked} className="delete"><Trash2 /></button>
         <Close onClick={close} />
       </div>

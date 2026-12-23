@@ -70,7 +70,7 @@ export async function runGraph(
     let event: Progress
     try {
       const result = await runNode(workspace, prompt, signal, respond,
-        onActivity && (activity => onActivity({ ...activity, nodeId })))
+        onActivity && (activity => onActivity({ ...activity, nodeId })), node.modelSettings)
       signal.throwIfAborted()
       event = { ...result, nodeId }
     } catch (error) {

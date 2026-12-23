@@ -7,16 +7,16 @@ Open [Graphit.exe](release/Graphit/Graphit.exe) on Windows. Graphit uses your ex
 1. Click the current workspace name in the top bar and choose a folder in the Windows folder picker.
 2. Try the example or open the menu beside the graph title and choose **New graph**.
 3. Click **Add node** and enter the task in the node's instructions. Drag from a node's right port to the next node's left port to pass its result along.
-4. **Read-only** is the default. Choose **Workspace write** to let Codex edit files in the selected folder.
+4. **Read-only** is the default. Choose **File write** to let Codex edit files, including files outside the selected folder.
 5. Click **Run**. Follow the highlights and click any node to inspect its output. **Stop** ends the run. It does not undo earlier file changes.
 
 Graphit saves your current graph locally in `%APPDATA%\graphit-prototype\graph.json`. Run output is temporary.
 
-## Working folder
+## Starting folder
 
 Graphit initially uses `graphit-prototype` and remembers your last folder in your local app profile. Switching folders keeps your graph and resets access to **Read-only**.
 
-Each node starts a fresh Codex CLI thread in the selected folder and follows any applicable project instructions. To work on Graphit itself, select the `graphit-prototype` checkout. The local prototype instructions and shared Graphit rules apply there.
+Each node starts a fresh Codex CLI thread in the selected folder. Its task and applicable `AGENTS.md` instructions can direct it to another folder. For example, you can start in `graphit` and use **File write** to change the desktop app. The shared Graphit rules direct Codex to `graphit-prototype`, where the local prototype instructions also apply.
 
 Nodes run in dependency order. Each receives the results of its upstream nodes. A failed step stops the run.
 

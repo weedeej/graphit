@@ -73,7 +73,7 @@ function Inspector({ node, event, locked, update, close, remove }: InspectorProp
   )
 }
 
-const modes = { 'read-only': 'Read-only', 'workspace-write': 'Workspace write' }
+const modes = { 'read-only': 'Read-only', 'workspace-write': 'File write' }
 type History = { past: Graph[]; current: Graph; future: Graph[] }
 type Selection = string | Edge | null
 

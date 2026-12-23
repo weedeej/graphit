@@ -26,14 +26,16 @@ const checkpoints: Progress[] = ['start', 'left', 'right', 'deeper', 'join'].map
 }))
 
 type Prompt = {
-  currentNode: { title: string }
-  upstream: { title: string; direct: boolean; output: string }[]
-  parallelTasks: { title: string; instruction: string; status: string }[]
+  currentNode: { id: string; title: string }
+  graphPosition: { startId: string; parents: string[]; siblings: string[]; children: string[] }
+  otherUserNodes: { id: string; parents: string[] | null }[]
+  upstream: { id: string; title: string; direct: boolean; output: string }[]
+  parallelTasks: { id: string; title: string; instruction: string; status: string }[]
 }
 
 // Hold each Codex turn open until the test returns its result. This exercises
 // concurrent work and joins without wall-clock thresholds or a real CLI.
-function harness(t: TestContext) {
+function harness(t: TestContext, canvas = graph) {
   const turns = new Map<string, Prompt & { finish: (status?: string) => void }>()
   const previous = process.env.GRAPHIT_CODEX
   process.env.GRAPHIT_CODEX = process.execPath
@@ -53,7 +55,7 @@ function harness(t: TestContext) {
       if (method !== 'turn/start') return
       const prompt: Prompt = JSON.parse(params.input[0].text)
       const name = prompt.currentNode.title
-      turns.set(name, { ...prompt, finish(status = 'completed') {
+      turns.set(prompt.currentNode.id, { ...prompt, finish(status = 'completed') {
         const text = JSON.stringify({ status, output: 'Result ' + name, additions: [] })
         send({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text } } })
         send({ method: 'turn/completed', params: { threadId, turn: { status: 'completed' } } })
@@ -67,7 +69,7 @@ function harness(t: TestContext) {
   t.after(() => controller.abort())
   const events: Progress[] = []
   const run = (mode: RunMode = 'run', progress: Progress[] = []) =>
-    runGraph(graph, process.cwd(), event => events.push(event), controller.signal,
+    runGraph(canvas, process.cwd(), event => events.push(event), controller.signal,
       async () => assert.fail('Unexpected Codex request'), { mode, progress })
   return { turns, events, run, controller }
 }
@@ -78,15 +80,26 @@ test('only reachable tasks run, split peers see each other and the join waits fo
   await drain()
   assert.deepEqual([...turns.keys()], ['start'])
   assert.deepEqual(turns.get('start')!.upstream, [])
+  assert.deepEqual(turns.get('start')!.graphPosition, {
+    startId: 'start', parents: [], siblings: [], children: ['left', 'right'],
+  })
   turns.get('start')!.finish()
   await drain()
   assert.deepEqual(new Set(turns.keys()), new Set(['start', 'left', 'right']))
   assert.deepEqual(turns.get('left')!.parallelTasks, [
-    { title: 'right', instruction: 'Do right', status: 'running' },
+    { id: 'right', title: 'right', instruction: 'Do right', status: 'running' },
   ])
-  assert.deepEqual(turns.get('right')!.parallelTasks, [
-    { title: 'left', instruction: 'Do left', status: 'running' },
-    { title: 'deeper', instruction: 'Do deeper', status: 'waiting' },
+  const right = turns.get('right')!
+  assert.deepEqual(right.graphPosition, {
+    startId: 'start', parents: ['start'], siblings: ['left'], children: ['join'],
+  })
+  const inputs = right.otherUserNodes.map(({ id, parents }) => [id, parents && parents.toSorted()])
+  assert.deepEqual(Object.fromEntries(inputs), {
+    outside: null, start: [], left: ['start'], deeper: ['left'], join: ['deeper', 'right'],
+  })
+  assert.deepEqual(right.parallelTasks, [
+    { id: 'left', title: 'left', instruction: 'Do left', status: 'running' },
+    { id: 'deeper', title: 'deeper', instruction: 'Do deeper', status: 'waiting' },
   ])
   turns.get('left')!.finish()
   await drain()
@@ -94,17 +107,43 @@ test('only reachable tasks run, split peers see each other and the join waits fo
   turns.get('deeper')!.finish()
   await drain()
   assert.equal(turns.has('join'), false)
-  turns.get('right')!.finish()
+  right.finish()
   await drain()
+  const { parents, siblings, children } = turns.get('join')!.graphPosition
+  assert.deepEqual(parents.toSorted(), ['deeper', 'right'])
+  assert.deepEqual(siblings, [])
+  assert.deepEqual(children, [])
   assert.deepEqual(turns.get('join')!.upstream, [
-    { title: 'start', direct: false, output: 'Result start' },
-    { title: 'left', direct: false, output: 'Result left' },
-    { title: 'right', direct: true, output: 'Result right' },
-    { title: 'deeper', direct: true, output: 'Result deeper' },
+    { id: 'start', title: 'start', direct: false, output: 'Result start' },
+    { id: 'left', title: 'left', direct: false, output: 'Result left' },
+    { id: 'right', title: 'right', direct: true, output: 'Result right' },
+    { id: 'deeper', title: 'deeper', direct: true, output: 'Result deeper' },
   ])
   turns.get('join')!.finish()
   await done
   assert.equal(turns.has('outside'), false)
+})
+
+test('a retry identifies same-titled siblings from either parent exactly once', async t => {
+  const { turns, run } = harness(t, {
+    ...graph,
+    nodes: [...graph.nodes.map(n => n.id), 'copy', 'one', 'two'].map(id => ({
+      id, title: 'Review', instruction: 'Review ' + id, x: 0, y: 0,
+    })),
+    edges: [
+      ...graph.edges,
+      { source: 'deeper', target: 'copy' }, { source: 'right', target: 'copy' },
+      { source: 'deeper', target: 'one' }, { source: 'right', target: 'two' },
+    ],
+  })
+  const done = run({ retry: 'join' }, checkpoints)
+  await drain()
+  const join = turns.get('join')!
+  assert.equal(join.currentNode.title, 'Review')
+  assert.deepEqual(join.graphPosition.siblings.toSorted(), ['copy', 'one', 'two'])
+  assert.deepEqual(join.parallelTasks.map(task => task.id).sort(), ['copy', 'one', 'two'])
+  join.finish()
+  await done
 })
 
 test('failure blocks new work and preserves a still-running sibling when it completes', async t => {
@@ -145,6 +184,9 @@ test('individual retry runs just the selected task and Resume uses only fresh or
   const resumed = run('resume', [...kept, events.at(-1)!, { nodeId: 'deeper', status: 'stopped' }])
   await drain()
   assert.deepEqual([...turns.keys()], ['deeper'])
+  assert.deepEqual(turns.get('deeper')!.graphPosition, {
+    startId: 'start', parents: ['left'], siblings: [], children: ['join'],
+  })
   turns.get('deeper')!.finish()
   await drain()
   assert.deepEqual(turns.get('join')!.upstream.map(e => e.output),

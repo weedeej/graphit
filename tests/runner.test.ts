@@ -24,7 +24,7 @@ test('extra work belongs to the reporting task and stays out of downstream resul
     ] },
     { status: 'failed', output: 'Blocked after editing', additions: [addition] },
   ]
-  const prompts: { otherUserNodes: unknown[]; upstream: unknown[] }[] = []
+  const prompts: { graphPosition: unknown; otherUserNodes: unknown[]; upstream: unknown[] }[] = []
   const previous = process.env.GRAPHIT_CODEX
   process.env.GRAPHIT_CODEX = process.execPath
   t.after(() => {
@@ -65,9 +65,16 @@ test('extra work belongs to the reporting task and stays out of downstream resul
     { nodeId: 'first', status: 'completed', output: 'Done', additions: [addition] },
     { nodeId: 'next', status: 'failed', output: 'Blocked after editing', additions: [addition] },
   ])
+  assert.deepEqual(prompts[0].graphPosition, {
+    startId: 'first', parents: [], siblings: [], children: ['next'],
+  })
   assert.deepEqual(prompts[0].otherUserNodes, [
-    { title: 'separate', instruction: 'Do separate' }, { title: 'next', instruction: 'Do next' },
+    { id: 'separate', title: 'separate', instruction: 'Do separate', parents: null },
+    { id: 'next', title: 'next', instruction: 'Do next', parents: ['first'] },
   ])
   assert.deepEqual(prompts[0].upstream, [])
-  assert.deepEqual(prompts[1].upstream, [{ title: 'first', direct: true, output: 'Done' }])
+  assert.deepEqual(prompts[1].graphPosition, {
+    startId: 'first', parents: ['first'], siblings: [], children: [],
+  })
+  assert.deepEqual(prompts[1].upstream, [{ id: 'first', title: 'first', direct: true, output: 'Done' }])
 })

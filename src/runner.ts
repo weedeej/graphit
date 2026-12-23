@@ -31,6 +31,10 @@ export async function runGraph(
   { mode = 'run', progress = [], onActivity, mentionContext }: Options = {},
 ): Promise<void> {
   const { tasks, order, parents, pending, retained } = prepareRun(graph, progress, mode)
+  const userNodes = tasks.map(({ id, title, instruction }) => {
+    const inputs = parents.get(id)
+    return { id, title, instruction, parents: inputs ? [...inputs] : null }
+  })
   const results = new Map(retained.map(event => [event.nodeId, event]))
   const ancestors = new Map<string, Set<string>>()
   for (const { id } of order) {
@@ -55,15 +59,24 @@ export async function runGraph(
     if (signal.aborted || failed) return
     const nodeId = node.id
     const upstream = ancestors.get(nodeId)!
+    const inputs = parents.get(nodeId)!
+    const otherUserNodes = userNodes.filter(step => step.id !== nodeId)
+    const siblings: string[] = []
+    const children: string[] = []
+    for (const other of otherUserNodes) {
+      if (other.parents?.some(parent => inputs.has(parent))) siblings.push(other.id)
+      if (other.parents?.includes(nodeId)) children.push(other.id)
+    }
     const prompt = JSON.stringify({
       graph: graph.title,
-      currentNode: { title: node.title, instruction: node.instruction },
+      currentNode: { id: nodeId, title: node.title, instruction: node.instruction },
+      graphPosition: { startId: order[0].id, parents: [...inputs], siblings, children },
       references: nodeReferences(node, mentionContext),
-      otherUserNodes: tasks.filter(step => step.id !== nodeId).map(({ title, instruction }) => ({ title, instruction })),
+      otherUserNodes,
       parallelTasks: order.filter(({ id }) => id !== nodeId && !upstream.has(id) && !ancestors.get(id)!.has(nodeId))
-        .map(({ id, title, instruction }) => ({ title, instruction, status: peerStatus(id) })),
+        .map(({ id, title, instruction }) => ({ id, title, instruction, status: peerStatus(id) })),
       upstream: order.filter(step => upstream.has(step.id)).map(({ id, title }) => ({
-        title, direct: parents.get(nodeId)!.has(id), output: results.get(id)!.output,
+        id, title, direct: inputs.has(id), output: results.get(id)!.output,
       })),
     })
     emit({ nodeId, status: 'running' })

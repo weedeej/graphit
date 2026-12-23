@@ -3,10 +3,12 @@ import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
+import { chatPrompt, validRanges } from './canvas-mentions'
 import { createChat, listModels } from './codex'
 import { createResponder, type CodexAnswer } from './codex-request'
 import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
+import { LiveCanvases } from './live-canvases'
 import { runGraph } from './runner'
 import type { Activity, Progress, PromptRequest, PromptSource, RunMode } from './shared'
 
@@ -64,6 +66,7 @@ function openCanvas() {
   })
 
   let store: LibraryStore
+  const live = new LiveCanvases(() => store.data.canvases)
   let choosing = false
   const runs = new Map<string, AbortController>()
   function send(channel: string, ...args: unknown[]) {
@@ -169,7 +172,7 @@ function openCanvas() {
     }
     const respond = responder({ canvasId }, controller.signal)
     try {
-      const mentionContext = { projectId, canvases: store.data.canvases }
+      const mentionContext = { projectId, canvases: store.data.canvases, canvasId, live }
       await runGraph(graph, folder, emit, controller.signal, respond, { mode, progress, onActivity, mentionContext })
     } finally {
       controller.abort()
@@ -198,11 +201,12 @@ function openCanvas() {
     chats.get(id)?.controller.abort()
     chats.delete(id)
   })
-  handle('send-chat', async (chatId, projectId, message, settings) => {
+  handle('send-chat', async (chatId, projectId, message, settings, mentions) => {
     checkChatId(chatId)
     checkProjectId(projectId)
     if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a chat message.')
     if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
+    if (!validRanges(message, mentions)) throw new Error('Invalid chat mentions.')
     let chat = chats.get(chatId)
     if (chat ? chat.projectId !== projectId : [...chats.values()].some(open => open.projectId === projectId)) {
       throw new Error('This message does not belong to the open chat.')
@@ -220,7 +224,9 @@ function openCanvas() {
         chats.set(chatId, chat)
       }
       chat.busy = true
-      const reply = await chat.session.send(message, settings)
+      const draft = { text: message, mentions: mentions ?? [] }
+      const prompt = chatPrompt(draft, store.data.canvases, projectId)
+      const reply = await chat.session.send(prompt, settings, live.forMentions(projectId, draft.mentions))
       controller.signal.throwIfAborted()
       chat.busy = false
       return reply

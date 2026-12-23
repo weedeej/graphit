@@ -8,6 +8,8 @@ Click **New Project** and choose a folder. Choosing a folder you've already open
 
 Switch canvases by clicking a tab or a canvas in the sidebar. Closing a tab leaves the saved canvas in the sidebar. Each canvas keeps its graph, results and activity.
 
+Type `@` in a node title, its instructions or Quick Chat and select a canvas. The agent can check live progress on that canvas and steer its running nodes. In Quick Chat, select the canvas in each message that needs this access.
+
 Click the gear in the header of Quick Chat or a runnable node to choose **Model**, **Reasoning**, **Speed mode** and **Cyber access**. Codex supplies the available choices and defaults for the project. Graphit saves each node's settings with its canvas. Quick Chat keeps its settings until you close the chat.
 
 ## Run a graph

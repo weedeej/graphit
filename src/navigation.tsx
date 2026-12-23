@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { AgentReply } from './agent-reply'
 import { Status } from './canvas'
+import type { Draft } from './canvas-mentions'
 import { ChatComposer } from './chat-composer'
 import { interactionTime, minute } from './interaction-time'
 import { ModelSettingsButton } from './model-settings'
@@ -119,9 +120,10 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
     if (visible && follow.current) element.scrollTop = element.scrollHeight
   }, [turns, visible])
 
-  async function send(text: string, prompt: string) {
+  async function send(draft: Draft) {
     follow.current = true
     const index = turns.length
+    const text = draft.text.trim()
     setTurns(prev => [...prev, { text, activity: [], reply: '', status: 'waiting' }])
     input.current?.focus()
 
@@ -142,7 +144,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
       })
     })
     try {
-      const reply = await window.graphit.sendChat(id, project.id, prompt, modelSettings)
+      const reply = await window.graphit.sendChat(id, project.id, draft.text, modelSettings, draft.mentions)
       update(turn => ({ ...turn, reply, status: 'completed' }))
     } catch (e) {
       const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)

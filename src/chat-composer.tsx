@@ -1,13 +1,13 @@
 import { useState, type RefObject } from 'react'
 import { ArrowUp } from 'lucide-react'
-import { chatPrompt, type Draft } from './canvas-mentions'
+import type { Draft } from './canvas-mentions'
 import { useMentionPicker, type MentionSource } from './mention-picker'
 import './chat-composer.css'
 
 type ComposerProps = MentionSource & {
   input?: RefObject<HTMLTextAreaElement | null>
   waiting: boolean
-  send: (text: string, prompt: string) => void
+  send: (draft: Draft) => void
 }
 
 export function ChatComposer({ input, waiting, send, ...source }: ComposerProps) {
@@ -15,9 +15,8 @@ export function ChatComposer({ input, waiting, send, ...source }: ComposerProps)
   const { field, list } = useMentionPicker({ source, draft, update: setDraft, submit })
 
   function submit() {
-    const text = draft.text.trim()
-    if (!text || waiting) return
-    send(text, chatPrompt(draft, source.workspace.documents, source.projectId))
+    if (!draft.text.trim() || waiting) return
+    send(draft)
     setDraft({ text: '', mentions: [] })
   }
 

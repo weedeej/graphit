@@ -1,6 +1,7 @@
 import { resolveMentions } from './canvas-mentions'
 import { runNode } from './codex'
 import type { CodexResponder } from './codex-request'
+import type { LiveCanvases, Steer } from './live-canvases'
 import { prepareRun } from './plan'
 import type { Activity, CanvasDoc, Graph, Progress, RunMode, Step } from './shared'
 
@@ -8,7 +9,7 @@ type Options = {
   mode?: RunMode
   progress?: Progress[]
   onActivity?: (event: Activity) => void
-  mentionContext?: { projectId: string; canvases: CanvasDoc[] }
+  mentionContext?: { projectId: string; canvases: CanvasDoc[]; canvasId: string; live: LiveCanvases }
 }
 
 function nodeReferences(node: Step, context: Options['mentionContext']) {
@@ -81,15 +82,26 @@ export async function runGraph(
     })
     emit({ nodeId, status: 'running' })
     let event: Progress
+    let unregister: (() => void) | undefined
     try {
+      const live = mentionContext && {
+        call: mentionContext.live.forMentions(mentionContext.projectId,
+          [...(node.mentions?.title ?? []), ...(node.mentions?.instruction ?? [])],
+          { canvasId: mentionContext.canvasId, nodeId }),
+        onSteer(steer: Steer) {
+          unregister = mentionContext.live.register(mentionContext.canvasId, nodeId, steer)
+        },
+      }
       const result = await runNode(workspace, prompt, signal, respond,
-        onActivity && (activity => onActivity({ ...activity, nodeId })), node.modelSettings)
+        onActivity && (activity => onActivity({ ...activity, nodeId })), node.modelSettings, live)
       signal.throwIfAborted()
       event = { ...result, nodeId }
     } catch (error) {
       event = signal.aborted
         ? { nodeId, status: 'stopped' }
         : { nodeId, status: 'failed', output: error instanceof Error ? error.message : String(error) }
+    } finally {
+      unregister?.()
     }
     if (event.status !== 'completed') failed = true
     results.set(nodeId, event)

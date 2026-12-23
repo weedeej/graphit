@@ -98,7 +98,7 @@ export interface Graphit {
   run(graph: Graph, canvasId: string, mode: RunMode): Promise<void>
   stop(canvasId: string): Promise<void>
   listModels(projectId: string): Promise<ModelCatalog>
-  sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings): Promise<string>
+  sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[]): Promise<string>
   closeChat(chatId: string): Promise<void>
   answerPrompt(id: number, answer: CodexAnswer | null): Promise<void>
   onPrompt(callback: (request: PromptRequest | null) => void): () => void

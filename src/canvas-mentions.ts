@@ -12,7 +12,7 @@ function hasBoundaries(text: string, start: number, end: number) {
   return canStart(text, start) && (end === text.length || separator.test(text[end]))
 }
 
-function validRanges(text: string, mentions: unknown) {
+export function validRanges(text: string, mentions: unknown): mentions is Mention[] | undefined {
   if (mentions === undefined) return true
   if (!Array.isArray(mentions)) return false
   let previousEnd = 0

@@ -1,0 +1,192 @@
+// After npm run build, run node tests/live-canvases.test.mjs from the project root.
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { _electron } from 'playwright-core'
+
+// The first node stays active. Each recipient plays the tool calls selected for its turn.
+async function appServer() {
+  const { appendFileSync, readFileSync, writeFileSync } = require('node:fs')
+  const send = packet => console.log(JSON.stringify(packet))
+  const input = require('node:readline').createInterface({ input: process.stdin })[Symbol.asyncIterator]()
+  const threadId = String(process.pid)
+  let tools, turnId, turns = 0, calls = 0
+  function message(id, text, phase = 'commentary') {
+    const item = { id, type: 'agentMessage', phase, text }
+    send({ method: 'item/completed', params: { threadId, turnId, item } })
+  }
+  function finish(text) {
+    message('reply', text, 'final_answer')
+    send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } })
+  }
+  for await (const line of input) {
+    const { method, id, params } = JSON.parse(line)
+    if (id === undefined) continue
+    if (method === 'thread/start') {
+      tools = params.dynamicTools?.filter(tool => tool.type === 'function').map(tool => tool.name)
+      send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
+    } else if (method === 'turn/steer') {
+      appendFileSync('steers', JSON.stringify(params) + '\n')
+      const text = params.input[0].text
+      if (params.threadId !== threadId || params.expectedTurnId !== turnId || text.includes('Reject this')) {
+        send({ id, error: { code: -32602, message: 'Turn rejected the input' } })
+        continue
+      }
+      if (text.includes('Hold')) {
+        message('pause', 'Waiting for confirmation')
+        continue
+      }
+      message('update', 'Checking links')
+      send({ id, result: { turnId } })
+      if (text.includes('Finish review')) finish(JSON.stringify({ status: 'completed', output: 'Reviewed', additions: [] }))
+    } else if (method === 'turn/start') {
+      turnId = threadId + '-' + ++turns
+      send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
+      const plan = JSON.parse(readFileSync('calls', 'utf8'))
+      if (plan.start) {
+        message('start', plan.start)
+        continue
+      }
+      const results = {}
+      for (const [key, call] of Object.entries(plan)) {
+        const callId = String(++calls)
+        send({ id: callId, method: 'item/tool/call', params: { threadId, turnId, callId, namespace: null, ...call } })
+        results[key] = JSON.parse((await input.next()).value).result
+      }
+      writeFileSync('responses', JSON.stringify({ tools, results }))
+      const output = 'Checked ' + turns
+      finish(params.outputSchema ? JSON.stringify({ status: 'completed', output, additions: [] }) : output)
+    } else send({ id, result: {} })
+  }
+}
+
+test('nodes and Quick Chat can inspect and steer a running node only through a selected canvas', async t => {
+  const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-live-')))
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const folder = join(profile, 'Website')
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'app-server'), '(' + appServer.toString() + ')()')
+  const tabs = ['release', 'editor']
+  writeFileSync(join(profile, 'library.json'), JSON.stringify({
+    projects: [{ id: 'site', folder }], canvases: tabs, tabs, activeId: 'release',
+  }))
+  // Node IDs are local to each canvas.
+  for (const [id, title, task] of [['release', 'Release', 'Proofread'], ['editor', 'Editor', 'Coordinate']]) {
+    const path = join(profile, 'canvases', id)
+    mkdirSync(path, { recursive: true })
+    const nodes = [{ id: 'task', title: task, instruction: task, x: 0, y: 0 }]
+    if (id === 'release') nodes.push({ id: 'later', title: 'Archive', instruction: 'File it', x: 400, y: 0 })
+    writeFileSync(join(path, 'canvas.json'), JSON.stringify({
+      id, projectId: 'site', graph: { title, nodes, edges: [] }, progress: [],
+      activity: [{ nodeId: 'task', id: 'old', kind: 'commentary', text: 'Prior run' }],
+    }))
+  }
+  const env = { ...process.env, GRAPHIT_CODEX: process.execPath }
+  delete env.ELECTRON_RUN_AS_NODE
+  const app = await _electron.launch({
+    cwd: fileURLToPath(new URL('..', import.meta.url)), args: ['.', '--user-data-dir=' + profile], env,
+  })
+  try {
+    assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
+    const page = await app.firstWindow()
+    const button = name => page.getByRole('button', { name, exact: true })
+    const choose = name => page.getByRole('option', { name, exact: true }).click()
+    const completed = page.getByRole('button', { name: /1 \/ 1/ })
+    const plan = calls => writeFileSync(join(folder, 'calls'), JSON.stringify(calls))
+    const replies = () => {
+      const { tools, results } = JSON.parse(readFileSync(join(folder, 'responses'), 'utf8'))
+      assert.ok(tools.includes('graphit_canvas_progress') && tools.includes('graphit_steer_node'))
+      return results
+    }
+    function read(reply) {
+      assert.equal(reply.success, true, JSON.stringify(reply))
+      assert.equal(reply.contentItems[0].type, 'inputText')
+      return JSON.parse(reply.contentItems[0].text)
+    }
+    const progress = { tool: 'graphit_canvas_progress', arguments: { canvasId: 'release' } }
+    const detail = { ...progress, arguments: { canvasId: 'release', nodeId: 'task' } }
+    const steer = (message, nodeId = 'task') => ({
+      tool: 'graphit_steer_node', arguments: { canvasId: 'release', nodeId, message },
+    })
+    async function startTarget(start) {
+      plan({ start })
+      await button('Run').click()
+      await page.getByRole('log').getByText(start).waitFor()
+    }
+    await startTarget('Checking draft')
+    await page.getByRole('tab', { name: 'Editor' }).click()
+    await button('Coordinate').click()
+    await page.getByLabel('Instructions').fill('Monitor @rel')
+    await choose('Release In tabs')
+    plan({
+      before: progress, other: { ...progress, arguments: { canvasId: 'editor' } },
+      stale: { ...steer('Wrong turn'), turnId: 'past' }, idle: steer('Too early', 'later'),
+      sent: steer('Check links'), after: detail,
+    })
+    await button('Run').click()
+    await completed.waitFor()
+    const node = replies()
+    const before = read(node.before)
+    assert.equal(before.completed, 0)
+    assert.equal(before.total, 1)
+    assert.deepEqual(before.nodes.map(n => [n.nodeId, n.status, n.canSteer]), [
+      ['task', 'running', true], ['later', 'idle', false],
+    ])
+    assert.deepEqual(before.nodes[0].activity.map(a => a.text), ['Checking draft'])
+    for (const denied of [node.other, node.stale, node.idle]) assert.equal(denied.success, false)
+    assert.equal(read(node.sent).accepted, true)
+    const after = read(node.after)
+    assert.deepEqual(after.nodes.map(n => n.nodeId), ['task'])
+    assert.equal(after.nodes[0].activity.at(-1).text, 'Checking links')
+
+    if (!await button('Quick Chat for Website').isVisible()) await button('Show sidebar').click()
+    await button('Quick Chat for Website').click()
+    const chat = page.getByRole('region', { name: 'Quick Chat for Website' })
+    const input = chat.getByRole('textbox', { name: 'Message' })
+    let turn = 0
+    async function ask(option, guidance) {
+      plan({ progress, sent: steer(guidance) })
+      await input.fill(option ? 'Monitor @' : 'Monitor @Release')
+      if (option) await choose(option)
+      else await input.press('Escape')
+      await input.press('Enter')
+      await chat.getByRole('log').getByText('Checked ' + ++turn, { exact: true }).waitFor()
+      return replies()
+    }
+    const check = await ask('Release In tabs', 'Reject this')
+    assert.equal(read(check.progress).nodes[0].canSteer, true)
+    assert.equal(check.sent.success, false)
+    for (const option of [null, 'Proofread']) {
+      const denied = await ask(option, 'Stale access')
+      assert.equal(denied.progress.success, false)
+      assert.equal(denied.sent.success, false)
+    }
+    const finish = await ask('Release In tabs', 'Finish review')
+    assert.equal(read(finish.sent).accepted, true)
+    await page.getByRole('tab', { name: 'Release' }).click()
+    await completed.waitFor()
+    const done = await ask('Release Current In tabs', 'Too late')
+    const result = read(done.progress)
+    assert.equal(result.completed, 1)
+    assert.equal(result.nodes[0].output, 'Reviewed')
+    assert.equal(result.nodes[0].canSteer, false)
+    assert.equal(done.sent.success, false)
+
+    await startTarget('Checking revised draft')
+    const pending = ask('Release Current In tabs', 'Hold')
+    await page.getByRole('log').getByText('Waiting for confirmation').waitFor()
+    await button('Stop').click()
+    assert.equal((await pending).sent.success, false)
+    const steers = readFileSync(join(folder, 'steers'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.equal(steers.length, 4)
+    assert.match(steers[0].input[0].text, /Check links/)
+    assert.match(steers[1].input[0].text, /Reject this/)
+    assert.match(steers[2].input[0].text, /Finish review/)
+    assert.match(steers[3].input[0].text, /Hold/)
+  } finally {
+    await app.close()
+  }
+})

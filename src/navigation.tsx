@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
-  ArrowUp, ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, LoaderCircle, MessageCircleMore, PanelLeft,
-  Plus, Workflow, X,
+  ArrowUp, ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, LoaderCircle, MessageCircleMore, Minus,
+  PanelLeft, Plus, Workflow, X,
 } from 'lucide-react'
 import { Status } from './canvas'
 import type { Project } from './shared'
@@ -42,11 +42,12 @@ type ChatProps = {
   chat: Chat
   input: RefObject<HTMLTextAreaElement | null>
   visible: boolean
+  minimize: () => void
   close: () => void
   warn: Workspace['warn']
 }
 
-function QuickChat({ chat, input, visible, close, warn }: ChatProps) {
+function QuickChat({ chat, input, visible, minimize, close, warn }: ChatProps) {
   const { id, project } = chat
   const label = folderName(project.folder)
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -100,6 +101,7 @@ function QuickChat({ chat, input, visible, close, warn }: ChatProps) {
       <div className="inspector-head">
         <MessageCircleMore />
         <h2 title={project.folder}>{label}</h2>
+        <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
         <button title="Close chat" aria-label="Close chat" onClick={close}><X /></button>
       </div>
       <div className="chat-messages" role="log" ref={log}
@@ -135,6 +137,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chat, se
   const { documents, projects, activeId, choosing } = workspace
   const [collapsed, setCollapsed] = useState(new Set<string>())
   const chatInput = useRef<HTMLTextAreaElement>(null)
+  const chatEntry = useRef<HTMLButtonElement>(null)
   const projectId = documents.find(doc => doc.id === activeId)?.projectId
   useEffect(() => {
     if (projectId) setCollapsed(prev => {
@@ -208,7 +211,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chat, se
         </div>
         {chat && (
           <div className="chat-entry">
-            <button title={chat.project.folder} aria-label={'Chat for ' + folderName(chat.project.folder)}
+            <button ref={chatEntry} title={chat.project.folder} aria-label={'Chat for ' + folderName(chat.project.folder)}
               aria-expanded={chat.expanded} aria-controls="quick-chat"
               onClick={() => setChat({ ...chat, expanded: !chat.expanded })}>
               <MessageCircleMore /><span>{folderName(chat.project.folder)}</span>
@@ -217,6 +220,10 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chat, se
         )}
       </nav>
       {chat && <QuickChat key={chat.id} chat={chat} input={chatInput} visible={visible && chat.expanded}
+        minimize={() => {
+          setChat({ ...chat, expanded: false })
+          chatEntry.current?.focus()
+        }}
         close={() => setChat()} warn={workspace.warn} />}
     </>
   )

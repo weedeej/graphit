@@ -99,6 +99,7 @@ function openCanvas() {
   })
   handle('new-canvas', projectId => store.newCanvas(projectId))
   handle('set-tabs', (tabs, activeId) => store.setTabs(tabs, activeId))
+  handle('interact', id => store.interact(id))
   handle('save', (graph, id) => {
     checkGraph(graph)
     const canvas = store.canvas(id)

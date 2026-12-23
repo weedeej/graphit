@@ -102,6 +102,14 @@
   font-weight: 590;
 }
 .project-canvases button[aria-current]:hover:not(:disabled) { background: var(--wash); }
+.project-canvases time {
+  margin-left: auto;
+  flex: none;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 470;
+  font-variant-numeric: tabular-nums;
+}
 .workbench .project-canvases .lucide { width: 15px; height: 15px; }
 .sidebar button span, .tab span, .activity-node span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-entry {

@@ -12,6 +12,7 @@ const graphit: Graphit = {
   chooseWorkspace: () => invoke('choose-workspace'),
   newCanvas: (projectId) => invoke('new-canvas', projectId),
   setTabs: (tabs, activeId) => invoke('set-tabs', tabs, activeId),
+  interact: canvasId => invoke('interact', canvasId),
   save: (graph, canvasId) => invoke('save', graph, canvasId),
   run: (graph, canvasId, mode) => invoke('run', graph, canvasId, mode),
   stop: (canvasId) => invoke('stop', canvasId),

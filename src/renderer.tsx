@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ReactFlowProvider, type Viewport } from '@xyflow/react'
 import {
@@ -29,6 +29,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
   const { graph, id, busy, past, future, selection, progress, stopping } = doc
   const [menu, setMenu] = useState(false)
   const lastField = useRef<string>(undefined)
+  const lastGesture = useRef<number>(undefined)
   const [fitRequest, setFitRequest] = useState(0)
   const selected = graph.nodes.find(node => node.id === selection)
   const order = useMemo(() => runOrder(graph), [graph])
@@ -46,6 +47,15 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
   function fit() {
     viewports.delete(id)
     setFitRequest(value => value + 1)
+  }
+
+  function interact(event: SyntheticEvent) {
+    if (event.target instanceof Element && event.target.closest('.workspace')) return
+    // Coalesce repeated input, especially wheel events, within the same second.
+    const second = Math.floor(Date.now() / 1000)
+    if (lastGesture.current === second) return
+    lastGesture.current = second
+    workspace.interact(id)
   }
 
   function edit(next: Graph, field?: string) {
@@ -145,7 +155,9 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
 
   const canRun = !choosing && !!folder && !!order.length
   return (
-    <div className="canvas-page" onBlur={() => { lastField.current = undefined }}>
+    <div className="canvas-page" onBlur={() => { lastField.current = undefined }}
+      onPointerDownCapture={interact} onWheelCapture={interact}
+      onClickCapture={event => { if (event.detail === 0) interact(event) }}>
       <header>
         <button className="workspace" title={folder || 'Choose folder'} disabled={choosing} onClick={choose}
           aria-label={folder ? 'Choose workspace folder, currently ' + folder : 'Choose folder'}>
@@ -237,6 +249,7 @@ function App({ initial }: { initial: Library }) {
 
   const hideOverlay = () => { if (compact.matches) setVisible(false) }
   function activate(id: string) {
+    workspace.interact(id)
     workspace.open(id)
     hideOverlay()
   }

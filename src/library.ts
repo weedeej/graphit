@@ -27,7 +27,7 @@ function directory(path: string) {
 function createCanvas(projectId: string, graph?: Graph): CanvasDoc {
   const startId = randomUUID()
   return {
-    id: randomUUID(), projectId, progress: [], activity: [],
+    id: randomUUID(), projectId, lastInteractedAt: Date.now(), progress: [], activity: [],
     graph: graph ?? {
       title: '', startId, edges: [],
       nodes: [{ id: startId, title: '', instruction: '', x: 0, y: 0 }],
@@ -59,7 +59,9 @@ export class LibraryStore {
       const folder = legacy === undefined ? initialFolder : legacy?.workspace
       if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('Invalid saved workspace folder.')
       const project = { id: randomUUID(), folder }
-      const canvas = createCanvas(project.id, loadGraph(profile) ?? example)
+      const graph = loadGraph(profile)
+      const canvas = createCanvas(project.id, graph ?? example)
+      if (graph) canvas.lastInteractedAt = statSync(join(profile, 'graph.json')).mtime.getTime()
       this.data = { projects: [project], canvases: [canvas], tabs: [canvas.id], activeId: canvas.id }
       this.write(canvas)
       this.saveIndex(this.data)
@@ -86,6 +88,8 @@ export class LibraryStore {
         !doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string')) {
         throw new Error('Invalid checkpoint at ' + path)
       }
+      // Older canvases have only a file timestamp. Read it before recovering interrupted runs.
+      if (!Number.isFinite(doc.lastInteractedAt)) doc.lastInteractedAt = statSync(path).mtime.getTime()
       return doc
     })
     this.data = { projects, canvases, tabs, activeId }
@@ -141,7 +145,8 @@ export class LibraryStore {
     const existing = [activeId, ...tabs].map(id => canvases.find(c => c.id === id))
       .find(c => c?.projectId === project.id) ?? canvases.find(c => c.projectId === project.id)
     const canvas = existing ?? createCanvas(project.id)
-    if (!existing) this.write(canvas)
+    if (existing) this.interact(canvas.id)
+    else this.write(canvas)
     this.saveIndex({
       projects: known ? projects : [...projects, project],
       canvases: existing ? canvases : [...canvases, canvas],
@@ -166,11 +171,19 @@ export class LibraryStore {
     this.saveIndex({ ...this.data, tabs: tabs as string[], activeId: activeId as string })
   }
 
+  interact(id: unknown) {
+    const canvas = this.canvas(id)
+    const lastInteractedAt = Date.now()
+    // Keep streaming activity transient until the next checkpoint or interruption.
+    if (canvas.progress.some(p => p.status === 'running')) canvas.lastInteractedAt = lastInteractedAt
+    else this.write({ ...canvas, lastInteractedAt }, canvas)
+  }
+
   edit(id: string, graph: Graph) {
     const canvas = this.canvas(id)
     if (isDeepStrictEqual(canvas.graph, graph)) return
     const progress = progressAfterEdit(canvas.graph, graph, canvas.progress)
-    this.write({ ...retain(canvas, progress), graph }, canvas)
+    this.write({ ...retain(canvas, progress), graph, lastInteractedAt: Date.now() }, canvas)
   }
 
   begin(id: string, mode: RunMode) {

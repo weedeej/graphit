@@ -44,6 +44,12 @@ export function useWorkspace(initial: Library) {
     setDocuments(docs => docs.map(doc => doc.id === id ? change(doc) : doc))
   }, [])
 
+  function interact(id: string) {
+    const lastInteractedAt = Date.now()
+    update(id, doc => ({ ...doc, lastInteractedAt }))
+    window.graphit.interact?.(id).catch(e => warn(message(e)))
+  }
+
   const open = useCallback((id: string) => {
     navigate(previous => previous.activeId === id ? previous : {
       tabs: previous.tabs.includes(id) ? previous.tabs : [...previous.tabs, id], activeId: id,
@@ -75,7 +81,9 @@ export function useWorkspace(initial: Library) {
       if (!result) return
       const { project, canvas } = result
       if (project) setProjects(prev => prev.some(p => p.id === project.id) ? prev : [...prev, project])
-      setDocuments(prev => prev.some(d => d.id === canvas.id) ? prev : [...prev, openDocument(canvas)])
+      const lastInteractedAt = canvas.lastInteractedAt ?? Date.now()
+      if (documents.some(doc => doc.id === canvas.id)) update(canvas.id, doc => ({ ...doc, lastInteractedAt }))
+      else setDocuments(prev => [...prev, openDocument({ ...canvas, lastInteractedAt })])
       open(canvas.id)
       warn('')
       return canvas.id
@@ -110,7 +118,8 @@ export function useWorkspace(initial: Library) {
   function changeGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>) {
     if (doc.busy) return
     const progress = progressAfterEdit(doc.graph, graph, doc.progress)
-    update(doc.id, prev => ({ ...prev, ...history, ...keepProgress(prev, progress), graph }))
+    const lastInteractedAt = Date.now()
+    update(doc.id, prev => ({ ...prev, ...history, ...keepProgress(prev, progress), graph, lastInteractedAt }))
     warn('')
     window.graphit.save(graph, doc.id).catch(e => warn('Could not save the canvas. ' + message(e)))
   }
@@ -154,7 +163,7 @@ export function useWorkspace(initial: Library) {
 
   return {
     projects, documents, tabs, activeId, open, close, choose, choosing,
-    request, error, warn, update, changeGraph, run, stop,
+    request, error, warn, update, interact, changeGraph, run, stop,
   }
 }
 

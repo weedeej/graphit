@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { Status } from './canvas'
 import { ChatComposer } from './chat-composer'
+import { interactionTime, minute } from './interaction-time'
 import type { Project } from './shared'
 import { message, type Document, type Workspace } from './workspace'
 
@@ -151,8 +152,17 @@ type SidebarProps = NavigationProps & { chats: ReturnType<typeof useChats> }
 export function Sidebar({ workspace, visible, toggle, activate, choose, chats }: SidebarProps) {
   const { documents, projects, activeId, choosing } = workspace
   const [collapsed, setCollapsed] = useState(new Set<string>())
+  const [now, setNow] = useState(() => new Date())
   const chatInput = useRef<HTMLTextAreaElement>(null)
   const chatEntry = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!visible) return
+    const refresh = () => setNow(new Date())
+    refresh()
+    const timer = window.setInterval(refresh, minute)
+    return () => window.clearInterval(timer)
+  }, [visible])
+
   useLayoutEffect(() => {
     if (visible) chatEntry.current?.scrollIntoView({ block: 'nearest' })
   }, [chats.expandedId, visible])
@@ -216,10 +226,12 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
                 {expanded && <div className="project-canvases">
                   {documents.filter(doc => doc.projectId === id).map(doc => {
                     const name = canvasName(doc, documents)
+                    const time = visible ? interactionTime(doc.lastInteractedAt, now) : undefined
                     return (
                       <button key={doc.id} title={name} aria-current={doc.id === activeId ? 'page' : undefined}
-                        onClick={() => activate(doc.id)}>
+                        aria-description={time?.description} onClick={() => activate(doc.id)}>
                         <CanvasIcon doc={doc} /><span>{name}</span>
+                        {time && <time dateTime={time.dateTime} aria-hidden="true">{time.label}</time>}
                       </button>
                     )
                   })}

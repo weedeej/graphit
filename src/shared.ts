@@ -55,6 +55,7 @@ export type Project = { id: string; folder: string }
 export type CanvasDoc = {
   id: string
   projectId: string
+  lastInteractedAt?: number
   graph: Graph
   progress: Progress[]
   activity: Activity[]
@@ -71,6 +72,7 @@ export interface Graphit {
   chooseWorkspace(): Promise<{ project: Project; canvas: CanvasDoc } | null>
   newCanvas(projectId: string): Promise<CanvasDoc>
   setTabs(tabs: string[], activeId: string): Promise<void>
+  interact?(canvasId: string): Promise<void>
   save(graph: Graph, canvasId: string): Promise<void>
   run(graph: Graph, canvasId: string, mode: RunMode): Promise<void>
   stop(canvasId: string): Promise<void>

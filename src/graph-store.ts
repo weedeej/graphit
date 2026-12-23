@@ -17,7 +17,11 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
     ) ||
     !value.edges.every((edge) => typeof edge?.source === 'string' && typeof edge.target === 'string')
   ) throw new Error('Invalid Graphit graph.')
-  if (value.nodes.some(node => node.additionOf !== undefined)) graphOrder(value as Graph)
+  graphOrder(value as Graph)
+  if (value.startId !== undefined && !value.nodes.some(node =>
+    node.id === value.startId && node.additionOf === undefined)) {
+    throw new Error('Choose a valid Start Node.')
+  }
 }
 
 export function loadGraph(profile: string): Graph | null {
@@ -48,6 +52,10 @@ export function saveGraph(profile: string, graph: unknown) {
   const previous = loadGraph(profile) ?? example
   if (isDeepStrictEqual(previous, graph)) return
 
+  withSnapshot(profile, previous, () => saveJson(join(profile, 'graph.json'), graph))
+}
+
+export function withSnapshot(profile: string, previous: Graph, write: () => void) {
   const versions = join(profile, 'versions')
   mkdirSync(versions, { recursive: true })
   // Saves run synchronously in the single main process. Keep same-tick edits in order.
@@ -60,7 +68,7 @@ export function saveGraph(profile: string, graph: unknown) {
 
   saveJson(snapshot, previous)
   try {
-    saveJson(join(profile, 'graph.json'), graph)
+    write()
   } catch (error) {
     rmSync(snapshot, { force: true })
     throw error

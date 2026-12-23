@@ -1,17 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Background, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, SelectionMode,
-  getBezierPath, useReactFlow, useStore, useViewport,
+  getBezierPath, getNodesBounds, getViewportForBounds, useReactFlow, useStore, useViewport,
   type Edge as FlowEdge, type EdgeProps, type Node, type NodeProps, type Viewport, type XYPosition,
 } from '@xyflow/react'
 import {
-  Check, Circle, CircleAlert, CircleStop, LoaderCircle, Maximize, Minus, Network, Plus, Redo2, Undo2, X,
+  Check, Circle, CircleAlert, CircleStop, LoaderCircle, Maximize, Minus, Network, Play, Plus, Redo2, Undo2, Unlink2, X,
 } from 'lucide-react'
 import type { Edge, Graph, Progress, Step } from './shared'
-import { executionOrder } from './plan'
+import { executionOrder, runOrder, startNodeId } from './plan'
 import { arrangeGraph, width, height } from './layout'
 
-export const fitOptions = { padding: { x: '48px', top: '48px', bottom: '90px' }, maxZoom: 1 } as const
+const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
+const minZoom = 0.1
 const labels = { running: 'In progress', completed: 'Completed', failed: 'Failed', stopped: 'Stopped' }
 const symbols = { running: LoaderCircle, completed: Check, failed: CircleAlert, stopped: CircleStop }
 
@@ -25,23 +26,36 @@ export function Status({ event }: { event?: Progress }) {
   )
 }
 
-type TaskNode = Node<{ step: Step; number?: number; event?: Progress; dismiss?: () => void }, 'task'>
+type TaskNode = Node<{ step: Step; start: boolean; number?: number; event?: Progress; dismiss?: () => void }, 'task'>
 type Wire = FlowEdge<{ remove: () => void }, 'wire'>
 
-function Task({ data: { step, number, event, dismiss }, isConnectable }: NodeProps<TaskNode>) {
+function taskTitle(step: Step, start: boolean) {
+  return step.title.trim() || (start ? 'Start Node' : 'Untitled node')
+}
+
+function Task({ data: { step, start, number, event, dismiss }, isConnectable }: NodeProps<TaskNode>) {
   const addition = !!step.additionOf
+  const title = taskTitle(step, start)
+  const disconnected = !addition && number === undefined
+  const startTitle = start && title.toLowerCase() === 'start node'
   return (
     <article
-      className={'task ' + (addition ? 'addition' : event?.status ?? '') + (dismiss ? ' unread' : '')}
+      className={['task', addition ? 'addition' : event?.status, start && 'start', disconnected && 'disconnected',
+        dismiss && 'unread'].filter(Boolean).join(' ')}
       onPointerEnter={dismiss} onPointerLeave={dismiss}
     >
+      {start && !startTitle && <span className="start-label"><Play fill="currentColor" />Start Node</span>}
       <Handle type="target" position={Position.Left} isConnectable={isConnectable} title={addition ? undefined : 'Input'} />
       <div className="task-title">
-        {!addition && <span className="number">{number}</span>}
-        <h2>{step.title.trim() || 'Untitled node'}</h2>
-        {!addition && <Status event={event} />}
+        {!addition && (
+          <span className="number">
+            {disconnected ? <Unlink2 aria-label="Outside the start path" /> : startTitle ? <Play fill="currentColor" /> : number}
+          </span>
+        )}
+        <h2>{title}</h2>
+        {!addition && !disconnected && <Status event={event} />}
       </div>
-      <p>{step.instruction}</p>
+      {step.instruction && <p>{step.instruction}</p>}
       {!addition && <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />}
     </article>
   )
@@ -79,6 +93,18 @@ function positions(nodes: TaskNode[]) {
   return new Map(nodes.map(({ id, position }) => [id, position]))
 }
 
+function fittedViewport(nodes: TaskNode[], w: number, h: number): Viewport {
+  if (!nodes.length) return { x: 0, y: 0, zoom: 1 }
+  const bounds = getNodesBounds(nodes)
+  const fit = getViewportForBounds(bounds, w, h, minZoom, 1, fitPadding)
+  // Binary zoom steps prevent subpixel drift when panning. Keep the rounding
+  // error below a pixel across the entire graph, even on a large canvas.
+  const precision = 2 ** Math.ceil(Math.log2(Math.max(bounds.width, bounds.height)))
+  const zoom = Math.max(minZoom, Math.floor(fit.zoom * precision) / precision)
+  const { x, y } = getViewportForBounds(bounds, w, h, zoom, zoom, fitPadding)
+  return { x: Math.round(x), y: Math.round(y), zoom }
+}
+
 type Props = {
   graph: Graph
   events: Map<string, Progress>
@@ -92,38 +118,41 @@ type Props = {
   redo?: () => void
   remove: () => void
   warn: (message: string) => void
+  initialViewport?: Viewport
+  onViewportChange?: (viewport: Viewport | undefined) => void
+  fitRequest?: number
 }
 
-function ZoomControls({ onAdjust }: { onAdjust: () => void }) {
-  const { zoomIn, zoomOut, fitView, zoomTo } = useReactFlow()
+function ZoomControls({ onAdjust, onFit }: { onAdjust: () => void; onFit: () => void }) {
+  const { zoomIn, zoomOut, zoomTo } = useReactFlow()
   const { zoom } = useViewport()
   return (
-    <div className="toolbar zoom" onClickCapture={onAdjust}>
+    <div className="zoom" onClickCapture={onAdjust}>
       <button title="Zoom out" aria-label="Zoom out" onClick={() => zoomOut()}><Minus /></button>
       <button title="Actual size" className="percentage" onClick={() => zoomTo(1)}>{Math.round(zoom * 100)}%</button>
       <button title="Zoom in" aria-label="Zoom in" onClick={() => zoomIn()}><Plus /></button>
       <i />
-      <button title="Fit graph" aria-label="Fit graph" onClick={() => fitView(fitOptions)}><Maximize /></button>
+      <button title="Fit graph" aria-label="Fit graph" onClick={onFit}><Maximize /></button>
     </div>
   )
 }
 
-export function Canvas({ graph, events, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn }: Props) {
+export function Canvas({ graph, events, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
+  initialViewport, onViewportChange, fitRequest }: Props) {
   const frame = useRef<HTMLDivElement>(null)
+  const panelWidth = useStore(state => state.width)
+  const panelHeight = useStore(state => state.height)
+  const manual = useRef(!!initialViewport)
+  const [fitCount, setFitCount] = useState(0)
   const previousView = useRef<Viewport | null>(null)
   const flow = useReactFlow()
   const [drag, setDrag] = useState<Map<string, XYPosition>>()
-  const numbers = useMemo(() => new Map(executionOrder(graph).map(({ id }, i) => [id, i + 1])), [graph])
-  const additionCount = graph.nodes.length - numbers.size
-  const previousCount = useRef(additionCount)
-  useEffect(() => {
-    if (additionCount > previousCount.current) {
-      previousView.current = null
-      void flow.fitView(fitOptions)
-    }
-    previousCount.current = additionCount
-  }, [additionCount, flow])
-
+  const { startId, tasks, numbers } = useMemo(() => ({
+    startId: startNodeId(graph),
+    tasks: new Set(graph.nodes.filter(step => !step.additionOf).map(step => step.id)),
+    numbers: new Map(runOrder(graph).map(({ id }, i) => [id, i + 1])),
+  }), [graph])
+  const additionCount = graph.nodes.length - tasks.size
   const selectedId = typeof selection === 'string' ? selection : undefined
   const nodes: TaskNode[] = graph.nodes.map((step) => ({
     id: step.id,
@@ -135,24 +164,26 @@ export function Canvas({ graph, events, unread, dismissAddition, locked, selecti
     position: drag?.get(step.id) ?? { x: step.x, y: step.y },
     connectable: step.additionOf ? false : undefined,
     data: {
-      step, number: numbers.get(step.id), event: events.get(step.id),
+      step, start: step.id === startId, number: numbers.get(step.id), event: events.get(step.id),
       dismiss: unread.has(step.id) ? () => dismissAddition(step.id) : undefined,
     },
-    ariaLabel: step.title.trim() || 'Untitled node',
+    ariaLabel: taskTitle(step, step.id === startId),
     ariaRole: 'button',
   }))
   const edges: Wire[] = graph.edges.map((edge) => {
-    const selectable = numbers.has(edge.target)
+    const selectable = tasks.has(edge.target)
+    const disconnected = selectable && !numbers.has(edge.source)
     const selected = selectable && !!selection && typeof selection !== 'string' && !(selection instanceof Set) && sameEdge(selection, edge)
     const from = events.get(edge.source)?.status
     const to = events.get(edge.target)?.status
     const active = from === 'completed' && to === 'running'
-    const color = selected || active ? '#5148e6' : from === 'completed' ? '#1caa78' : '#989eb7'
+    const color = selected || active ? 'var(--focus)' : from === 'completed' ? 'var(--green)'
+      : disconnected ? 'var(--outline)' : 'var(--wire)'
     return {
       ...edge, id: edge.source + ':' + edge.target, type: 'wire',
       selected, selectable, focusable: selectable, animated: active, data: { remove },
-      style: { stroke: color, strokeWidth: selected ? 2.8 : 2 },
-      markerEnd: { type: MarkerType.ArrowClosed, color, markerUnits: 'userSpaceOnUse', width: 16, height: 16 },
+      style: { stroke: color, strokeWidth: selected || active ? 2.6 : 2, strokeDasharray: disconnected ? '5 5' : undefined },
+      markerEnd: { type: MarkerType.ArrowClosed, color, markerUnits: 'userSpaceOnUse', width: 20, height: 20 },
     }
   })
 
@@ -173,33 +204,56 @@ export function Canvas({ graph, events, unread, dismissAddition, locked, selecti
     select(marquee.length ? new Set(marquee) : null)
   }, [marquee, select])
 
-  // Bring a selected node into view when the inspector opens without changing the zoom.
-  useEffect(() => {
+  function adjust() {
+    manual.current = true
+    previousView.current = null
+  }
+
+  // React Flow measures the canvas again when a panel opens or the window resizes.
+  // Changes to the viewport itself must not trigger another fit.
+  const measure = { panelWidth, panelHeight, fitRequest, fitCount, additionCount, selectedId }
+  const lastMeasure = useRef<typeof measure | null>(null)
+  useLayoutEffect(() => {
+    if (!flow.viewportInitialized || !panelWidth || !panelHeight) return
+    const last = lastMeasure.current
+    lastMeasure.current = measure
+    const resized = last?.panelWidth !== panelWidth || last.panelHeight !== panelHeight
+    const refit = last && (last.fitRequest !== fitRequest || last.fitCount !== fitCount || additionCount > last.additionCount)
+    if (refit || (resized && !selectedId && !manual.current)) {
+      manual.current = false
+      previousView.current = null
+      onViewportChange?.(undefined)
+      void flow.setViewport(fittedViewport(nodes, panelWidth, panelHeight))
+      return
+    }
+    if (!resized && last?.selectedId === selectedId) return
     if (!selectedId) {
       if (previousView.current) void flow.setViewport(previousView.current)
       previousView.current = null
       return
     }
-    const node = flow.getNode(selectedId)
-    const panel = frame.current
-    if (!node || !panel) return
+    // Bring a selected card into view at the current zoom and restore the
+    // user's original pan when the inspector closes.
+    const node = nodes.find(n => n.id === selectedId)
+    if (!node) return
     const view = flow.getViewport()
     function nudge(start: number, size: number, space: number) {
       if (size > space - 56) return (space - size) / 2 - start
       return Math.max(28 - start, Math.min(0, space - 28 - start - size))
     }
-    const x = nudge(view.x + node.position.x * view.zoom, width * view.zoom, panel.clientWidth)
-    const y = nudge(view.y + node.position.y * view.zoom, height * view.zoom, panel.clientHeight - 74)
+    const x = nudge(view.x + node.position.x * view.zoom, width * view.zoom, panelWidth)
+    const y = nudge(view.y + node.position.y * view.zoom, height * view.zoom, panelHeight - 74)
     if (x || y) {
       previousView.current ??= view
       void flow.setViewport({ x: view.x + x, y: view.y + y, zoom: view.zoom })
     }
-  }, [selectedId, flow])
+  })
 
   function connect(edge: Edge) {
-    if (locked || !numbers.has(edge.source) || !numbers.has(edge.target)) return
+    if (locked || !tasks.has(edge.source) || !tasks.has(edge.target)) return
     if (graph.edges.some((existing) => sameEdge(existing, edge))) return
-    const next = { ...graph, edges: [...graph.edges, edge] }
+    // Wiring a disconnected task into a legacy graph must not move its implicit start.
+    const next = { ...graph, startId, edges: [...graph.edges, edge] }
     try {
       executionOrder(next)
       edit(next)
@@ -211,8 +265,7 @@ export function Canvas({ graph, events, unread, dismissAddition, locked, selecti
   function cleanGraph() {
     const next = arrangeGraph(graph)
     if (next !== graph) edit(next)
-    previousView.current = null
-    requestAnimationFrame(() => void flow.fitView(fitOptions))
+    setFitCount(n => n + 1)
   }
 
   function add(at?: XYPosition, port?: { id: string; outgoing: boolean }) {
@@ -227,7 +280,7 @@ export function Canvas({ graph, events, unread, dismissAddition, locked, selecti
     const step = { id, title: '', instruction: '', x: Math.round(pos.x), y: Math.round(pos.y) }
     const edges = [...graph.edges]
     if (port) edges.push(port.outgoing ? { source: port.id, target: id } : { source: id, target: port.id })
-    edit({ ...graph, nodes: [...graph.nodes, step], edges })
+    edit({ ...graph, nodes: [...graph.nodes, step], edges, startId: startId ?? id })
     select(id)
   }
 
@@ -235,9 +288,12 @@ export function Canvas({ graph, events, unread, dismissAddition, locked, selecti
     <div className="canvas" ref={frame}>
       <ReactFlow<TaskNode, Wire>
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
-        fitView fitViewOptions={fitOptions} minZoom={0.1} maxZoom={2.5}
+        defaultViewport={initialViewport} minZoom={minZoom} maxZoom={2.5}
+        onMoveEnd={(_, viewport) => {
+          if (manual.current && !previousView.current) onViewportChange?.(viewport)
+        }}
         nodesConnectable={!locked} nodesDraggable={!locked}
-        onMoveStart={(event) => { if (event) previousView.current = null }}
+        onMoveStart={(event) => { if (event) adjust() }}
         selectionOnDrag selectionMode={SelectionMode.Partial} autoPanOnSelection={false}
         panOnDrag={false} panActivationKeyCode="Space"
         selectNodesOnDrag={false} deleteKeyCode={null} multiSelectionKeyCode={null}
@@ -266,19 +322,20 @@ export function Canvas({ graph, events, unread, dismissAddition, locked, selecti
           }
         }}
         zoomOnDoubleClick={false}
-        connectionLineStyle={{ stroke: '#554ae8', strokeWidth: 2 }}
+        connectionLineStyle={{ stroke: 'var(--focus)', strokeWidth: 2 }}
       >
         <Background gap={20} size={1.15} color="var(--dot)" />
       </ReactFlow>
-      <ZoomControls onAdjust={() => { previousView.current = null }} />
-      <div className="toolbar edits">
+      <div className="toolbar">
+        <ZoomControls onAdjust={adjust} onFit={() => setFitCount(n => n + 1)} />
+        <i />
         <button title="Undo (Ctrl+Z)" aria-label="Undo" onClick={undo} disabled={!undo}><Undo2 /></button>
         <button title="Redo (Ctrl+Shift+Z)" aria-label="Redo" onClick={redo} disabled={!redo}><Redo2 /></button>
         <button title="Clean graph" aria-label="Clean graph" onClick={cleanGraph} disabled={locked || graph.nodes.length < 2}>
           <Network />
         </button>
         <i />
-        <button className="add" onClick={() => add()} disabled={locked}><Plus /> Add node</button>
+        <button className="add" onClick={() => add()} aria-label="Add node" disabled={locked}><Plus /><span>Add node</span></button>
       </div>
     </div>
   )

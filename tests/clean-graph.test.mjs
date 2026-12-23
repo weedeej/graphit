@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
+import { installCanvas } from './canvas-bridge.mjs'
 
 test('Clean graph separates nodes, preserves connections and undoes in one step', async (t) => {
   const browser = process.env.CDP_URL
@@ -19,13 +20,7 @@ test('Clean graph separates nodes, preserves connections and undoes in one step'
       { source: 'docs', target: 'finish' }, { source: 'code', target: 'finish' },
     ],
   }
-  await page.addInitScript((graph) => {
-    window.graphit = {
-      load: async () => ({ workspace: '', graph }),
-      save: async (next) => { window.saved = structuredClone(next) },
-      onProgress: () => () => {},
-    }
-  }, graph)
+  await installCanvas(page, graph)
   await page.goto(new URL('../dist/index.html', import.meta.url).href)
   const button = (name) => page.getByRole('button', { name, exact: true })
   async function clickAndReadGraph(name) {

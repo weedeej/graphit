@@ -22,7 +22,6 @@ test('extra work belongs to the reporting task and stays out of downstream resul
       { ...addition, title: '  Keyboard  support ', nodeId: 'separate' }, addition,
       null, { title: ' ', description: 'Missing title' }, { title: 'Invalid', description: 0 },
     ] },
-    { status: 'completed', output: 'Separate result' },
     { status: 'failed', output: 'Blocked after editing', additions: [addition] },
   ]
   const prompts: { otherUserNodes: unknown[]; upstream: unknown[] }[] = []
@@ -64,12 +63,11 @@ test('extra work belongs to the reporting task and stays out of downstream resul
     async () => assert.fail('Unexpected Codex request'))
   assert.deepEqual(progress.filter(event => event.status !== 'running'), [
     { nodeId: 'first', status: 'completed', output: 'Done', additions: [addition] },
-    { nodeId: 'separate', status: 'completed', output: 'Separate result', additions: [] },
     { nodeId: 'next', status: 'failed', output: 'Blocked after editing', additions: [addition] },
   ])
   assert.deepEqual(prompts[0].otherUserNodes, [
     { title: 'separate', instruction: 'Do separate' }, { title: 'next', instruction: 'Do next' },
   ])
-  assert.deepEqual(prompts[1].upstream, [])
-  assert.deepEqual(prompts[2].upstream, [{ title: 'first', direct: true, output: 'Done' }])
+  assert.deepEqual(prompts[0].upstream, [])
+  assert.deepEqual(prompts[1].upstream, [{ title: 'first', direct: true, output: 'Done' }])
 })

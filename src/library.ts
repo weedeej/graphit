@@ -1,0 +1,205 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, join, relative } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { withAdditions } from './additions'
+import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
+import { progressAfterEdit, progressForRun } from './plan'
+import { example, type Activity, type CanvasDoc, type Graph, type Library, type Progress, type RunMode } from './shared'
+
+function readOptional(path: string): unknown {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw new Error('Could not open ' + path)
+  }
+}
+
+function directory(path: string) {
+  try {
+    const folder = realpathSync.native(path)
+    if (statSync(folder).isDirectory()) return folder
+  } catch { /* The selected folder may have been moved or deleted. */ }
+  throw new Error('Project folder unavailable. ' + path)
+}
+
+function createCanvas(projectId: string, graph?: Graph): CanvasDoc {
+  const startId = randomUUID()
+  return {
+    id: randomUUID(), projectId, progress: [], activity: [],
+    graph: graph ?? {
+      title: '', startId, edges: [],
+      nodes: [{ id: startId, title: '', instruction: '', x: 0, y: 0 }],
+    },
+  }
+}
+
+function validTabs(ids: string[], tabs: unknown, activeId: unknown) {
+  return Array.isArray(tabs) && new Set(tabs).size === tabs.length &&
+    tabs.every(id => ids.includes(id)) && (tabs.length ? tabs.includes(activeId) : activeId === '')
+}
+
+function retain(canvas: CanvasDoc, progress: Progress[]) {
+  const kept = new Set(progress.map(item => item.nodeId))
+  return { ...canvas, progress, activity: canvas.activity.filter(item => kept.has(item.nodeId)) }
+}
+
+// Keep all disk writes in the main process. A node's result and any generated cards
+// are a single atomic document update, independent of the visible tab or renderer.
+export class LibraryStore {
+  readonly data: Library
+  private readonly index: string
+
+  constructor(private readonly profile: string, initialFolder: string) {
+    this.index = join(profile, 'library.json')
+    const manifest = readOptional(this.index)
+    if (manifest === undefined) {
+      const legacy = readOptional(join(profile, 'workspace.json')) as { workspace: string } | undefined
+      const folder = legacy === undefined ? initialFolder : legacy?.workspace
+      if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('Invalid saved workspace folder.')
+      const project = { id: randomUUID(), folder }
+      const canvas = createCanvas(project.id, loadGraph(profile) ?? example)
+      this.data = { projects: [project], canvases: [canvas], tabs: [canvas.id], activeId: canvas.id }
+      this.write(canvas)
+      this.saveIndex(this.data)
+      return
+    }
+    const { projects, canvases: ids, tabs, activeId } = manifest as Omit<Library, 'canvases'> & { canvases: string[] }
+    if (!Array.isArray(projects) || !projects.every(p =>
+      typeof p?.id === 'string' && typeof p.folder === 'string' && isAbsolute(p.folder)) ||
+      new Set(projects.map(p => p.id)).size !== projects.length ||
+      !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
+      new Set(ids).size !== ids.length || !validTabs(ids, tabs, activeId)) {
+      throw new Error('Invalid project library at ' + this.index)
+    }
+    const canvases = ids.map(id => {
+      const path = join(this.folder(id), 'canvas.json')
+      const doc = readOptional(path) as CanvasDoc | undefined
+      if (!doc || doc.id !== id || !projects.some(p => p.id === doc.projectId) ||
+        !Array.isArray(doc.progress) || !Array.isArray(doc.activity)) throw new Error('Invalid canvas at ' + path)
+      checkGraph(doc.graph)
+      const tasks = new Set(doc.graph.nodes.filter(n => !n.additionOf).map(n => n.id))
+      if (!doc.progress.every(p => tasks.has(p?.nodeId) &&
+        ['running', 'stopped', 'failed', 'completed'].includes(p.status) &&
+        (p.output === undefined || typeof p.output === 'string')) ||
+        !doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string')) {
+        throw new Error('Invalid checkpoint at ' + path)
+      }
+      return doc
+    })
+    this.data = { projects, canvases, tabs, activeId }
+    for (const canvas of canvases) this.interrupt(canvas.id)
+  }
+
+  private folder(id: string) {
+    return join(this.profile, 'canvases', id)
+  }
+
+  private saveIndex(data: Library) {
+    saveJson(this.index, { ...data, canvases: data.canvases.map(c => c.id) })
+    Object.assign(this.data, data)
+  }
+
+  private write(doc: CanvasDoc, previous?: CanvasDoc) {
+    const folder = this.folder(doc.id)
+    const commit = () => saveJson(join(folder, 'canvas.json'), doc)
+    if (!previous) mkdirSync(folder, { recursive: true })
+    if (previous && doc.graph !== previous.graph) withSnapshot(folder, previous.graph, commit)
+    else commit()
+    if (previous) Object.assign(previous, doc)
+  }
+
+  canvas(id: unknown) {
+    const canvas = this.data.canvases.find(item => item.id === id)
+    if (!canvas) throw new Error('Unknown canvas.')
+    return canvas
+  }
+
+  project(id: unknown) {
+    const project = this.data.projects.find(item => item.id === id)
+    if (!project) throw new Error('Unknown project.')
+    return project
+  }
+
+  workspace(canvasId: string) {
+    const path = this.project(this.canvas(canvasId).projectId).folder
+    const folder = directory(path)
+    if (relative(path, folder)) throw new Error('The project path has changed. Choose the folder again.')
+    return folder
+  }
+
+  openProject(path: string) {
+    const folder = directory(path)
+    const known = this.data.projects.find(p => !relative(p.folder, folder))
+    const project = known ?? { id: randomUUID(), folder }
+    const { activeId, tabs, canvases, projects } = this.data
+    const existing = [activeId, ...tabs].map(id => canvases.find(c => c.id === id))
+      .find(c => c?.projectId === project.id) ?? canvases.find(c => c.projectId === project.id)
+    const canvas = existing ?? createCanvas(project.id)
+    if (!existing) this.write(canvas)
+    this.saveIndex({
+      projects: known ? projects : [...projects, project],
+      canvases: existing ? canvases : [...canvases, canvas],
+      tabs: tabs.includes(canvas.id) ? tabs : [...tabs, canvas.id],
+      activeId: canvas.id,
+    })
+    return { project, canvas }
+  }
+
+  newCanvas(projectId: unknown) {
+    const canvas = createCanvas(this.project(projectId).id)
+    this.write(canvas)
+    this.saveIndex({
+      ...this.data, canvases: [...this.data.canvases, canvas],
+      tabs: [...this.data.tabs, canvas.id], activeId: canvas.id,
+    })
+    return canvas
+  }
+
+  setTabs(tabs: unknown, activeId: unknown) {
+    if (!validTabs(this.data.canvases.map(c => c.id), tabs, activeId)) throw new Error('Invalid canvas tabs.')
+    this.saveIndex({ ...this.data, tabs: tabs as string[], activeId: activeId as string })
+  }
+
+  edit(id: string, graph: Graph) {
+    const canvas = this.canvas(id)
+    if (isDeepStrictEqual(canvas.graph, graph)) return
+    const progress = progressAfterEdit(canvas.graph, graph, canvas.progress)
+    this.write({ ...retain(canvas, progress), graph }, canvas)
+  }
+
+  begin(id: string, mode: RunMode) {
+    const canvas = this.canvas(id)
+    const prior = canvas.progress
+    this.write(retain(canvas, progressForRun(canvas.graph, prior, mode)), canvas)
+    return prior
+  }
+
+  activity(id: string, event: Activity) {
+    // Deltas are transient until the next checkpoint. Avoid writing per token.
+    const { activity } = this.canvas(id)
+    const index = activity.findIndex(a => a.nodeId === event.nodeId && a.id === event.id)
+    if (index < 0) activity.push(event)
+    else activity[index] = event
+  }
+
+  checkpoint(id: string, event: Progress) {
+    const canvas = this.canvas(id)
+    const graph = event.additions?.length ? withAdditions(canvas.graph, event.nodeId, event.additions) : canvas.graph
+    const changed = graph !== canvas.graph
+    const progress = [...canvas.progress.filter(p => p.nodeId !== event.nodeId), event]
+    this.write({ ...canvas, graph, progress }, canvas)
+    return changed ? graph : undefined
+  }
+
+  interrupt(id: string) {
+    const canvas = this.canvas(id)
+    if (!canvas.progress.some(p => p.status === 'running') && !canvas.activity.some(a => a.status === 'running')) return
+    this.write({
+      ...canvas,
+      progress: canvas.progress.map(p => p.status === 'running' ? { ...p, status: 'stopped' } : p),
+      activity: canvas.activity.map(a => a.status === 'running' ? { ...a, status: undefined } : a),
+    }, canvas)
+  }
+}

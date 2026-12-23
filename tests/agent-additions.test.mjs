@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
+import { installCanvas } from './canvas-bridge.mjs'
 
 test('agent additions stay linked to their source across rerun, deletion and undo', async (t) => {
   const browser = process.env.CDP_URL
@@ -21,19 +22,10 @@ test('agent additions stay linked to their source across rerun, deletion and und
     { title: 'Duplicate detection', description: 'Skipped repeated invoice IDs.' },
     { title: 'Error log', description: 'Recorded invalid rows in a log.' },
   ]
-  await page.addInitScript(({ graph, additions }) => {
-    let progress
-    let run = 0
-    window.graphit = {
-      load: async () => ({ workspace: 'Invoices', graph }),
-      save: async (next) => { window.saved = structuredClone(next) },
-      onProgress: (callback) => { progress = callback; return () => {} },
-      run: async () => {
-        progress({ nodeId: 'load', status: 'completed', output: 'Imported batch ' + ++run, additions })
-        progress({ nodeId: 'sum', status: 'completed', output: 'Total calculated.', additions: [] })
-      },
-    }
-  }, { graph, additions })
+  await installCanvas(page, graph, [1, 2].map(batch => [
+    { nodeId: 'load', status: 'completed', output: 'Imported batch ' + batch, additions },
+    { nodeId: 'sum', status: 'completed', output: 'Total calculated.', additions: [] },
+  ]))
   await page.goto(new URL('../dist/index.html', import.meta.url).href)
   const button = (name) => page.getByRole('button', { name, exact: true })
   const cards = page.getByRole('article')

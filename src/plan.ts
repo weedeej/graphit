@@ -1,4 +1,4 @@
-import type { Graph, Step } from './shared'
+import type { Graph, Progress, RunMode, Step } from './shared'
 
 export function taskGraph(graph: Graph): Graph {
   const nodes = graph.nodes.filter(node => node.additionOf === undefined)
@@ -10,6 +10,87 @@ export function taskGraph(graph: Graph): Graph {
 
 export function executionOrder(graph: Graph): Step[] {
   return graphOrder(graph).filter(node => node.additionOf === undefined)
+}
+
+export function startNodeId(graph: Graph): string | undefined {
+  return graph.startId ?? executionOrder(graph)[0]?.id
+}
+
+// A task is reachable when it is Start or has an already-reachable parent.
+// Incoming connections from outside this run are not prerequisites at a join.
+function reachable(graph: Graph) {
+  const tasks = executionOrder(graph)
+  const start = graph.startId ?? tasks[0]?.id
+  const incoming = new Map(tasks.map(task => [task.id, new Set<string>()]))
+  for (const edge of graph.edges) incoming.get(edge.target)?.add(edge.source)
+  const parents = new Map<string, Set<string>>()
+  const order = tasks.filter(({ id }) => {
+    const inputs = incoming.get(id)!
+    for (const parent of inputs) if (!parents.has(parent)) inputs.delete(parent)
+    if (id !== start && !inputs.size) return false
+    parents.set(id, inputs)
+    return true
+  })
+  return { tasks, order, parents }
+}
+
+export function runOrder(graph: Graph): Step[] {
+  return reachable(graph).order
+}
+
+// Layout, canvas names and reported additions don't change the work. Reuse a
+// result only when the task, direct inputs and every upstream task still match.
+export function progressAfterEdit(before: Graph, after: Graph, progress: Progress[]): Progress[] {
+  if (!progress.length) return progress
+  const previous = reachable(before)
+  const next = reachable(after)
+  const nodes = new Map(previous.order.map(node => [node.id, node]))
+  const valid = new Set<string>()
+  for (const { id, title, instruction } of next.order) {
+    const old = nodes.get(id)
+    if (!old || old.title !== title || old.instruction !== instruction) continue
+    const inputs = next.parents.get(id)!
+    const prior = previous.parents.get(id)!
+    if (inputs.size === prior.size && [...inputs].every(parent => prior.has(parent) && valid.has(parent))) {
+      valid.add(id)
+    }
+  }
+  return progress.filter(event => valid.has(event.nodeId))
+}
+
+export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode) {
+  const plan = reachable(graph)
+  if (!plan.order.length) throw new Error('Add a Start Node before running the graph.')
+  if (mode !== 'run' && mode !== 'resume' && (!mode || typeof mode.retry !== 'string')) {
+    throw new Error('Unknown run mode.')
+  }
+  const retry = typeof mode === 'object' ? mode.retry : undefined
+  const previous = new Map(progress.map(event => [event.nodeId, event]))
+  const completed = new Set<string>()
+  const retained: Progress[] = []
+  const pending: Step[] = []
+  for (const node of plan.order) {
+    const event = previous.get(node.id)
+    const ready = [...plan.parents.get(node.id)!].every(parent => completed.has(parent))
+    if (node.id === retry && (!event || !ready)) {
+      throw new Error('Retry requires a previous attempt and completed upstream tasks.')
+    }
+    if (mode !== 'run' && node.id !== retry && event && ready && (retry !== undefined || event.status === 'completed')) {
+      retained.push(event)
+      if (event.status === 'completed') completed.add(node.id)
+    } else if (retry === undefined || node.id === retry) {
+      if (!node.instruction.trim()) {
+        throw new Error('Add instructions to ' + (node.title.trim() || 'the untitled node') + ' before running.')
+      }
+      pending.push(node)
+    }
+  }
+  if (retry !== undefined && !pending.length) throw new Error('Choose a reachable task to retry.')
+  return { ...plan, retained, pending }
+}
+
+export function progressForRun(graph: Graph, progress: Progress[], mode: RunMode): Progress[] {
+  return prepareRun(graph, progress, mode).retained
 }
 
 // The editor and runner use the same order. Within a layer, preserve document order

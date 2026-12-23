@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
+import { installCanvas } from './canvas-bridge.mjs'
 
 test('canvas drag selects nodes and holding Space pans without changing selection', async (t) => {
   const browser = process.env.CDP_URL
@@ -9,16 +10,10 @@ test('canvas drag selects nodes and holding Space pans without changing selectio
     : await chromium.launch()
   t.after(() => browser.close())
   const page = await browser.newPage()
-  await page.addInitScript(() => {
-    const nodes = ['First', 'Second', 'Third'].map((title, i) => ({
-      id: title, title, instruction: '', x: i * 400, y: 0,
-    }))
-    window.graphit = {
-      load: async () => ({ workspace: '', graph: { title: 'Test', nodes, edges: [] } }),
-      save: async () => {},
-      onProgress: () => () => {},
-    }
-  })
+  const nodes = ['First', 'Second', 'Third'].map((title, i) => ({
+    id: title, title, instruction: '', x: i * 400, y: 0,
+  }))
+  await installCanvas(page, { title: 'Test', nodes, edges: [] })
   await page.goto(new URL('../dist/index.html', import.meta.url).href)
 
   const node = (name) => page.getByRole('button', { name, exact: true })

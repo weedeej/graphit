@@ -1,148 +1,66 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
-import { ChevronDown, CircleAlert, FilePlus2, FolderGit2, Play, RotateCcw, Square, Trash2, X } from 'lucide-react'
+import { ReactFlowProvider, type Viewport } from '@xyflow/react'
+import {
+  Activity, ChevronDown, CircleAlert, Ellipsis, FolderGit2, FolderPlus, Play, RotateCcw, Square, X,
+} from 'lucide-react'
 import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
 import './editor.css'
-import { Canvas, fitOptions, sameEdge, Status, type Selection } from './canvas'
+import './shell.css'
+import { Canvas, sameEdge, Status, type Selection } from './canvas'
 import { CodexDialog } from './codex-dialog'
-import { withAdditions } from './additions'
-import { executionOrder, taskGraph } from './plan'
-import { example, type Graph, type Progress, type PromptRequest, type Step } from './shared'
+import { canvasName, folderName, Sidebar, Tabs } from './navigation'
+import { ActivityPanel, Inspector } from './panels'
+import { runOrder, startNodeId } from './plan'
+import { example, type Graph, type Library, type RunMode } from './shared'
+import { message, useWorkspace, type Document, type Workspace } from './workspace'
 
-function message(error: unknown) {
-  return error instanceof Error ? error.message : String(error)
+type EditorProps = {
+  doc: Document
+  folder: string
+  workspace: Workspace
+  choose: () => void
+  viewports: Map<string, Viewport>
 }
 
-type InspectorProps = {
-  node: Step
-  event?: Progress
-  locked: boolean
-  update: (field: 'title' | 'instruction', value: string) => void
-  close: () => void
-  remove: () => void
-}
-
-function Inspector({ node, event, locked, update, close, remove }: InspectorProps) {
-  return (
-    <aside>
-      <div className="inspector-head">
-        {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
-        <button onClick={remove} title="Delete node" aria-label="Delete node" disabled={locked} className="delete"><Trash2 /></button>
-        <button onClick={close} title="Close" aria-label="Close"><X /></button>
-      </div>
-      {node.additionOf ? (
-        <div className="output">{node.instruction}</div>
-      ) : (
-        <>
-          <label>Title
-            <input
-              autoFocus={!node.title && !node.instruction} value={node.title} readOnly={locked}
-              onChange={(e) => update('title', e.target.value)} placeholder="Untitled node"
-            />
-          </label>
-          <label>Instructions
-            <textarea
-              value={node.instruction} readOnly={locked}
-              onChange={(e) => update('instruction', e.target.value)} placeholder="What should Codex do?"
-            />
-          </label>
-        </>
-      )}
-      {event && (
-        <section aria-live="polite">
-          <h3><Status event={event} />{event.status === 'failed' ? 'Error' : event.status === 'stopped' ? 'Stopped' : 'Output'}</h3>
-          {event.output && <div className="output">{event.output}</div>}
-        </section>
-      )}
-    </aside>
-  )
-}
-
-type History = { past: Graph[]; current: Graph; future: Graph[] }
-
-function Editor({ workspace: initialWorkspace, initial }: { workspace: string; initial: Graph }) {
-  const [workspace, setWorkspace] = useState(initialWorkspace)
-  const [choosing, setChoosing] = useState(false)
-  const folderName = workspace.split(/[\\/]/).pop() || workspace || 'Choose folder'
-  const [history, setHistory] = useState<History>({ past: [], current: initial, future: [] })
-  const { past, current: graph, future } = history
-  const [selection, select] = useState<Selection>(null)
+function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
+  const { update, warn, error, choosing, changeGraph } = workspace
+  const { graph, id, busy, past, future, selection, progress, stopping } = doc
   const [menu, setMenu] = useState(false)
-  const [request, setRequest] = useState<PromptRequest | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [stopping, setStopping] = useState(false)
-  const [error, warn] = useState('')
-  const [events, setEvents] = useState<Map<string, Progress>>(new Map())
-  const [ran, setRan] = useState('')
-  const beforeRun = useRef<Set<string>>(undefined)
-  const [unread, setUnread] = useState<Set<string>>(new Set())
   const lastField = useRef<string>(undefined)
-  const saved = useRef(initial)
-  const flow = useReactFlow()
-  const selected = graph.nodes.find((n) => n.id === selection)
-  const tasks = taskGraph(graph)
-  const signature = JSON.stringify({
-    ...tasks, nodes: tasks.nodes.map(({ id, title, instruction }) => ({ id, title, instruction })),
-  })
-  const results = signature === ran ? events : new Map<string, Progress>()
-  const latest = [...results.values()].at(-1)
+  const [fitRequest, setFitRequest] = useState(0)
+  const selected = graph.nodes.find(node => node.id === selection)
+  const order = useMemo(() => runOrder(graph), [graph])
+  const results = useMemo(() => new Map(progress.map(p => [p.nodeId, p])), [progress])
+  const completed = order.filter(node => results.get(node.id)?.status === 'completed').length
+  const resumable = !!progress.length && completed < order.length
+  const current = progress.find(p => p.status === 'running') ?? progress.find(p => p.status === 'failed')
+    ?? progress.find(p => p.status === 'stopped') ?? progress.at(-1)
+  const title = canvasName(doc, workspace.documents)
+  const activityOpen = doc.showActivity && !selected
+  const select = useCallback((next: Selection) => {
+    update(id, prev => ({ ...prev, selection: next, showActivity: false }))
+  }, [id, update])
 
-  useEffect(() => {
-    const existing = beforeRun.current
-    if (busy || !existing) return
-    beforeRun.current = undefined
-    if (latest?.status !== 'completed') return
-    const added = graph.nodes.filter(node => node.additionOf && !existing.has(node.id))
-    if (added.length) setUnread(prev => new Set([...prev, ...added.map(node => node.id)]))
-  }, [busy, graph.nodes, latest])
-
-  function dismissAddition(id: string) {
-    setUnread(prev => {
-      const next = new Set(prev)
-      next.delete(id)
-      return next
-    })
+  function fit() {
+    viewports.delete(id)
+    setFitRequest(value => value + 1)
   }
-
-  useEffect(() => {
-    if (saved.current === graph) return
-    saved.current = graph
-    window.graphit.save(graph).catch((e) => warn('Could not save the graph. ' + message(e)))
-  }, [graph])
-
-  useEffect(() => window.graphit.onPrompt?.(setRequest), [])
-
-  useEffect(() => window.graphit.onProgress((event) => {
-    setEvents((prev) => new Map(prev).set(event.nodeId, event))
-    const { nodeId, additions } = event
-    if (!additions?.length) return
-    setHistory((history) => {
-      const next = withAdditions(history.current, nodeId, additions)
-      if (next === history.current) return history
-      return { past: [...history.past, history.current], current: next, future: [] }
-    })
-  }), [])
 
   function edit(next: Graph, field?: string) {
     if (busy) return
     const merge = field && lastField.current === field
     lastField.current = field
-    setHistory({ past: merge ? past : [...past, graph], current: next, future: [] })
-    warn('')
+    changeGraph(doc, next, { past: merge ? past : [...past, graph], future: [] })
   }
 
-  function replace(next: Graph) {
+  function restore() {
     setMenu(false)
-    const hasWork = (graph.nodes.length || graph.title) && JSON.stringify(graph) !== JSON.stringify(example)
-    if (hasWork && !window.confirm('Replace the saved graph “' + (graph.title || 'Untitled graph') + '”?')) return
+    if (!window.confirm('Replace “' + title + '” with the example?')) return
     select(null)
-    edit(next)
-    requestAnimationFrame(() => {
-      if (next.nodes.length) void flow.fitView(fitOptions)
-      else void flow.setViewport({ x: 0, y: 0, zoom: 1 })
-    })
+    edit(example)
+    fit()
   }
 
   function travel(back: boolean) {
@@ -150,13 +68,11 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
     if (!next || busy) return
     lastField.current = undefined
     select(null)
-    warn('')
-    setHistory({
+    changeGraph(doc, next, {
       past: back ? past.slice(0, -1) : [...past, graph],
-      current: next,
       future: back ? [...future, graph] : future.slice(0, -1),
     })
-    if (!graph.nodes.length) requestAnimationFrame(() => void flow.fitView(fitOptions))
+    if (!graph.nodes.length) fit()
   }
 
   function remove() {
@@ -168,25 +84,29 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
         if (node.additionOf && target.has(node.additionOf)) target.add(node.id)
       }
     }
-    edit({
+    const next = {
       ...graph,
-      nodes: target instanceof Set ? graph.nodes.filter((n) => !target.has(n.id)) : graph.nodes,
-      edges: graph.edges.filter((e) => target instanceof Set
+      nodes: target instanceof Set ? graph.nodes.filter(n => !target.has(n.id)) : graph.nodes,
+      edges: graph.edges.filter(e => target instanceof Set
         ? !target.has(e.source) && !target.has(e.target)
         : !sameEdge(e, target)),
-    })
+    }
+    if (next.startId && target instanceof Set && target.has(next.startId)) delete next.startId
+    edit(next)
     select(null)
   }
 
   useEffect(() => {
     function key(event: KeyboardEvent) {
+      if (event.defaultPrevented || workspace.request || event.target instanceof Element
+        && event.target.closest('input, textarea, select, dialog, [contenteditable], nav, [role=tablist]')) return
       if (event.key === 'Escape') {
         if (menu) setMenu(false)
         else if (error) warn('')
         else select(null)
         return
       }
-      if (busy || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return
+      if (busy) return
       if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase())) {
         event.preventDefault()
         travel(event.key.toLowerCase() === 'z' && !event.shiftKey)
@@ -204,121 +124,150 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
     }
   })
 
-  async function chooseWorkspace() {
-    setMenu(false)
-    setChoosing(true)
-    try {
-      const next = await window.graphit.chooseWorkspace()
-      if (!next || next === workspace) return
-      setWorkspace(next)
-      setRan('')
-      setEvents(new Map())
-      warn('')
-    } catch (e) {
-      warn(message(e))
-    } finally {
-      setChoosing(false)
-    }
-  }
-
-  async function run() {
-    const missing = executionOrder(tasks).find((step) => !step.instruction.trim())
+  function run(mode: RunMode) {
+    const missing = order.find(step => !step.instruction.trim() && (typeof mode === 'string' || step.id === mode.retry))
     if (missing) {
       select(missing.id)
       warn('Add instructions to this node before running.')
       return
     }
-    warn('')
-    select(null)
-    beforeRun.current = new Set(graph.nodes.map(node => node.id))
-    setBusy(true)
-    setEvents(new Map())
-    setRan(signature)
-    requestAnimationFrame(() => void flow.fitView(fitOptions))
-    try {
-      await window.graphit.run(tasks)
-    } catch (e) {
-      warn(message(e))
-    } finally {
-      setRequest(null)
-      setStopping(false)
-      setBusy(false)
-    }
+    void workspace.run(doc, mode)
+    fit()
   }
 
-  function stop() {
-    setStopping(true)
-    window.graphit.stop().catch((e) => {
-      warn(message(e))
-      setStopping(false)
+  function dismissAddition(nodeId: string) {
+    update(id, prev => {
+      const unread = new Set(prev.unread)
+      unread.delete(nodeId)
+      return { ...prev, unread }
     })
   }
 
+  const canRun = !choosing && !!folder && !!order.length
   return (
-    <main onBlur={() => { lastField.current = undefined }}>
+    <div className="canvas-page" onBlur={() => { lastField.current = undefined }}>
       <header>
-        <img src="./icon.svg" width="31" height="31" alt="" />
-        <strong>Graphit</strong>
-        <i />
-        <input
-          className="graph-title" aria-label="Graph title" placeholder="Untitled graph"
-          value={graph.title} readOnly={busy}
-          onChange={(e) => edit({ ...graph, title: e.target.value }, 'graph')}
-          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+        <button className="workspace" title={folder || 'Choose folder'} disabled={choosing} onClick={choose}
+          aria-label={folder ? 'Choose workspace folder, currently ' + folder : 'Choose folder'}>
+          <FolderGit2 /><span>{folderName(folder)}</span><ChevronDown />
+        </button>
+        <span className="path-separator" aria-hidden="true">/</span>
+        <input className="graph-title" aria-label="Canvas title" placeholder={title} value={graph.title}
+          readOnly={busy} onChange={event => edit({ ...graph, title: event.target.value }, 'title')}
+          onKeyDown={event => { if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur() }}
         />
         <div className="menu">
-          <button
-            aria-label="Graph menu" aria-expanded={menu} disabled={busy}
-            onClick={() => setMenu(!menu)}
-          ><ChevronDown /></button>
-          {menu && (
-            <div className="dropdown">
-              <button onClick={() => replace({ title: '', nodes: [], edges: [] })}><FilePlus2 />New graph</button>
-              <button onClick={() => replace(example)}><RotateCcw />Restore example</button>
-            </div>
-          )}
+          <button aria-label="Canvas menu" aria-expanded={menu} onClick={() => setMenu(!menu)} disabled={busy}>
+            <Ellipsis />
+          </button>
+          {menu && <div className="dropdown">
+            <button onClick={restore}><RotateCcw />Restore example</button>
+          </div>}
         </div>
         <div className="spacer" />
-        <button
-          className="workspace" title={workspace || 'Choose folder'}
-          aria-label={workspace ? `Choose workspace folder, currently ${workspace}` : 'Choose folder'}
-          disabled={busy || choosing} onClick={chooseWorkspace}
-        >
-          <FolderGit2 /><span>{folderName}</span><ChevronDown />
-        </button>
-        {latest && (
-          <button
-            className={'progress ' + latest.status} onClick={() => select(latest.nodeId)}
-            title={latest.output && latest.status === 'failed' ? latest.output : 'Show node'}
-          >
-            <Status event={latest} />
-            {latest.status === 'failed' ? 'Failed' : latest.status === 'stopped' ? 'Stopped' : results.size + ' / ' + tasks.nodes.length}
+        {current && (
+          <button className={'progress ' + current.status} onClick={() => select(current.nodeId)}
+            title={current.output && current.status === 'failed' ? current.output : 'Show node'}>
+            <Status event={current} />
+            {current.status === 'failed' ? 'Failed' : current.status === 'stopped' ? 'Stopped' : completed + ' / ' + order.length}
           </button>
         )}
+        <button title="Activity" aria-label="Activity" aria-pressed={activityOpen} className="activity-toggle"
+          disabled={!busy && !progress.length}
+          onClick={() => update(id, prev => ({ ...prev, selection: null, showActivity: !activityOpen }))}>
+          <Activity /><span>Activity</span>
+        </button>
         <i />
-        {busy
-          ? <button className="run stop" disabled={stopping} onClick={stop}><Square fill="currentColor" />{stopping ? 'Stopping' : 'Stop'}</button>
-          : <button className="run" disabled={choosing || !workspace || !tasks.nodes.length} onClick={run}><Play fill="currentColor" />Run</button>}
+        {busy ? (
+          <button className="run stop" disabled={stopping} onClick={() => workspace.stop(id)}>
+            <Square fill="currentColor" />{stopping ? 'Stopping' : 'Stop'}
+          </button>
+        ) : (
+          <>
+            {resumable && <button aria-label="Run" title="Run from Start Node" className="restart" disabled={!canRun}
+              onClick={() => run('run')}><RotateCcw /></button>}
+            <button className="run" disabled={!canRun} onClick={() => run(resumable ? 'resume' : 'run')}>
+              <Play fill="currentColor" />{resumable ? 'Resume' : 'Run'}
+            </button>
+          </>
+        )}
       </header>
       <div className="workspace-body">
-        <Canvas
-          graph={graph} locked={busy} events={results} selection={selection}
-          unread={unread} dismissAddition={dismissAddition}
+        <Canvas graph={graph} locked={busy} events={results} selection={selection}
+          unread={doc.unread} dismissAddition={dismissAddition}
+          initialViewport={viewports.get(id)} fitRequest={fitRequest}
+          onViewportChange={viewport => viewport ? viewports.set(id, viewport) : viewports.delete(id)}
           edit={edit} select={select} remove={remove} warn={warn}
           undo={!busy && past.length ? () => travel(true) : undefined}
           redo={!busy && future.length ? () => travel(false) : undefined}
         />
         {selected && (
-          <Inspector
-            key={selected.id} node={selected} event={results.get(selected.id)} locked={busy}
+          <Inspector key={selected.id} node={selected} event={results.get(selected.id)} locked={busy}
+            activity={doc.activity.filter(item => item.nodeId === selected.id)}
             close={() => select(null)} remove={remove}
+            start={startNodeId(graph) !== selected.id ? () => edit({ ...graph, startId: selected.id }) : undefined}
+            retry={results.has(selected.id) ? () => run({ retry: selected.id }) : undefined}
             update={(field, value) => edit({
-              ...graph, nodes: graph.nodes.map((node) => node.id === selected.id ? { ...node, [field]: value } : node),
+              ...graph, nodes: graph.nodes.map(node => node.id === selected.id ? { ...node, [field]: value } : node),
             }, field + ':' + selected.id)}
           />
         )}
+        {activityOpen && <ActivityPanel doc={doc} results={results} select={select} close={() => select(null)} />}
       </div>
-      {request && <CodexDialog key={request.id} request={request} stop={stop} stopping={stopping} />}
+    </div>
+  )
+}
+
+const compact = matchMedia('(max-width: 1000px)')
+
+function App({ initial }: { initial: Library }) {
+  const workspace = useWorkspace(initial)
+  const { projects, documents, activeId, request, error, warn } = workspace
+  const doc = documents.find(d => d.id === activeId)
+  const project = projects.find(p => p.id === doc?.projectId)
+  const viewports = useRef(new Map<string, Viewport>())
+  const [visible, setVisible] = useState(!compact.matches)
+
+  useEffect(() => {
+    const adapt = () => setVisible(!compact.matches)
+    compact.addEventListener('change', adapt)
+    return () => compact.removeEventListener('change', adapt)
+  }, [])
+
+  const hideOverlay = () => { if (compact.matches) setVisible(false) }
+  function activate(id: string) {
+    workspace.open(id)
+    hideOverlay()
+  }
+  async function choose(id?: string) {
+    if (await workspace.choose(id)) hideOverlay()
+  }
+  const navigation = { workspace, visible, activate, choose, toggle: () => setVisible(prev => !prev) }
+
+  return (
+    <main className="workbench" onKeyDown={event => {
+      if (event.key === 'Escape' && compact.matches && visible) {
+        event.preventDefault()
+        setVisible(false)
+      }
+    }}>
+      <Sidebar {...navigation} />
+      <div className="work-area">
+        <Tabs {...navigation} />
+        {doc && project ? (
+          <ReactFlowProvider key={doc.id}>
+            <Editor workspace={workspace} doc={doc} folder={project.folder}
+              choose={() => choose()} viewports={viewports.current} />
+          </ReactFlowProvider>
+        ) : (
+          <div className="no-tabs">
+            <img src="./icon.svg" height="48" width="48" alt="Graphit" />
+            <button onClick={() => choose()} disabled={workspace.choosing}><FolderPlus /> New Project</button>
+          </div>
+        )}
+      </div>
+      {request && <CodexDialog key={request.id} request={request} stop={() => workspace.stop(request.canvasId)}
+        stopping={!!documents.find(d => d.id === request.canvasId)?.stopping} />}
       {error && (
         <div className="alert" role="alert">
           <CircleAlert />{error}<button title="Dismiss" aria-label="Dismiss" onClick={() => warn('')}><X /></button>
@@ -329,8 +278,6 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
 }
 
 const root = createRoot(document.getElementById('root')!)
-window.graphit.load().then(({ workspace, graph }) => {
-  const initial = graph ?? example
-  executionOrder(initial)
-  root.render(<ReactFlowProvider><Editor workspace={workspace} initial={initial} /></ReactFlowProvider>)
-}).catch((e) => root.render(<div className="alert" role="alert">{message(e)}</div>))
+window.graphit.load().then(initial => {
+  root.render(<App initial={initial} />)
+}).catch(e => root.render(<div className="alert" role="alert">{message(e)}</div>))

@@ -1,7 +1,13 @@
 import { runNode } from './codex'
 import type { CodexResponder } from './codex-request'
-import { executionOrder, taskGraph } from './plan'
-import type { Graph, Progress } from './shared'
+import { prepareRun } from './plan'
+import type { Activity, Graph, Progress, RunMode, Step } from './shared'
+
+type Options = {
+  mode?: RunMode
+  progress?: Progress[]
+  onActivity?: (event: Activity) => void
+}
 
 export async function runGraph(
   graph: Graph,
@@ -9,43 +15,70 @@ export async function runGraph(
   emit: (event: Progress) => void,
   signal: AbortSignal,
   respond: CodexResponder,
+  { mode = 'run', progress = [], onActivity }: Options = {},
 ): Promise<void> {
-  const order = executionOrder(graph)
-  if (!order.length) throw new Error('Add a node before running the graph.')
-  const empty = order.find(node => !node.instruction.trim())
-  if (empty) throw new Error('Add instructions to ' + (empty.title.trim() || 'the untitled node') + ' before running.')
-
-  const { edges } = taskGraph(graph)
-  const outputs = new Map<string, string>()
+  const { tasks, order, parents, pending, retained } = prepareRun(graph, progress, mode)
+  const results = new Map(retained.map(event => [event.nodeId, event]))
   const ancestors = new Map<string, Set<string>>()
-  for (const node of order) {
-    const nodeId = node.id
-    const parents = edges.filter(edge => edge.target === nodeId).map(edge => edge.source)
-    const upstream = new Set(parents)
-    for (const parent of parents) {
+  for (const { id } of order) {
+    const upstream = new Set(parents.get(id))
+    for (const parent of parents.get(id)!) {
       for (const ancestor of ancestors.get(parent)!) upstream.add(ancestor)
     }
-    ancestors.set(nodeId, upstream)
+    ancestors.set(id, upstream)
+  }
+
+  // Siblings can reach their next tasks at different times. Include all peers
+  // that could overlap, even if they have not yet reached the front of a branch.
+  function peerStatus(id: string) {
+    const event = results.get(id)
+    if (event) return event.status
+    if (typeof mode === 'object') return 'idle'
+    return [...parents.get(id)!].every(p => results.get(p)?.status === 'completed') ? 'running' : 'waiting'
+  }
+
+  let failed = false
+  async function execute(node: Step) {
+    if (signal.aborted || failed) return
+    const nodeId = node.id
+    const upstream = ancestors.get(nodeId)!
     const prompt = JSON.stringify({
       graph: graph.title,
       currentNode: { title: node.title, instruction: node.instruction },
-      otherUserNodes: order.filter(step => step.id !== nodeId).map(({ title, instruction }) => ({ title, instruction })),
+      otherUserNodes: tasks.filter(step => step.id !== nodeId).map(({ title, instruction }) => ({ title, instruction })),
+      parallelTasks: order.filter(({ id }) => id !== nodeId && !upstream.has(id) && !ancestors.get(id)!.has(nodeId))
+        .map(({ id, title, instruction }) => ({ title, instruction, status: peerStatus(id) })),
       upstream: order.filter(step => upstream.has(step.id)).map(({ id, title }) => ({
-        title, direct: parents.includes(id), output: outputs.get(id),
+        title, direct: parents.get(nodeId)!.has(id), output: results.get(id)!.output,
       })),
     })
     emit({ nodeId, status: 'running' })
+    let event: Progress
     try {
-      const result = await runNode(workspace, prompt, signal, respond)
+      const result = await runNode(workspace, prompt, signal, respond,
+        onActivity && (activity => onActivity({ ...activity, nodeId })))
       signal.throwIfAborted()
-      emit({ ...result, nodeId })
-      if (result.status === 'failed') return
-      outputs.set(nodeId, result.output)
+      event = { ...result, nodeId }
     } catch (error) {
-      emit(signal.aborted
+      event = signal.aborted
         ? { nodeId, status: 'stopped' }
-        : { nodeId, status: 'failed', output: error instanceof Error ? error.message : String(error) })
-      return
+        : { nodeId, status: 'failed', output: error instanceof Error ? error.message : String(error) }
     }
+    if (event.status !== 'completed') failed = true
+    results.set(nodeId, event)
+    emit(event)
   }
+
+  // Each task waits only for its own inputs. A failed node prevents new work
+  // without abandoning any in-flight sibling or its checkpoint.
+  const jobs = new Map<string, Promise<void>>()
+  for (const node of pending) {
+    const inputs = [...parents.get(node.id)!].map(parent => jobs.get(parent))
+    jobs.set(node.id, Promise.all(inputs).then(() => execute(node)).catch(error => {
+      failed = true
+      throw error
+    }))
+  }
+  const settled = await Promise.allSettled(jobs.values())
+  for (const job of settled) if (job.status === 'rejected') throw job.reason
 }

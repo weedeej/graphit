@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
+import { installCanvas } from './canvas-bridge.mjs'
 
 test('new AI cards pulse at run completion until hovered individually', async (t) => {
   const browser = process.env.CDP_URL
@@ -9,33 +10,25 @@ test('new AI cards pulse at run completion until hovered individually', async (t
     : await chromium.launch()
   t.after(() => browser.close())
   const page = await browser.newPage({ reducedMotion: 'no-preference' })
-  await page.addInitScript(() => {
-    const graph = {
-      title: 'Invoices',
-      nodes: [
-        { id: 'load', title: 'Import', instruction: 'Read invoices.', x: 0, y: 0 },
-        { id: 'sum', title: 'Total', instruction: 'Sum invoices.', x: 414, y: 0 },
-        { id: 'old', title: 'Log', instruction: 'Logged errors.', additionOf: 'load', x: 414, y: 256 },
-      ],
-      edges: [{ source: 'load', target: 'sum' }, { source: 'load', target: 'old' }],
-    }
-    let progress
-    window.graphit = {
-      load: async () => ({ workspace: 'Invoices', graph }),
-      save: async () => {},
-      onProgress: (callback) => { progress = callback; return () => {} },
-      run: async () => {
-        progress({ nodeId: 'load', status: 'completed', additions: [
-          { title: 'Duplicates', description: 'Skipped repeated IDs.' },
-        ] })
-        progress({ nodeId: 'sum', status: 'running' })
-        await new Promise((resolve) => { window.finishRun = resolve })
-        progress({ nodeId: 'sum', status: 'completed', additions: [
-          { title: 'Report', description: 'Saved the totals.' },
-        ] })
-      },
-    }
-  })
+  const graph = {
+    title: 'Invoices',
+    nodes: [
+      { id: 'load', title: 'Import', instruction: 'Read invoices.', x: 0, y: 0 },
+      { id: 'sum', title: 'Total', instruction: 'Sum invoices.', x: 414, y: 0 },
+      { id: 'old', title: 'Log', instruction: 'Logged errors.', additionOf: 'load', x: 414, y: 256 },
+    ],
+    edges: [{ source: 'load', target: 'sum' }, { source: 'load', target: 'old' }],
+  }
+  await installCanvas(page, graph, [[
+    { nodeId: 'load', status: 'completed', additions: [
+      { title: 'Duplicates', description: 'Skipped repeated IDs.' },
+    ] },
+    { nodeId: 'sum', status: 'running' },
+    'pause',
+    { nodeId: 'sum', status: 'completed', additions: [
+      { title: 'Report', description: 'Saved the totals.' },
+    ] },
+  ]])
   await page.goto(new URL('../dist/index.html', import.meta.url).href)
   const button = (name) => page.getByRole('button', { name, exact: true })
   const expectCard = (name, pulsing, hovered = false) => t.waitFor(async () => {

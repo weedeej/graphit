@@ -2,27 +2,44 @@
 
 Open [Graphit.exe](release/Graphit/Graphit.exe) on Windows. Graphit uses your existing Codex CLI login. If needed, run `codex login` in PowerShell.
 
+## Projects and canvases
+
+Click **New Project** and choose a folder. Choosing a folder you've already opened returns to its project. Each project can have multiple saved canvases. Use **+** beside the project or in the tab row to add a canvas and edit its title to rename it.
+
+Switch canvases by clicking a tab or a canvas in the sidebar. Closing a tab leaves the saved canvas in the sidebar. Each canvas keeps its graph, results and activity.
+
 ## Run a graph
 
-1. Click the current workspace name in the top bar and choose a folder in the Windows folder picker.
-2. Try the example or open the menu beside the graph title and choose **New graph**.
-3. Click **Add node** and enter the task in the node's instructions. Drag from a node's right port to the next node's left port to pass its result along.
-4. Click **Run**. If Codex asks for approval or more information, respond in Graphit.
-5. Follow the highlights and click any node to inspect its output. **Stop** ends the run. It does not undo earlier file changes.
+1. Click the **Start Node** on a fresh canvas and enter its instructions. To start elsewhere, select a task and choose **Set as Start Node**.
+2. Drag from a task's right port to empty space to create a connected task, or to the left port of an existing task. **Add node** creates a separate task.
+3. Click **Run**. Graphit follows arrows from Start. Tasks outside those paths stay idle. Each task receives its upstream results.
+4. Open **Activity** for live Codex commentary and tool actions. Select a task to see its own activity and output. Respond in Graphit if Codex asks for approval or more information.
 
-Graphit saves your current graph locally in `%APPDATA%\graphit-prototype\graph.json`. Before saving a changed canvas, Graphit copies the previous graph to `%APPDATA%\graphit-prototype\versions\` with a UTC timestamp in the filename. Run output is temporary.
+Tasks along a single path run in order. If **Plan** connects to both **Write code** and **Write docs**, the two branches can run together. If both connect to **Review**, it waits until both finish. A second arrow from **Plan** to **Write code** would duplicate an existing connection, so Graphit ignores it.
 
-To restore a snapshot, close Graphit and back up `graph.json`. Copy the snapshot from `versions` into the parent folder as `graph.json`, then reopen Graphit.
+Parallel tasks share a project folder. Codex receives context about peer tasks, but simultaneous edits to the same files can conflict. Connect tasks in sequence if one depends on the other's changes.
+
+## Stop, retry and resume
+
+**Stop** interrupts active tasks. Closing Graphit also interrupts them. Completed results survive reopening, and neither action undoes file changes. If a task fails, Graphit stops starting new tasks while branches already in progress can finish.
+
+- **Resume** reuses completed checkpoints and runs unfinished tasks. An interrupted task starts again from its beginning, so check any partial edits before resuming.
+- **Retry node** reruns just the selected task using its upstream results. Graphit clears results that depended on the previous attempt. Use **Resume** to continue downstream.
+- **Run** starts a fresh execution from Start.
+
+Editing a task's title, instructions or reachable inputs clears its checkpoint and affected downstream results. Moving cards or renaming the canvas preserves checkpoints.
 
 ## Starting folder and permissions
 
-Graphit initially uses `graphit-prototype` and remembers your last folder in your local app profile. Switching folders keeps your graph.
-
-Each node starts a fresh Codex CLI thread in the selected folder and inherits your Codex settings for that folder, including file permissions, network access, tools and approvals. These settings replace Graphit's **Read-only** and **File write** selector. If Codex can edit files without asking, a node can do so as soon as you click **Run**.
+Each attempt starts a fresh temporary Codex CLI thread in the canvas's project folder. It inherits your Codex settings for that folder, including file permissions, network access, tools and approvals. If Codex can edit files without asking, a node can do so as soon as you click **Run**.
 
 The node's task and applicable `AGENTS.md` instructions can direct Codex to another folder if your permissions allow it. For example, when a node starts in `graphit`, the shared Graphit rules direct Codex to make desktop app changes in `graphit-prototype`, where the local prototype instructions also apply.
 
-Nodes run in dependency order. Each receives the results of its upstream nodes. A failed step stops the run.
+## Local storage
+
+Graphit stores the project list and tabs in `%APPDATA%\graphit-prototype\library.json`. Each `canvases\<canvas-id>\canvas.json` contains the graph, progress and activity for that canvas. Upgrading imports the previous `workspace.json` and `graph.json` once and leaves them and the old `versions` folder intact.
+
+The `versions` folder beside each `canvas.json` holds previous graph snapshots. To restore one, close Graphit and back up the canvas folder. Replace only the `graph` property in `canvas.json` with the snapshot's contents, set `progress` and `activity` to `[]`, then reopen Graphit.
 
 ## Run from source
 

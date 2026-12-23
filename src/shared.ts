@@ -10,7 +10,7 @@ export type Step = {
   additionOf?: string
 }
 export type Edge = { source: string; target: string }
-export type Graph = { title: string; nodes: Step[]; edges: Edge[] }
+export type Graph = { title: string; nodes: Step[]; edges: Edge[]; startId?: string }
 
 export function additionKey(title: string, description: string) {
   return JSON.stringify([title, description].map(text => text.trim().replace(/\s+/g, ' ').toLowerCase()))
@@ -34,7 +34,7 @@ export const example: Graph = {
   ],
 }
 
-export type PromptRequest = { id: number; prompt: CodexPrompt }
+export type PromptRequest = { id: number; canvasId: string; prompt: CodexPrompt }
 export type Progress = {
   nodeId: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
@@ -42,15 +42,41 @@ export type Progress = {
   additions?: Addition[]
 }
 
+export type Activity = {
+  nodeId: string
+  id: string
+  kind: 'commentary' | 'tool'
+  text: string
+  status?: 'running' | 'completed' | 'failed'
+}
+export type RunMode = 'run' | 'resume' | { retry: string }
+export type Project = { id: string; folder: string }
+export type CanvasDoc = {
+  id: string
+  projectId: string
+  graph: Graph
+  progress: Progress[]
+  activity: Activity[]
+}
+export type Library = {
+  projects: Project[]
+  canvases: CanvasDoc[]
+  tabs: string[]
+  activeId: string
+}
+
 export interface Graphit {
-  load(): Promise<{ workspace: string; graph: Graph | null }>
-  chooseWorkspace(): Promise<string | null>
-  save(graph: Graph): Promise<void>
-  run(graph: Graph): Promise<void>
-  stop(): Promise<void>
+  load(): Promise<Library>
+  chooseWorkspace(): Promise<{ project: Project; canvas: CanvasDoc } | null>
+  newCanvas(projectId: string): Promise<CanvasDoc>
+  setTabs(tabs: string[], activeId: string): Promise<void>
+  save(graph: Graph, canvasId: string): Promise<void>
+  run(graph: Graph, canvasId: string, mode: RunMode): Promise<void>
+  stop(canvasId: string): Promise<void>
   answerPrompt(id: number, answer: CodexAnswer | null): Promise<void>
   onPrompt(callback: (request: PromptRequest | null) => void): () => void
-  onProgress(callback: (event: Progress) => void): () => void
+  onProgress(callback: (event: Progress, canvasId: string, graph?: Graph) => void): () => void
+  onActivity(callback: (event: Activity, canvasId: string) => void): () => void
 }
 
 declare global {

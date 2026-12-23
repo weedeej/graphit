@@ -1,0 +1,133 @@
+import { useLayoutEffect, useRef } from 'react'
+import { Check, CircleAlert, Flag, LoaderCircle, RotateCcw, SquareTerminal, Trash2, X } from 'lucide-react'
+import { Status } from './canvas'
+import { startNodeId } from './plan'
+import type { Activity, Progress, Step } from './shared'
+import type { Document } from './workspace'
+
+function Close({ onClick }: { onClick: () => void }) {
+  return <button onClick={onClick} title="Close" aria-label="Close"><X /></button>
+}
+
+function Entry({ item, event }: { item: Activity; event?: Progress }) {
+  if (item.kind === 'commentary') return <div className="output commentary">{item.text}</div>
+  const running = item.status === 'running' && event?.status === 'running'
+  return (
+    <div className="tool-entry">
+      <SquareTerminal />
+      <span className="output">{item.text}</span>
+      {running && <LoaderCircle aria-label="Running" />}
+      {item.status === 'completed' && <Check aria-label="Completed" />}
+      {item.status === 'failed' && <CircleAlert aria-label="Failed" />}
+    </div>
+  )
+}
+
+type ActivityProps = {
+  doc: Document
+  select: (id: string) => void
+  close: () => void
+  results: Map<string, Progress>
+}
+
+export function ActivityPanel({ doc, results, select, close }: ActivityProps) {
+  const feed = useRef<HTMLDivElement>(null)
+  const follow = useRef(true)
+  const { activity, progress, graph } = doc
+  useLayoutEffect(() => {
+    const element = feed.current
+    if (element && follow.current) element.scrollTop = element.scrollHeight
+  }, [activity, progress])
+
+  const logged = new Set(activity.map(item => item.nodeId))
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]))
+  const start = startNodeId(graph)
+  function link(id: string) {
+    const node = nodes.get(id)
+    const title = node?.title.trim() || (id === start ? 'Start Node' : 'Untitled node')
+    return (
+      <button className="activity-node" key={id} aria-label={'Show ' + title} onClick={() => select(id)}>
+        <Status event={results.get(id)} />
+        <span>{title}</span>
+      </button>
+    )
+  }
+  return (
+    <aside className="activity-panel" aria-label="Activity">
+      <div className="inspector-head"><h2>Activity</h2><Close onClick={close} /></div>
+      <div ref={feed} className="activity-feed" role="log"
+        onScroll={event => {
+          const element = event.currentTarget
+          follow.current = element.scrollTop + element.clientHeight >= element.scrollHeight - 1
+        }}
+      >
+        {activity.map((item, index) => (
+          <div className="activity-item" key={JSON.stringify([item.nodeId, item.id])}>
+            {item.nodeId !== activity[index - 1]?.nodeId && link(item.nodeId)}
+            <Entry item={item} event={results.get(item.nodeId)} />
+          </div>
+        ))}
+        {progress.filter(event => !logged.has(event.nodeId)).map(event => link(event.nodeId))}
+      </div>
+    </aside>
+  )
+}
+
+type InspectorProps = {
+  node: Step
+  event?: Progress
+  activity: Activity[]
+  locked: boolean
+  update: (field: 'title' | 'instruction', value: string) => void
+  close: () => void
+  remove: () => void
+  start?: () => void
+  retry?: () => void
+}
+
+export function Inspector({ node, event, activity, locked, update, close, remove, start, retry }: InspectorProps) {
+  return (
+    <aside className="node-inspector" aria-label="Node">
+      <div className="inspector-head">
+        {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
+        <button onClick={remove} title="Delete node" aria-label="Delete node" disabled={locked} className="delete"><Trash2 /></button>
+        <Close onClick={close} />
+      </div>
+      {node.additionOf ? (
+        <div className="output">{node.instruction}</div>
+      ) : (
+        <>
+          <label>Title
+            <input
+              autoFocus={!node.title && !node.instruction} value={node.title} readOnly={locked}
+              onChange={(e) => update('title', e.target.value)} placeholder="Untitled node"
+            />
+          </label>
+          <label>Instructions
+            <textarea aria-label="Instructions"
+              value={node.instruction} readOnly={locked}
+              onChange={(e) => update('instruction', e.target.value)} placeholder="What should Codex do?"
+            />
+          </label>
+          {(retry || start) && <div className="node-actions">
+            {retry && <button onClick={retry} disabled={locked} className="retry"><RotateCcw /> Retry node</button>}
+            {start && <button onClick={start} disabled={locked}><Flag /> Set as Start Node</button>}
+          </div>}
+        </>
+      )}
+      {event && (
+        <section aria-live="polite">
+          <h3><Status event={event} />{event.status === 'failed' ? 'Error'
+            : event.status === 'running' ? 'Running' : event.status === 'stopped' ? 'Stopped' : 'Output'}</h3>
+          {event.output && <div className="output">{event.output}</div>}
+        </section>
+      )}
+      {activity.length > 0 && (
+        <section role="log">
+          <h3>Activity</h3>
+          {activity.map(item => <Entry key={item.id} item={item} event={event} />)}
+        </section>
+      )}
+    </aside>
+  )
+}

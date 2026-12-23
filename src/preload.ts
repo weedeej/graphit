@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { Graphit, Progress, PromptRequest } from './shared'
+import type { Activity, Graph, Graphit, Progress, PromptRequest } from './shared'
 
 async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
   const result = await ipcRenderer.invoke(channel, ...args)
@@ -10,9 +10,11 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
 const graphit: Graphit = {
   load: () => invoke('load'),
   chooseWorkspace: () => invoke('choose-workspace'),
-  save: (graph) => invoke('save', graph),
-  run: (graph) => invoke('run', graph),
-  stop: () => invoke('stop'),
+  newCanvas: (projectId) => invoke('new-canvas', projectId),
+  setTabs: (tabs, activeId) => invoke('set-tabs', tabs, activeId),
+  save: (graph, canvasId) => invoke('save', graph, canvasId),
+  run: (graph, canvasId, mode) => invoke('run', graph, canvasId, mode),
+  stop: (canvasId) => invoke('stop', canvasId),
   answerPrompt: (id, answer) => invoke('answer-prompt', id, answer),
   onPrompt(callback) {
     const receive = (_event: IpcRendererEvent, request: PromptRequest | null) => callback(request)
@@ -20,9 +22,15 @@ const graphit: Graphit = {
     return () => ipcRenderer.removeListener('prompt', receive)
   },
   onProgress(callback) {
-    const receive = (_event: IpcRendererEvent, progress: Progress) => callback(progress)
+    const receive = (_event: IpcRendererEvent, progress: Progress, canvasId: string, graph?: Graph) =>
+      callback(progress, canvasId, graph)
     ipcRenderer.on('progress', receive)
     return () => ipcRenderer.removeListener('progress', receive)
+  },
+  onActivity(callback) {
+    const receive = (_event: IpcRendererEvent, activity: Activity, canvasId: string) => callback(activity, canvasId)
+    ipcRenderer.on('activity', receive)
+    return () => ipcRenderer.removeListener('activity', receive)
   },
 }
 

@@ -1,0 +1,7 @@
+import { spawn } from 'node:child_process'
+import electron from 'electron'
+
+const env = { ...process.env }
+delete env.ELECTRON_RUN_AS_NODE
+const app = spawn(electron, ['.', ...process.argv.slice(2)], { stdio: 'inherit', env })
+app.once('close', (code) => { process.exitCode = code ?? 1 })

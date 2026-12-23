@@ -160,8 +160,8 @@ function openCanvas() {
       send('progress', event, canvasId, changedGraph)
     }
     const onActivity = (event: Activity) => {
-      store.activity(canvasId, event)
-      send('activity', event, canvasId)
+      const item = store.activity(canvasId, event)
+      send('activity', item, canvasId)
     }
     const respond = responder({ canvasId }, controller.signal)
     try {

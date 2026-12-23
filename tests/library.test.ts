@@ -102,7 +102,7 @@ test('interrupted tabs with overlapping node IDs preserve their own results and 
   restored.begin(left, 'resume')
   const resumed = open()
   assert.deepEqual(resumed.canvas(left).progress.map(p => p.output), [left])
-  assert.deepEqual(resumed.canvas(left).activity.map(a => a.text), ['Inspecting ' + left])
+  assert.deepEqual(resumed.canvas(left).activity.map(a => a.text), ['Inspecting ' + left, 'Reading'])
   assert.equal(resumed.canvas(right).progress.length, 3)
   const moved = structuredClone(resumed.canvas(left).graph)
   moved.nodes[0].x += 10
@@ -112,7 +112,46 @@ test('interrupted tabs with overlapping node IDs preserve their own results and 
   changed.nodes[0].instruction = 'Different task'
   resumed.edit(left, changed)
   assert.deepEqual(open().canvas(left).progress, [])
-  assert.deepEqual(open().canvas(left).activity, [])
+  assert.deepEqual(open().canvas(left).activity.map(a => a.text), ['Inspecting ' + left, 'Reading'])
+})
+
+test('editing an upstream task invalidates results but keeps activity until its task is deleted', t => {
+  const { open } = setup(t)
+  const store = open()
+  const id = store.data.activeId
+  store.begin(id, 'run')
+  for (const nodeId of ['files', 'docs']) {
+    store.activity(id, { nodeId, id: 'message', kind: 'commentary', text: 'Inspecting ' + nodeId })
+    store.checkpoint(id, { nodeId, status: 'completed', output: nodeId })
+  }
+  const graph = structuredClone(store.canvas(id).graph)
+  graph.nodes[0].title = 'Renamed'
+  store.edit(id, graph)
+  const restored = open()
+  assert.deepEqual(restored.canvas(id).progress, [])
+  assert.deepEqual(restored.canvas(id).activity.map(a => a.text), ['Inspecting files', 'Inspecting docs'])
+
+  restored.edit(id, { ...graph, nodes: graph.nodes.filter(n => n.id !== 'files'), edges: [] })
+  assert.deepEqual(open().canvas(id).activity.map(a => a.text), ['Inspecting docs'])
+})
+
+test('retries and fresh runs append activity even when a streaming item ID is reused', t => {
+  const { open } = setup(t)
+  const store = open()
+  const id = store.data.activeId
+  const item = { nodeId: 'files', kind: 'commentary' as const, id: 'message' }
+  const attempts = [['run', 'Initial'], [{ retry: 'files' }, 'Retry'], ['run', 'Restart']] as const
+  for (const [mode, text] of attempts) {
+    store.begin(id, mode)
+    store.checkpoint(id, { nodeId: 'files', status: 'running' })
+    store.activity(id, { ...item, text: text[0] })
+    store.activity(id, { ...item, text })
+    store.checkpoint(id, { nodeId: 'files', status: 'completed', output: text })
+  }
+  const { progress, activity } = open().canvas(id)
+  assert.deepEqual(activity.map(a => a.text), ['Initial', 'Retry', 'Restart'])
+  assert.equal(new Set(activity.map(a => a.id)).size, activity.length)
+  assert.deepEqual(progress.map(p => p.output), ['Restart'])
 })
 
 test('invalid library data cannot overwrite a saved canvas or silently revert to an old project', t => {

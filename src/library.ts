@@ -4,7 +4,7 @@ import { isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
 import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
-import { progressAfterEdit, progressForRun } from './plan'
+import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
 import { example, type Activity, type CanvasDoc, type Graph, type Library, type Progress, type RunMode } from './shared'
 
 function readOptional(path: string): unknown {
@@ -40,16 +40,12 @@ function validTabs(ids: string[], tabs: unknown, activeId: unknown) {
     tabs.every(id => ids.includes(id)) && (tabs.length ? tabs.includes(activeId) : activeId === '')
 }
 
-function retain(canvas: CanvasDoc, progress: Progress[]) {
-  const kept = new Set(progress.map(item => item.nodeId))
-  return { ...canvas, progress, activity: canvas.activity.filter(item => kept.has(item.nodeId)) }
-}
-
 // Keep all disk writes in the main process. A node's result and any generated cards
 // are a single atomic document update, independent of the visible tab or renderer.
 export class LibraryStore {
   readonly data: Library
   private readonly index: string
+  private readonly activityPrefixes = new Map<string, string>()
 
   constructor(private readonly profile: string, initialFolder: string) {
     this.index = join(profile, 'library.json')
@@ -183,22 +179,27 @@ export class LibraryStore {
     const canvas = this.canvas(id)
     if (isDeepStrictEqual(canvas.graph, graph)) return
     const progress = progressAfterEdit(canvas.graph, graph, canvas.progress)
-    this.write({ ...retain(canvas, progress), graph, lastInteractedAt: Date.now() }, canvas)
+    const activity = activityAfterEdit(graph, canvas.activity)
+    this.write({ ...canvas, graph, progress, activity, lastInteractedAt: Date.now() }, canvas)
   }
 
   begin(id: string, mode: RunMode) {
     const canvas = this.canvas(id)
     const prior = canvas.progress
-    this.write(retain(canvas, progressForRun(canvas.graph, prior, mode)), canvas)
+    this.write({ ...canvas, progress: progressForRun(canvas.graph, prior, mode) }, canvas)
+    // Codex can reuse item IDs across runs. Keep each run's streaming updates together.
+    this.activityPrefixes.set(id, randomUUID() + ':')
     return prior
   }
 
   activity(id: string, event: Activity) {
     // Deltas are transient until the next checkpoint. Avoid writing per token.
     const { activity } = this.canvas(id)
-    const index = activity.findIndex(a => a.nodeId === event.nodeId && a.id === event.id)
-    if (index < 0) activity.push(event)
-    else activity[index] = event
+    const item = { ...event, id: (this.activityPrefixes.get(id) ?? '') + event.id }
+    const index = activity.findLastIndex(a => a.nodeId === item.nodeId && a.id === item.id)
+    if (index < 0) activity.push(item)
+    else activity[index] = item
+    return item
   }
 
   checkpoint(id: string, event: Progress) {
@@ -216,7 +217,7 @@ export class LibraryStore {
     this.write({
       ...canvas,
       progress: canvas.progress.map(p => p.status === 'running' ? { ...p, status: 'stopped' } : p),
-      activity: canvas.activity.map(a => a.status === 'running' ? { ...a, status: undefined } : a),
+      activity: settledActivity(canvas.activity),
     }, canvas)
   }
 }

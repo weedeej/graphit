@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Selection } from './canvas'
-import { progressAfterEdit, progressForRun } from './plan'
+import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
 import {
-  type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
+  type CanvasDoc, type Graph, type Library, type PromptRequest, type RunMode,
 } from './shared'
 
 export type Document = CanvasDoc & {
@@ -20,11 +20,6 @@ function openDocument(canvas: CanvasDoc): Document {
     ...canvas, past: [], future: [], selection: null, showActivity: false,
     busy: false, stopping: false, unread: new Set(),
   }
-}
-
-function keepProgress(doc: Document, progress: Progress[]) {
-  const retained = new Set(progress.map(event => event.nodeId))
-  return { progress, activity: doc.activity.filter(item => retained.has(item.nodeId)) }
 }
 
 export function message(e: unknown) {
@@ -109,7 +104,7 @@ export function useWorkspace(initial: Library) {
 
   useEffect(() => window.graphit.onActivity?.((event, id) => {
     update(id, doc => {
-      const index = doc.activity.findIndex(item => item.nodeId === event.nodeId && item.id === event.id)
+      const index = doc.activity.findLastIndex(item => item.nodeId === event.nodeId && item.id === event.id)
       const activity = index < 0 ? [...doc.activity, event] : doc.activity.with(index, event)
       return { ...doc, activity }
     })
@@ -119,7 +114,9 @@ export function useWorkspace(initial: Library) {
     if (doc.busy) return
     const progress = progressAfterEdit(doc.graph, graph, doc.progress)
     const lastInteractedAt = Date.now()
-    update(doc.id, prev => ({ ...prev, ...history, ...keepProgress(prev, progress), graph, lastInteractedAt }))
+    update(doc.id, prev => ({
+      ...prev, ...history, graph, progress, activity: activityAfterEdit(graph, prev.activity), lastInteractedAt,
+    }))
     warn('')
     window.graphit.save(graph, doc.id).catch(e => warn('Could not save the canvas. ' + message(e)))
   }
@@ -129,9 +126,9 @@ export function useWorkspace(initial: Library) {
     const { id, graph } = doc
     const before = new Set(graph.nodes.map(node => node.id))
     try {
-      const retained = keepProgress(doc, progressForRun(graph, doc.progress, mode))
+      const progress = progressForRun(graph, doc.progress, mode)
       update(id, prev => ({
-        ...prev, ...retained, selection: null, showActivity: true, busy: true, stopping: false,
+        ...prev, progress, selection: null, showActivity: true, busy: true, stopping: false,
       }))
       warn('')
       await window.graphit.run(graph, id, mode)
@@ -142,12 +139,15 @@ export function useWorkspace(initial: Library) {
             if (node.additionOf && !before.has(node.id)) unread.add(node.id)
           }
         }
-        return { ...prev, unread, busy: false, stopping: false, showActivity: prev.showActivity && !!prev.activity.length }
+        return {
+          ...prev, unread, busy: false, stopping: false, activity: settledActivity(prev.activity),
+          showActivity: prev.showActivity && !!prev.activity.length,
+        }
       })
     } catch (e) {
       update(id, prev => ({
         ...prev, busy: false, stopping: false, showActivity: false,
-        progress: doc.progress, activity: doc.activity,
+        progress: doc.progress, activity: settledActivity(prev.activity),
       }))
       warn(message(e))
     }

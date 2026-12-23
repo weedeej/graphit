@@ -1,4 +1,4 @@
-import type { Graph, Progress, RunMode, Step } from './shared'
+import type { Activity, Graph, Progress, RunMode, Step } from './shared'
 
 export function taskGraph(graph: Graph): Graph {
   const nodes = graph.nodes.filter(node => node.additionOf === undefined)
@@ -36,6 +36,17 @@ function reachable(graph: Graph) {
 
 export function runOrder(graph: Graph): Step[] {
   return reachable(graph).order
+}
+
+// History belongs to the task, even if its result is stale or it's no longer reachable.
+export function activityAfterEdit(graph: Graph, activity: Activity[]): Activity[] {
+  if (!activity.length) return activity
+  const tasks = new Set(graph.nodes.filter(node => node.additionOf === undefined).map(node => node.id))
+  return activity.filter(item => tasks.has(item.nodeId))
+}
+
+export function settledActivity(activity: Activity[]): Activity[] {
+  return activity.map(item => item.status === 'running' ? { ...item, status: undefined } : item)
 }
 
 // Layout, canvas names and reported additions don't change the work. Reuse a

@@ -27,7 +27,7 @@ Parallel tasks share a project folder. Codex receives context about peer tasks, 
 - **Retry node** reruns just the selected task using its upstream results. Graphit clears results that depended on the previous attempt. Use **Resume** to continue downstream.
 - **Run** starts a fresh execution from Start.
 
-Editing a task's title, instructions or reachable inputs clears its checkpoint and affected downstream results. Moving cards or renaming the canvas preserves checkpoints.
+Editing a task's title, instructions or reachable inputs clears its checkpoint and affected downstream results. Moving cards or renaming the canvas preserves checkpoints. Each node keeps its activity log when you edit or rerun it.
 
 ## Starting folder and permissions
 

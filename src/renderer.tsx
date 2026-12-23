@@ -185,7 +185,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
           </button>
         )}
         <button title="Activity" aria-label="Activity" aria-pressed={activityOpen} className="activity-toggle"
-          disabled={!busy && !progress.length}
+          disabled={!busy && !progress.length && !doc.activity.length}
           onClick={() => update(id, prev => ({ ...prev, selection: null, showActivity: !activityOpen }))}>
           <Activity /><span>Activity</span>
         </button>

@@ -5,13 +5,12 @@ import {
   type Edge as FlowEdge, type EdgeProps, type Node, type NodeProps, type Viewport, type XYPosition,
 } from '@xyflow/react'
 import {
-  Check, Circle, CircleAlert, CircleStop, LoaderCircle, Maximize, Minus, Plus, Redo2, Undo2, X,
+  Check, Circle, CircleAlert, CircleStop, LoaderCircle, Maximize, Minus, Network, Plus, Redo2, Undo2, X,
 } from 'lucide-react'
 import type { Edge, Graph, Progress, Step } from './shared'
 import { executionOrder } from './plan'
+import { arrangeGraph, width, height } from './layout'
 
-const width = 300
-const height = 140
 export const fitOptions = { padding: { x: '48px', top: '48px', bottom: '90px' }, maxZoom: 1 } as const
 const labels = { running: 'In progress', completed: 'Completed', failed: 'Failed', stopped: 'Stopped' }
 const symbols = { running: LoaderCircle, completed: Check, failed: CircleAlert, stopped: CircleStop }
@@ -185,6 +184,13 @@ export function Canvas({ graph, events, locked, selection, select, edit, undo, r
     }
   }
 
+  function cleanGraph() {
+    const next = arrangeGraph(graph)
+    if (next !== graph) edit(next)
+    previousView.current = null
+    requestAnimationFrame(() => void flow.fitView(fitOptions))
+  }
+
   function add(at?: XYPosition, port?: { id: string; outgoing: boolean }) {
     if (locked || !frame.current) return
     const rect = frame.current.getBoundingClientRect()
@@ -244,6 +250,9 @@ export function Canvas({ graph, events, locked, selection, select, edit, undo, r
       <div className="toolbar edits">
         <button title="Undo (Ctrl+Z)" aria-label="Undo" onClick={undo} disabled={!undo}><Undo2 /></button>
         <button title="Redo (Ctrl+Shift+Z)" aria-label="Redo" onClick={redo} disabled={!redo}><Redo2 /></button>
+        <button title="Clean graph" aria-label="Clean graph" onClick={cleanGraph} disabled={locked || graph.nodes.length < 2}>
+          <Network />
+        </button>
         <i />
         <button className="add" onClick={() => add()} disabled={locked}><Plus /> Add node</button>
       </div>

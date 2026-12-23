@@ -283,7 +283,7 @@ button.disconnect:hover:not(:disabled) { background: var(--wash); }
   .toolbar .percentage, .toolbar i { display: none; }
   .toolbar { gap: 0; }
 }
-@container (max-width: 350px) {
+@container (max-width: 383px) {
   .zoom button:not(:last-child) { display: none; }
 }
 

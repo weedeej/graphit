@@ -60,7 +60,8 @@ test('extra work belongs to the reporting task and stays out of downstream resul
   })
 
   const progress: Progress[] = []
-  await runGraph(graph, process.cwd(), 'workspace-write', event => progress.push(event), new AbortController().signal)
+  await runGraph(graph, process.cwd(), event => progress.push(event), new AbortController().signal,
+    async () => assert.fail('Unexpected Codex request'))
   assert.deepEqual(progress.filter(event => event.status !== 'running'), [
     { nodeId: 'first', status: 'completed', output: 'Done', additions: [addition] },
     { nodeId: 'separate', status: 'completed', output: 'Separate result', additions: [] },

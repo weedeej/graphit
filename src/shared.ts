@@ -1,3 +1,5 @@
+import type { CodexAnswer, CodexPrompt } from './codex-request'
+
 export type Addition = { title: string; description: string }
 export type Step = {
   id: string
@@ -32,7 +34,7 @@ export const example: Graph = {
   ],
 }
 
-export type Access = 'read-only' | 'workspace-write'
+export type PromptRequest = { id: number; prompt: CodexPrompt }
 export type Progress = {
   nodeId: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
@@ -44,8 +46,10 @@ export interface Graphit {
   load(): Promise<{ workspace: string; graph: Graph | null }>
   chooseWorkspace(): Promise<string | null>
   save(graph: Graph): Promise<void>
-  run(graph: Graph, access: Access): Promise<void>
+  run(graph: Graph): Promise<void>
   stop(): Promise<void>
+  answerPrompt(id: number, answer: CodexAnswer | null): Promise<void>
+  onPrompt(callback: (request: PromptRequest | null) => void): () => void
   onProgress(callback: (event: Progress) => void): () => void
 }
 

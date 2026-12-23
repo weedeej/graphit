@@ -2,9 +2,10 @@ import { app, BrowserWindow, dialog, ipcMain, Menu } from 'electron'
 import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { createResponder, type CodexAnswer } from './codex-request'
 import { checkGraph, loadGraph, saveGraph, saveJson } from './graph-store'
 import { runGraph } from './runner'
-import type { Progress } from './shared'
+import type { Progress, PromptRequest } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
 declare const GRAPHIT_SOURCE_ROOT: string
@@ -102,11 +103,29 @@ function openCanvas() {
     }
   })
   handle('save', (graph) => saveGraph(userData, graph))
-  handle('run', async (graph, access) => {
+  // Only the visible request can be answered. Never reuse its ID across nodes or runs.
+  let nextId = 0
+  const waiting: { request: PromptRequest; finish: (answer: CodexAnswer | null) => void }[] = []
+  function displayPrompt() {
+    if (!view.isDestroyed() && !view.isCrashed()) {
+      view.send('prompt', run?.signal.aborted ? null : waiting[0]?.request ?? null)
+    }
+  }
+  handle('answer-prompt', (id, answer) => {
+    const current = waiting[0]
+    if (!current || current.request.id !== id) return
+    if (answer !== null && (
+      typeof answer !== 'object' || !('action' in answer) || !('values' in answer) ||
+      !current.request.prompt.actions.some(action => action.id === answer.action) ||
+      !answer.values || typeof answer.values !== 'object' || Array.isArray(answer.values) ||
+      !Object.values(answer.values).every(value => typeof value === 'string')
+    )) throw new Error('Invalid Codex response.')
+    current.finish(answer as CodexAnswer | null)
+  })
+  handle('run', async (graph) => {
     if (run) throw new Error('A graph is already running.')
     if (choosing) throw new Error('Finish choosing the workspace before running.')
     checkGraph(graph)
-    if (access !== 'read-only' && access !== 'workspace-write') throw new Error('Unknown access mode.')
     const folder = workspaceDirectory(workspace)
     if (relative(workspace, folder)) {
       throw new Error('The workspace path has changed. Choose the folder again.')
@@ -114,10 +133,29 @@ function openCanvas() {
     const emit = (event: Progress) => {
       if (!view.isDestroyed()) view.send('progress', event)
     }
-    run = new AbortController()
+    const controller = new AbortController()
+    run = controller
+    const respond = createResponder((prompt, signal) => new Promise(resolve => {
+      const ended = AbortSignal.any([signal, controller.signal])
+      if (ended.aborted) return resolve(null)
+      const request = { id: ++nextId, prompt }
+      const cancel = () => finish(null)
+      function finish(answer: CodexAnswer | null) {
+        ended.removeEventListener('abort', cancel)
+        const index = waiting.findIndex(entry => entry.request === request)
+        if (index < 0) return
+        waiting.splice(index, 1)
+        if (index === 0) displayPrompt()
+        resolve(answer)
+      }
+      ended.addEventListener('abort', cancel)
+      waiting.push({ request, finish })
+      if (waiting.length === 1) displayPrompt()
+    }))
     try {
-      await runGraph(graph, folder, access, emit, run.signal)
+      await runGraph(graph, folder, emit, controller.signal, respond)
     } finally {
+      controller.abort()
       run = undefined
     }
   })

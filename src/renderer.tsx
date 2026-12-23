@@ -1,17 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
-import {
-  Check, ChevronDown, CircleAlert, FilePlus2, FolderGit2, LockKeyhole,
-  PencilLine, Play, RotateCcw, Square, Trash2, X,
-} from 'lucide-react'
+import { ChevronDown, CircleAlert, FilePlus2, FolderGit2, Play, RotateCcw, Square, Trash2, X } from 'lucide-react'
 import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
 import './editor.css'
 import { Canvas, fitOptions, sameEdge, Status, type Selection } from './canvas'
+import { CodexDialog } from './codex-dialog'
 import { withAdditions } from './additions'
 import { executionOrder, taskGraph } from './plan'
-import { example, type Access, type Graph, type Progress, type Step } from './shared'
+import { example, type Graph, type Progress, type PromptRequest, type Step } from './shared'
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error)
@@ -62,7 +60,6 @@ function Inspector({ node, event, locked, update, close, remove }: InspectorProp
   )
 }
 
-const modes = { 'read-only': 'Read-only', 'workspace-write': 'File write' }
 type History = { past: Graph[]; current: Graph; future: Graph[] }
 
 function Editor({ workspace: initialWorkspace, initial }: { workspace: string; initial: Graph }) {
@@ -72,8 +69,8 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
   const [history, setHistory] = useState<History>({ past: [], current: initial, future: [] })
   const { past, current: graph, future } = history
   const [selection, select] = useState<Selection>(null)
-  const [menu, setMenu] = useState<'graph' | 'access' | null>(null)
-  const [access, setAccess] = useState<Access>('read-only')
+  const [menu, setMenu] = useState(false)
+  const [request, setRequest] = useState<PromptRequest | null>(null)
   const [busy, setBusy] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [error, warn] = useState('')
@@ -115,6 +112,8 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
     window.graphit.save(graph).catch((e) => warn('Could not save the graph. ' + message(e)))
   }, [graph])
 
+  useEffect(() => window.graphit.onPrompt?.(setRequest), [])
+
   useEffect(() => window.graphit.onProgress((event) => {
     setEvents((prev) => new Map(prev).set(event.nodeId, event))
     const { nodeId, additions } = event
@@ -135,12 +134,11 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
   }
 
   function replace(next: Graph) {
-    setMenu(null)
+    setMenu(false)
     const hasWork = (graph.nodes.length || graph.title) && JSON.stringify(graph) !== JSON.stringify(example)
     if (hasWork && !window.confirm('Replace the saved graph “' + (graph.title || 'Untitled graph') + '”?')) return
     select(null)
     edit(next)
-    setAccess('read-only')
     requestAnimationFrame(() => {
       if (next.nodes.length) void flow.fitView(fitOptions)
       else void flow.setViewport({ x: 0, y: 0, zoom: 1 })
@@ -183,7 +181,7 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
   useEffect(() => {
     function key(event: KeyboardEvent) {
       if (event.key === 'Escape') {
-        if (menu) setMenu(null)
+        if (menu) setMenu(false)
         else if (error) warn('')
         else select(null)
         return
@@ -196,7 +194,7 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
       if (event.key === 'Delete' || event.key === 'Backspace') remove()
     }
     function outside(event: PointerEvent) {
-      if (event.target instanceof Element && !event.target.closest('.menu')) setMenu(null)
+      if (event.target instanceof Element && !event.target.closest('.menu')) setMenu(false)
     }
     window.addEventListener('keydown', key)
     window.addEventListener('pointerdown', outside)
@@ -207,13 +205,12 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
   })
 
   async function chooseWorkspace() {
-    setMenu(null)
+    setMenu(false)
     setChoosing(true)
     try {
       const next = await window.graphit.chooseWorkspace()
       if (!next || next === workspace) return
       setWorkspace(next)
-      setAccess('read-only')
       setRan('')
       setEvents(new Map())
       warn('')
@@ -239,10 +236,11 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
     setRan(signature)
     requestAnimationFrame(() => void flow.fitView(fitOptions))
     try {
-      await window.graphit.run(tasks, access)
+      await window.graphit.run(tasks)
     } catch (e) {
       warn(message(e))
     } finally {
+      setRequest(null)
       setStopping(false)
       setBusy(false)
     }
@@ -270,10 +268,10 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
         />
         <div className="menu">
           <button
-            aria-label="Graph menu" aria-expanded={menu === 'graph'} disabled={busy}
-            onClick={() => setMenu(menu === 'graph' ? null : 'graph')}
+            aria-label="Graph menu" aria-expanded={menu} disabled={busy}
+            onClick={() => setMenu(!menu)}
           ><ChevronDown /></button>
-          {menu === 'graph' && (
+          {menu && (
             <div className="dropdown">
               <button onClick={() => replace({ title: '', nodes: [], edges: [] })}><FilePlus2 />New graph</button>
               <button onClick={() => replace(example)}><RotateCcw />Restore example</button>
@@ -298,23 +296,6 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
           </button>
         )}
         <i />
-        <div className="menu">
-          <button
-            className="access" aria-expanded={menu === 'access'} disabled={busy}
-            onClick={() => setMenu(menu === 'access' ? null : 'access')}
-          >
-            {access === 'read-only' ? <LockKeyhole /> : <PencilLine />}{modes[access]}<ChevronDown />
-          </button>
-          {menu === 'access' && (
-            <div className="dropdown right">
-              {(Object.keys(modes) as Access[]).map((mode) => (
-                <button key={mode} onClick={() => { setMenu(null); setAccess(mode) }}>
-                  {modes[mode]}<span className="spacer" />{access === mode && <Check />}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
         {busy
           ? <button className="run stop" disabled={stopping} onClick={stop}><Square fill="currentColor" />{stopping ? 'Stopping' : 'Stop'}</button>
           : <button className="run" disabled={choosing || !workspace || !tasks.nodes.length} onClick={run}><Play fill="currentColor" />Run</button>}
@@ -337,6 +318,7 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
           />
         )}
       </div>
+      {request && <CodexDialog key={request.id} request={request} stop={stop} stopping={stopping} />}
       {error && (
         <div className="alert" role="alert">
           <CircleAlert />{error}<button title="Dismiss" aria-label="Dismiss" onClick={() => warn('')}><X /></button>

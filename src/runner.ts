@@ -1,15 +1,15 @@
 import { runNode } from './codex'
+import type { CodexResponder } from './codex-request'
 import { executionOrder, taskGraph } from './plan'
-import type { Access, Graph, Progress } from './shared'
+import type { Graph, Progress } from './shared'
 
 export async function runGraph(
   graph: Graph,
   workspace: string,
-  access: Access,
   emit: (event: Progress) => void,
   signal: AbortSignal,
+  respond: CodexResponder,
 ): Promise<void> {
-  if (access !== 'read-only' && access !== 'workspace-write') throw new Error('Choose a valid access mode.')
   const order = executionOrder(graph)
   if (!order.length) throw new Error('Add a node before running the graph.')
   const empty = order.find(node => !node.instruction.trim())
@@ -36,7 +36,7 @@ export async function runGraph(
     })
     emit({ nodeId, status: 'running' })
     try {
-      const result = await runNode(workspace, access, prompt, signal)
+      const result = await runNode(workspace, prompt, signal, respond)
       signal.throwIfAborted()
       emit({ ...result, nodeId })
       if (result.status === 'failed') return

@@ -42,8 +42,6 @@ test('agent additions stay linked to their source across rerun, deletion and und
     (count) => window.saved?.nodes.length === count && window.saved, count,
   )).jsonValue()
 
-  await button('Read-only').click()
-  await button('File write').click()
   const count = graph.nodes.length + additions.length
   for (const batch of [1, 2]) {
     await button('Run').click()

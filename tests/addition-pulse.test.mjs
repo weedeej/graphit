@@ -48,8 +48,6 @@ test('new AI cards pulse at run completion until hovered individually', async (t
   })
 
   await expectCard('Log', false)
-  await button('Read-only').click()
-  await button('File write').click()
   await button('Run').click()
   await button('Stop').waitFor()
   await expectCard('Duplicates', false)

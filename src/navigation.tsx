@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
-  ArrowUp, ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, LoaderCircle, MessageCircleMore, Minus,
+  ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, LoaderCircle, MessageCircleMore, Minus,
   PanelLeft, Plus, Workflow, X,
 } from 'lucide-react'
 import { Status } from './canvas'
+import { ChatComposer } from './chat-composer'
 import type { Project } from './shared'
 import { message, type Document, type Workspace } from './workspace'
 
@@ -71,14 +72,14 @@ type ChatProps = {
   visible: boolean
   minimize: () => void
   close: () => void
-  warn: Workspace['warn']
+  workspace: Workspace
 }
 
-function QuickChat({ chat, input, visible, minimize, close, warn }: ChatProps) {
+function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatProps) {
   const { id, project } = chat
+  const { warn } = workspace
   const label = folderName(project.folder)
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [draft, setDraft] = useState('')
   const [waiting, setWaiting] = useState(false)
   const log = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
@@ -104,16 +105,13 @@ function QuickChat({ chat, input, visible, minimize, close, warn }: ChatProps) {
     if (visible && follow.current) log.current?.lastElementChild?.scrollIntoView({ block: 'nearest' })
   }, [messages, waiting, visible])
 
-  async function send() {
-    const text = draft.trim()
-    if (!text || waiting) return
+  async function send(text: string, prompt: string) {
     follow.current = true
-    setDraft('')
     setWaiting(true)
     setMessages(prev => [...prev, { role: 'user', text }])
     input.current?.focus()
     try {
-      const reply = await window.graphit.sendChat(id, project.id, text)
+      const reply = await window.graphit.sendChat(id, project.id, prompt)
       setMessages(prev => [...prev, { role: 'agent', text: reply }])
     } catch (e) {
       const error = messages.length ? 'Chat ended. ' + message(e) : message(e)
@@ -142,18 +140,8 @@ function QuickChat({ chat, input, visible, minimize, close, warn }: ChatProps) {
         ))}
         {waiting && <span className="status running" role="status" aria-label="Waiting for reply"><LoaderCircle /></span>}
       </div>
-      <form onSubmit={event => { event.preventDefault(); void send() }}>
-        <textarea ref={visible ? input : undefined} aria-label="Message" placeholder="Message" rows={1}
-          value={draft} onChange={event => setDraft(event.target.value)}
-          onKeyDown={event => {
-            if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
-            event.preventDefault()
-            void send()
-          }} />
-        <button className="run" title="Send message" aria-label="Send message" disabled={waiting || !draft.trim()}>
-          <ArrowUp />
-        </button>
-      </form>
+      <ChatComposer input={visible ? input : undefined} workspace={workspace} projectId={project.id}
+        canvasName={canvasName} waiting={waiting} send={send} />
     </section>
   )
 }
@@ -262,7 +250,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
           chats.expand(undefined)
           chatEntry.current?.focus()
         }}
-        close={() => chats.close(chat.id)} warn={workspace.warn} />)}
+        close={() => chats.close(chat.id)} workspace={workspace} />)}
     </>
   )
 }

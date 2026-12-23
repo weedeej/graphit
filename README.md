@@ -10,7 +10,9 @@ Open [Graphit.exe](release/Graphit/Graphit.exe) on Windows. Graphit uses your ex
 4. **Read-only** is the default. Choose **File write** to let Codex edit files, including files outside the selected folder.
 5. Click **Run**. Follow the highlights and click any node to inspect its output. **Stop** ends the run. It does not undo earlier file changes.
 
-Graphit saves your current graph locally in `%APPDATA%\graphit-prototype\graph.json`. Run output is temporary.
+Graphit saves your current graph locally in `%APPDATA%\graphit-prototype\graph.json`. Before saving a changed canvas, Graphit copies the previous graph to `%APPDATA%\graphit-prototype\versions\` with a UTC timestamp in the filename. Run output is temporary.
+
+To restore a snapshot, close Graphit and back up `graph.json`. Copy the snapshot from `versions` into the parent folder as `graph.json`, then reopen Graphit.
 
 ## Starting folder
 

@@ -1,0 +1,65 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { example, type Graph } from './shared'
+
+export function checkGraph(graph: unknown): asserts graph is Graph {
+  const value = graph as Partial<Graph> | null
+  if (
+    typeof value?.title !== 'string' ||
+    !Array.isArray(value.nodes) ||
+    !Array.isArray(value.edges) ||
+    !value.nodes.every((node) =>
+      typeof node?.id === 'string' && typeof node.title === 'string' &&
+      typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y)
+    ) ||
+    !value.edges.every((edge) => typeof edge?.source === 'string' && typeof edge.target === 'string')
+  ) throw new Error('Invalid Graphit graph.')
+}
+
+export function loadGraph(profile: string): Graph | null {
+  const graphPath = join(profile, 'graph.json')
+  try {
+    const graph: unknown = JSON.parse(readFileSync(graphPath, 'utf8'))
+    checkGraph(graph)
+    return graph
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw new Error('Could not open the saved graph at ' + graphPath)
+  }
+}
+
+export function saveJson(path: string, value: unknown) {
+  const temp = path + '.tmp'
+  try {
+    writeFileSync(temp, JSON.stringify(value))
+    renameSync(temp, path)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
+
+export function saveGraph(profile: string, graph: unknown) {
+  checkGraph(graph)
+  const previous = loadGraph(profile) ?? example
+  if (isDeepStrictEqual(previous, graph)) return
+
+  const versions = join(profile, 'versions')
+  mkdirSync(versions, { recursive: true })
+  // Saves run synchronously in the single main process. Keep same-tick edits in order.
+  let time = Date.now()
+  let snapshot: string
+  do {
+    const name = new Date(time++).toISOString().replaceAll(':', '-')
+    snapshot = join(versions, name + '.json')
+  } while (existsSync(snapshot))
+
+  saveJson(snapshot, previous)
+  try {
+    saveJson(join(profile, 'graph.json'), graph)
+  } catch (error) {
+    rmSync(snapshot, { force: true })
+    throw error
+  }
+}

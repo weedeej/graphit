@@ -10,25 +10,7 @@ import '@xyflow/react/dist/style.css'
 import './editor.css'
 import { Canvas, fitOptions, sameEdge, Status } from './canvas'
 import { executionOrder } from './plan'
-import type { Access, Edge, Graph, Progress, Step } from './shared'
-
-const example: Graph = {
-  title: 'Workspace overview',
-  nodes: [
-    { id: 'files', x: 0, y: 128, title: 'Map the workspace',
-      instruction: 'List the main files and directories in the selected folder. Skip generated files.' },
-    { id: 'docs', x: 414, y: 0, title: 'Read the docs',
-      instruction: 'Summarize any project documentation and development instructions you find.' },
-    { id: 'structure', x: 414, y: 256, title: 'Inspect the structure',
-      instruction: 'Explain how the main files fit together and where a newcomer could start.' },
-    { id: 'overview', x: 828, y: 128, title: 'Write a brief',
-      instruction: 'Combine the findings into a short overview for someone new to this folder. Reply here only.' },
-  ],
-  edges: [
-    { source: 'files', target: 'docs' }, { source: 'files', target: 'structure' },
-    { source: 'docs', target: 'overview' }, { source: 'structure', target: 'overview' },
-  ],
-}
+import { example, type Access, type Edge, type Graph, type Progress, type Step } from './shared'
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error)

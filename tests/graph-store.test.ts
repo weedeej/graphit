@@ -1,0 +1,43 @@
+// Run from the project root: node_modules/.bin/esbuild tests/graph-store.test.ts --bundle --platform=node | node
+import assert from 'node:assert/strict'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import test from 'node:test'
+import { loadGraph, saveGraph } from '../src/graph-store'
+import { example } from '../src/shared'
+
+test('each change saves the previous canvas and keeps the latest canvas current', (t) => {
+  const profile = mkdtempSync('.graphit-test-')
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const versions = join(profile, 'versions')
+  const snapshots = () => readdirSync(versions).sort().map((name) =>
+    JSON.parse(readFileSync(join(versions, name), 'utf8'))
+  )
+
+  const renamed = { ...example, title: 'My canvas' }
+  saveGraph(profile, renamed)
+  assert.deepEqual(snapshots(), [example])
+  assert.deepEqual(loadGraph(profile), renamed)
+
+  saveGraph(profile, structuredClone(renamed))
+  assert.deepEqual(snapshots(), [example])
+
+  const moved = structuredClone(renamed)
+  moved.nodes[0].x += 1
+  saveGraph(profile, moved)
+  const cleared = { title: '', nodes: [], edges: [] }
+  saveGraph(profile, cleared)
+  assert.deepEqual(snapshots(), [example, renamed, moved])
+  assert.deepEqual(loadGraph(profile), cleared)
+})
+
+test('a failed snapshot leaves the saved canvas intact', (t) => {
+  const profile = mkdtempSync('.graphit-test-')
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const saved = { ...example, title: 'Previously saved' }
+  writeFileSync(join(profile, 'graph.json'), JSON.stringify(saved))
+  writeFileSync(join(profile, 'versions'), 'blocked')
+
+  assert.throws(() => saveGraph(profile, { ...saved, title: 'Unsaved edit' }))
+  assert.deepEqual(loadGraph(profile), saved)
+})

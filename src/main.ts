@@ -1,9 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu } from 'electron'
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { checkGraph, loadGraph, saveGraph, saveJson } from './graph-store'
 import { runGraph } from './runner'
-import type { Graph, Progress } from './shared'
+import type { Progress } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
 declare const GRAPHIT_SOURCE_ROOT: string
@@ -11,14 +12,8 @@ const page = join(__dirname, 'index.html')
 const profile = app.commandLine.getSwitchValue('user-data-dir') || join(app.getPath('appData'), 'graphit-prototype')
 mkdirSync(profile, { recursive: true })
 app.setPath('userData', resolve(profile))
-const graphPath = join(app.getPath('userData'), 'graph.json')
-const workspacePath = join(app.getPath('userData'), 'workspace.json')
-
-function saveJson(path: string, value: unknown) {
-  const temp = path + '.tmp'
-  writeFileSync(temp, JSON.stringify(value))
-  renameSync(temp, path)
-}
+const userData = app.getPath('userData')
+const workspacePath = join(userData, 'workspace.json')
 
 function loadWorkspace(): string {
   try {
@@ -40,31 +35,6 @@ function workspaceDirectory(path: string): string {
     // Missing or inaccessible folders can be replaced from the top bar.
   }
   throw new Error('Workspace folder unavailable. Choose another folder. ' + path)
-}
-
-function checkGraph(graph: unknown): asserts graph is Graph {
-  const value = graph as Partial<Graph> | null
-  if (
-    typeof value?.title !== 'string' ||
-    !Array.isArray(value.nodes) ||
-    !Array.isArray(value.edges) ||
-    !value.nodes.every((node) =>
-      typeof node?.id === 'string' && typeof node.title === 'string' &&
-      typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y)
-    ) ||
-    !value.edges.every((edge) => typeof edge?.source === 'string' && typeof edge.target === 'string')
-  ) throw new Error('Invalid Graphit graph.')
-}
-
-function loadGraph(): Graph | null {
-  if (!existsSync(graphPath)) return null
-  try {
-    const graph: unknown = JSON.parse(readFileSync(graphPath, 'utf8'))
-    checkGraph(graph)
-    return graph
-  } catch {
-    throw new Error('Could not open the saved graph at ' + graphPath)
-  }
 }
 
 function openCanvas() {
@@ -111,7 +81,7 @@ function openCanvas() {
       }
     })
   }
-  handle('load', () => ({ workspace, graph: loadGraph() }))
+  handle('load', () => ({ workspace, graph: loadGraph(userData) }))
   handle('choose-workspace', async () => {
     if (run) throw new Error('Wait for the run to finish before changing folders.')
     if (choosing) throw new Error('The workspace picker is already open.')
@@ -131,10 +101,7 @@ function openCanvas() {
       choosing = false
     }
   })
-  handle('save', (graph) => {
-    checkGraph(graph)
-    saveJson(graphPath, graph)
-  })
+  handle('save', (graph) => saveGraph(userData, graph))
   handle('run', async (graph, access) => {
     if (run) throw new Error('A graph is already running.')
     if (choosing) throw new Error('Finish choosing the workspace before running.')

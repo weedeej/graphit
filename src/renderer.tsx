@@ -16,11 +16,11 @@ const example: Graph = {
   title: 'Workspace overview',
   nodes: [
     { id: 'files', x: 0, y: 128, title: 'Map the workspace',
-      instruction: 'List the files at the root of Graphit and in its assets folder. Ignore Git metadata.' },
+      instruction: 'List the tracked files in this prototype’s root, src and scripts folders.' },
     { id: 'docs', x: 414, y: 0, title: 'Read the docs',
       instruction: 'Read README.md and AGENTS.md. Summarize the project and its development rules.' },
     { id: 'icon', x: 414, y: 256, title: 'Inspect the icon',
-      instruction: 'Describe the shapes, lettering and colors used in assets/icon.svg.' },
+      instruction: 'Read scripts/build.mjs and src/main.ts. Explain how the desktop window gets its icon.' },
     { id: 'overview', x: 828, y: 128, title: 'Write a brief',
       instruction: 'Combine the findings into a short overview for a developer joining Graphit. Reply here only.' },
   ],

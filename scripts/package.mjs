@@ -1,13 +1,22 @@
-import { cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
-import { basename, dirname, join } from 'node:path'
+import { cp, mkdir, mkdtemp, open, readFile, readdir, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import electron from 'electron'
 import { Resvg } from '@resvg/resvg-js'
 import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit'
 
 if (process.platform !== 'win32') throw new Error('Build Graphit.exe on Windows.')
 const { name, productName, version, main } = JSON.parse(await readFile('package.json', 'utf8'))
-const output = join('release', productName)
 const executable = productName + '.exe'
+let output = join('release', productName)
+// Check the executable without truncating it before copying any files into its release.
+try {
+  const file = await open(join(output, executable), 'r+')
+  await file.close()
+} catch (error) {
+  if (['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) {
+    output = await mkdtemp(join('release', productName + '-' + version + '-'))
+  } else if (error.code !== 'ENOENT') throw error
+}
 const app = join(output, 'resources', 'app')
 await mkdir(app, { recursive: true })
 await cp(dirname(electron), output, {
@@ -55,4 +64,4 @@ for (const [path, pkg] of Object.entries(packages)) {
   if (license) notices.push(path.slice('node_modules/'.length) + '\n' + await readFile(join(path, license), 'utf8'))
 }
 await writeFile(join(output, 'THIRD-PARTY-NOTICES.txt'), notices.join('\n\n'))
-console.log('Built ' + join(output, executable))
+console.log('Built ' + resolve(output, executable))

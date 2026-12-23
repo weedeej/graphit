@@ -1,4 +1,5 @@
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { Resvg } from '@resvg/resvg-js'
 import { build } from 'esbuild'
 
@@ -16,6 +17,7 @@ await build({
   bundle: true,
   platform: 'node',
   external: ['electron'],
+  define: { GRAPHIT_SOURCE_ROOT: JSON.stringify(dirname(import.meta.dirname)) },
   target: 'node22',
   outdir: 'dist',
   outExtension: { '.js': '.cjs' },

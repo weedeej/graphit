@@ -5,8 +5,9 @@ import { pathToFileURL } from 'node:url'
 import { runGraph } from './runner'
 import type { Graph, Progress } from './shared'
 
-// The canvas describes work in the linked checkout. Renderer data cannot change this path.
-const workspace = join(__dirname, app.isPackaged ? '../../../../../..' : '../..', 'graphit')
+// The local build links back to its source checkout, even when launched from release/.
+declare const GRAPHIT_SOURCE_ROOT: string
+const workspace = GRAPHIT_SOURCE_ROOT
 const page = join(__dirname, 'index.html')
 const profile = app.commandLine.getSwitchValue('user-data-dir') || join(app.getPath('appData'), 'graphit-prototype')
 mkdirSync(profile, { recursive: true })
@@ -91,8 +92,8 @@ function openCanvas() {
     if (run) throw new Error('A graph is already running.')
     checkGraph(graph)
     if (access !== 'read-only' && access !== 'workspace-write') throw new Error('Unknown access mode.')
-    if (!statSync(workspace, { throwIfNoEntry: false })?.isDirectory()) {
-      throw new Error('Linked workspace is missing at ' + workspace)
+    if (!statSync(join(workspace, 'src', 'main.ts'), { throwIfNoEntry: false })?.isFile()) {
+      throw new Error('Graphit prototype source is missing at ' + workspace)
     }
     const emit = (event: Progress) => {
       if (!view.isDestroyed()) view.send('progress', event)

@@ -4,27 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
-import { _electron } from 'playwright-core'
-
-// Save the input received by the local agent without echoing canvas data into the conversation.
-function appServer() {
-  const send = packet => console.log(JSON.stringify(packet))
-  const threadId = 'chat'
-  let turns = 0
-  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
-    const { method, id, params } = JSON.parse(line)
-    if (id === undefined) return
-    if (method === 'thread/start') return send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
-    if (method !== 'turn/start') return send({ id, result: {} })
-    const turnId = String(++turns)
-    require('node:fs').writeFileSync('input-' + turnId, params.input.map(item => item.text).join('\n'))
-    const item = { id: turnId, type: 'agentMessage', phase: 'final_answer', text: 'Received ' + turnId }
-    send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
-    send({ method: 'item/completed', params: { threadId, turnId, item } })
-    send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } })
-  })
-}
+import { launchMentions } from './mention-bridge.mjs'
 
 test('Quick Chat marks current and open canvases and sends only the selected references', async t => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-mentions-')))
@@ -33,7 +13,6 @@ test('Quick Chat marks current and open canvases and sends only the selected ref
   const website = join(root, 'Website')
   const reports = join(root, 'Reports')
   for (const folder of [profile, website, reports]) mkdirSync(folder)
-  writeFileSync(join(website, 'app-server'), '(' + appServer.toString() + ')()')
 
   // The same title on two tabs makes the selected canvas identity matter.
   const canvases = [
@@ -50,17 +29,13 @@ test('Quick Chat marks current and open canvases and sends only the selected ref
     const folder = join(profile, 'canvases', id)
     mkdirSync(folder, { recursive: true })
     const nodes = [{ id: 'task', title: 'Review', instruction, x: 0, y: 0 }]
+    if (id === 'backlog') nodes.push({ id: 'archive', title: 'Archive', instruction: 'File closed tickets', x: 400, y: 0 })
     writeFileSync(join(folder, 'canvas.json'), JSON.stringify({
       id, projectId, graph: { title, nodes, edges: [] }, activity: [], progress: [],
     }))
   }
 
-  const env = { ...process.env, GRAPHIT_CODEX: process.execPath }
-  delete env.ELECTRON_RUN_AS_NODE
-  const app = await _electron.launch({
-    cwd: fileURLToPath(new URL('..', import.meta.url)),
-    args: ['.', '--user-data-dir=' + profile], env,
-  })
+  const app = await launchMentions(profile, website)
   try {
     assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
     const page = await app.firstWindow()
@@ -76,7 +51,7 @@ test('Quick Chat marks current and open canvases and sends only the selected ref
     const chat = page.getByRole('region', { name })
     const log = chat.getByRole('log')
     const input = chat.getByRole('textbox', { name: 'Message' })
-    const list = chat.getByRole('listbox', { name: 'Canvases' })
+    const list = chat.getByRole('listbox', { name: 'Canvases and nodes' })
     const option = (name, selected) => list.getByRole('option', { name, exact: true, selected })
     const sent = async turn => {
       await log.getByText('Received ' + turn, { exact: true }).waitFor()
@@ -87,10 +62,11 @@ test('Quick Chat marks current and open canvases and sends only the selected ref
     await input.press('Home')
     await input.pressSequentially('Review @')
     await list.waitFor()
-    assert.equal(await list.getByRole('option').count(), 3)
+    assert.equal(await list.getByRole('option').count(), 7)
     assert.ok(await option('Release Notes Current In tabs').isVisible())
     assert.ok(await option('Release Notes In tabs').isVisible())
     assert.ok(await option('Backlog').isVisible())
+    assert.ok(await option('Archive').isVisible())
     await input.pressSequentially('re')
     assert.equal(await option('Backlog').count(), 0)
     await option('Release Notes In tabs').click()
@@ -131,6 +107,15 @@ test('Quick Chat marks current and open canvases and sends only the selected ref
     await list.waitFor({ state: 'hidden' })
     await input.press('Enter')
     assert.equal(await sent(3), 'Ask @Backlog')
+
+    await input.fill('Inspect @arch')
+    await option('Archive').click()
+    await input.press('Enter')
+    const node = await sent(4)
+    assert.match(node, /Inspect @Archive/)
+    assert.match(node, /File closed tickets/)
+    assert.doesNotMatch(node, /Draft changes|Summarize shipped changes|Prioritize issues|Compare revenue/)
+    assert.doesNotMatch(await log.innerText(), /File closed tickets/)
   } finally {
     await app.close()
   }

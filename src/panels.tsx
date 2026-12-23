@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef } from 'react'
 import { Check, CircleAlert, Flag, LoaderCircle, RotateCcw, SquareTerminal, Trash2, X } from 'lucide-react'
 import { Status } from './canvas'
+import type { Draft } from './canvas-mentions'
+import { useMentionPicker, type MentionSource } from './mention-picker'
 import { startNodeId } from './plan'
 import type { Activity, Progress, Step } from './shared'
 import type { Document } from './workspace'
@@ -78,14 +80,24 @@ type InspectorProps = {
   event?: Progress
   activity: Activity[]
   locked: boolean
-  update: (field: 'title' | 'instruction', value: string) => void
+  source: MentionSource
+  update: (field: 'title' | 'instruction', draft: Draft) => void
   close: () => void
   remove: () => void
   start?: () => void
   retry?: () => void
 }
 
-export function Inspector({ node, event, activity, locked, update, close, remove, start, retry }: InspectorProps) {
+export function Inspector({ node, event, activity, locked, source, update, close, remove, start, retry }: InspectorProps) {
+  const options = { source, readOnly: locked, excludeNodeId: node.id }
+  const title = useMentionPicker({
+    ...options, draft: { text: node.title, mentions: node.mentions?.title ?? [] },
+    update: draft => update('title', draft),
+  })
+  const instruction = useMentionPicker({
+    ...options, draft: { text: node.instruction, mentions: node.mentions?.instruction ?? [] },
+    update: draft => update('instruction', draft),
+  })
   return (
     <aside className="node-inspector" aria-label="Node">
       <div className="inspector-head">
@@ -98,17 +110,13 @@ export function Inspector({ node, event, activity, locked, update, close, remove
       ) : (
         <>
           <label>Title
-            <input
-              autoFocus={!node.title && !node.instruction} value={node.title} readOnly={locked}
-              onChange={(e) => update('title', e.target.value)} placeholder="Untitled node"
-            />
+            <input autoFocus={!node.title && !node.instruction} placeholder="Untitled node" {...title.field} />
           </label>
+          {title.list}
           <label>Instructions
-            <textarea aria-label="Instructions"
-              value={node.instruction} readOnly={locked}
-              onChange={(e) => update('instruction', e.target.value)} placeholder="What should Codex do?"
-            />
+            <textarea aria-label="Instructions" placeholder="What should Codex do?" {...instruction.field} />
           </label>
+          {instruction.list}
           {(retry || start) && <div className="node-actions">
             {retry && <button onClick={retry} disabled={locked} className="retry"><RotateCcw /> Retry node</button>}
             {start && <button onClick={start} disabled={locked}><Flag /> Set as Start Node</button>}

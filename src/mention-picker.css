@@ -1,0 +1,45 @@
+.mention-options {
+  max-height: 26vh;
+  overflow-y: auto;
+  scrollbar-color: var(--outline) transparent;
+  scrollbar-width: thin;
+}
+.mention-options button { gap: 6px; font-weight: 490; color: var(--ink); }
+.mention-options button[aria-selected=false] { background: transparent; }
+.mention-options button[aria-selected=true] { background: var(--hover); }
+.mention-options .lucide { color: var(--soft); }
+.mention-options .mention-name {
+  flex: 1;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mention-options :is(.current, .in-tabs) {
+  padding: 2px 5px;
+  font-size: 11px;
+  font-weight: 550;
+  border-radius: 5px;
+}
+.mention-options .current { color: var(--accent); background: var(--wash); }
+.mention-options .in-tabs { color: var(--text); box-shadow: inset 0 0 0 1px var(--outline); }
+
+/* Anchor outside the inspector's scrolling content and flip above a low field. */
+.node-inspector :is(input, textarea)[aria-controls] { anchor-name: --mention-field; }
+.node-inspector .mention-options {
+  position: fixed;
+  position-anchor: --mention-field;
+  position-try-fallbacks: flip-block, --beside-mention-field;
+  position-visibility: anchors-visible;
+  left: anchor(left);
+  top: calc(anchor(bottom) + 9px);
+  width: anchor-size(width);
+  z-index: 9;
+}
+/* A resized textarea can leave no room above or below it. */
+@position-try --beside-mention-field {
+  left: auto;
+  right: calc(anchor(left) + 9px);
+  inset-block: 0;
+  margin-block: auto;
+  height: fit-content;
+}

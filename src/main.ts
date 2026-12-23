@@ -145,7 +145,7 @@ function openCanvas() {
     }))
   }
   handle('run', async (graph, id, requestedMode) => {
-    const canvasId = store.canvas(id).id
+    const { id: canvasId, projectId } = store.canvas(id)
     if (runs.has(canvasId)) throw new Error('This canvas is already running.')
     const mode = runMode(requestedMode)
     checkGraph(graph)
@@ -165,7 +165,8 @@ function openCanvas() {
     }
     const respond = responder({ canvasId }, controller.signal)
     try {
-      await runGraph(graph, folder, emit, controller.signal, respond, { mode, progress, onActivity })
+      const mentionContext = { projectId, canvases: store.data.canvases }
+      await runGraph(graph, folder, emit, controller.signal, respond, { mode, progress, onActivity, mentionContext })
     } finally {
       controller.abort()
       runs.delete(canvasId)

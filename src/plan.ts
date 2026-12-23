@@ -1,4 +1,4 @@
-import type { Activity, Graph, Progress, RunMode, Step } from './shared'
+import type { Activity, Graph, Mention, Progress, RunMode, Step } from './shared'
 
 export function taskGraph(graph: Graph): Graph {
   const nodes = graph.nodes.filter(node => node.additionOf === undefined)
@@ -49,6 +49,11 @@ export function settledActivity(activity: Activity[]): Activity[] {
   return activity.map(item => item.status === 'running' ? { ...item, status: undefined } : item)
 }
 
+function sameMentions(before: Mention[] = [], after: Mention[] = []) {
+  return before.length === after.length && before.every(({ id, nodeId, start, end }, i) =>
+    id === after[i].id && nodeId === after[i].nodeId && start === after[i].start && end === after[i].end)
+}
+
 // Layout, canvas names and reported additions don't change the work. Reuse a
 // result only when the task, direct inputs and every upstream task still match.
 export function progressAfterEdit(before: Graph, after: Graph, progress: Progress[]): Progress[] {
@@ -57,9 +62,11 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
   const next = reachable(after)
   const nodes = new Map(previous.order.map(node => [node.id, node]))
   const valid = new Set<string>()
-  for (const { id, title, instruction } of next.order) {
+  for (const { id, title, instruction, mentions } of next.order) {
     const old = nodes.get(id)
     if (!old || old.title !== title || old.instruction !== instruction) continue
+    if (!sameMentions(old.mentions?.title, mentions?.title) ||
+      !sameMentions(old.mentions?.instruction, mentions?.instruction)) continue
     const inputs = next.parents.get(id)!
     const prior = previous.parents.get(id)!
     if (inputs.size === prior.size && [...inputs].every(parent => prior.has(parent) && valid.has(parent))) {

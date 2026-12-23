@@ -215,13 +215,21 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
         />
         {selected && (
           <Inspector key={selected.id} node={selected} event={results.get(selected.id)} locked={busy}
+            source={{ workspace, projectId: doc.projectId, canvasName }}
             activity={doc.activity.filter(item => item.nodeId === selected.id)}
             close={() => select(null)} remove={remove}
             start={startNodeId(graph) !== selected.id ? () => edit({ ...graph, startId: selected.id }) : undefined}
             retry={results.has(selected.id) ? () => run({ retry: selected.id }) : undefined}
-            update={(field, value) => edit({
-              ...graph, nodes: graph.nodes.map(node => node.id === selected.id ? { ...node, [field]: value } : node),
-            }, field + ':' + selected.id)}
+            update={(field, draft) => {
+              const updated = { ...selected, [field]: draft.text }
+              const mentions = { ...selected.mentions }
+              if (draft.mentions.length) mentions[field] = draft.mentions
+              else delete mentions[field]
+              if (mentions.title || mentions.instruction) updated.mentions = mentions
+              else delete updated.mentions
+              const nodes = graph.nodes.map(node => node === selected ? updated : node)
+              edit({ ...graph, nodes }, field + ':' + selected.id)
+            }}
           />
         )}
         {activityOpen && <ActivityPanel doc={doc} results={results} select={select} close={() => select(null)} />}

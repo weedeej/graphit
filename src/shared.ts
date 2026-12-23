@@ -1,10 +1,12 @@
 import type { CodexAnswer, CodexPrompt } from './codex-request'
 
 export type Addition = { title: string; description: string }
+export type Mention = { id: string; nodeId?: string; start: number; end: number }
 export type Step = {
   id: string
   title: string
   instruction: string
+  mentions?: { title?: Mention[]; instruction?: Mention[] }
   x: number
   y: number
   additionOf?: string

@@ -1,12 +1,25 @@
+import { resolveMentions } from './canvas-mentions'
 import { runNode } from './codex'
 import type { CodexResponder } from './codex-request'
 import { prepareRun } from './plan'
-import type { Activity, Graph, Progress, RunMode, Step } from './shared'
+import type { Activity, CanvasDoc, Graph, Progress, RunMode, Step } from './shared'
 
 type Options = {
   mode?: RunMode
   progress?: Progress[]
   onActivity?: (event: Activity) => void
+  mentionContext?: { projectId: string; canvases: CanvasDoc[] }
+}
+
+function nodeReferences(node: Step, context: Options['mentionContext']) {
+  if (!node.mentions || !context) return
+  const references = (['title', 'instruction'] as const).flatMap(field => {
+    const mentions = node.mentions?.[field]
+    if (!mentions?.length) return []
+    return resolveMentions({ text: node[field], mentions }, context.canvases, context.projectId)
+      .map(reference => ({ field, ...reference }))
+  })
+  if (references.length) return references
 }
 
 export async function runGraph(
@@ -15,7 +28,7 @@ export async function runGraph(
   emit: (event: Progress) => void,
   signal: AbortSignal,
   respond: CodexResponder,
-  { mode = 'run', progress = [], onActivity }: Options = {},
+  { mode = 'run', progress = [], onActivity, mentionContext }: Options = {},
 ): Promise<void> {
   const { tasks, order, parents, pending, retained } = prepareRun(graph, progress, mode)
   const results = new Map(retained.map(event => [event.nodeId, event]))
@@ -45,6 +58,7 @@ export async function runGraph(
     const prompt = JSON.stringify({
       graph: graph.title,
       currentNode: { title: node.title, instruction: node.instruction },
+      references: nodeReferences(node, mentionContext),
       otherUserNodes: tasks.filter(step => step.id !== nodeId).map(({ title, instruction }) => ({ title, instruction })),
       parallelTasks: order.filter(({ id }) => id !== nodeId && !upstream.has(id) && !ancestors.get(id)!.has(nodeId))
         .map(({ id, title, instruction }) => ({ title, instruction, status: peerStatus(id) })),

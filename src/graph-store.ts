@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { validMentions } from './canvas-mentions'
 import { graphOrder } from './plan'
 import { example, type Graph } from './shared'
 
@@ -13,7 +14,8 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
     !value.nodes.every((node) =>
       typeof node?.id === 'string' && typeof node.title === 'string' &&
       (node.additionOf === undefined || typeof node.additionOf === 'string') &&
-      typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y)
+      typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y) &&
+      validMentions(node)
     ) ||
     !value.edges.every((edge) => typeof edge?.source === 'string' && typeof edge.target === 'string')
   ) throw new Error('Invalid Graphit graph.')

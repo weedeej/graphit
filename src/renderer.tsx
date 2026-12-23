@@ -79,6 +79,8 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
   const [error, warn] = useState('')
   const [events, setEvents] = useState<Map<string, Progress>>(new Map())
   const [ran, setRan] = useState('')
+  const beforeRun = useRef<Set<string>>(undefined)
+  const [unread, setUnread] = useState<Set<string>>(new Set())
   const lastField = useRef<string>(undefined)
   const saved = useRef(initial)
   const flow = useReactFlow()
@@ -89,6 +91,23 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
   })
   const results = signature === ran ? events : new Map<string, Progress>()
   const latest = [...results.values()].at(-1)
+
+  useEffect(() => {
+    const existing = beforeRun.current
+    if (busy || !existing) return
+    beforeRun.current = undefined
+    if (latest?.status !== 'completed') return
+    const added = graph.nodes.filter(node => node.additionOf && !existing.has(node.id))
+    if (added.length) setUnread(prev => new Set([...prev, ...added.map(node => node.id)]))
+  }, [busy, graph.nodes, latest])
+
+  function dismissAddition(id: string) {
+    setUnread(prev => {
+      const next = new Set(prev)
+      next.delete(id)
+      return next
+    })
+  }
 
   useEffect(() => {
     if (saved.current === graph) return
@@ -214,6 +233,7 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
     }
     warn('')
     select(null)
+    beforeRun.current = new Set(graph.nodes.map(node => node.id))
     setBusy(true)
     setEvents(new Map())
     setRan(signature)
@@ -302,6 +322,7 @@ function Editor({ workspace: initialWorkspace, initial }: { workspace: string; i
       <div className="workspace-body">
         <Canvas
           graph={graph} locked={busy} events={results} selection={selection}
+          unread={unread} dismissAddition={dismissAddition}
           edit={edit} select={select} remove={remove} warn={warn}
           undo={!busy && past.length ? () => travel(true) : undefined}
           redo={!busy && future.length ? () => travel(false) : undefined}

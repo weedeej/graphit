@@ -25,13 +25,16 @@ export function Status({ event }: { event?: Progress }) {
   )
 }
 
-type TaskNode = Node<{ step: Step; number?: number; event?: Progress }, 'task'>
+type TaskNode = Node<{ step: Step; number?: number; event?: Progress; dismiss?: () => void }, 'task'>
 type Wire = FlowEdge<{ remove: () => void }, 'wire'>
 
-function Task({ data: { step, number, event }, isConnectable }: NodeProps<TaskNode>) {
+function Task({ data: { step, number, event, dismiss }, isConnectable }: NodeProps<TaskNode>) {
   const addition = !!step.additionOf
   return (
-    <article className={'task ' + (addition ? 'addition' : event?.status ?? '')}>
+    <article
+      className={'task ' + (addition ? 'addition' : event?.status ?? '') + (dismiss ? ' unread' : '')}
+      onPointerEnter={dismiss} onPointerLeave={dismiss}
+    >
       <Handle type="target" position={Position.Left} isConnectable={isConnectable} title={addition ? undefined : 'Input'} />
       <div className="task-title">
         {!addition && <span className="number">{number}</span>}
@@ -79,6 +82,8 @@ function positions(nodes: TaskNode[]) {
 type Props = {
   graph: Graph
   events: Map<string, Progress>
+  unread: ReadonlySet<string>
+  dismissAddition: (id: string) => void
   locked: boolean
   selection: Selection
   select: (selection: Selection) => void
@@ -103,7 +108,7 @@ function ZoomControls({ onAdjust }: { onAdjust: () => void }) {
   )
 }
 
-export function Canvas({ graph, events, locked, selection, select, edit, undo, redo, remove, warn }: Props) {
+export function Canvas({ graph, events, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const previousView = useRef<Viewport | null>(null)
   const flow = useReactFlow()
@@ -129,7 +134,10 @@ export function Canvas({ graph, events, locked, selection, select, edit, undo, r
     selected: selection instanceof Set ? selection.has(step.id) : step.id === selectedId,
     position: drag?.get(step.id) ?? { x: step.x, y: step.y },
     connectable: step.additionOf ? false : undefined,
-    data: { step, number: numbers.get(step.id), event: events.get(step.id) },
+    data: {
+      step, number: numbers.get(step.id), event: events.get(step.id),
+      dismiss: unread.has(step.id) ? () => dismissAddition(step.id) : undefined,
+    },
     ariaLabel: step.title.trim() || 'Untitled node',
     ariaRole: 'button',
   }))

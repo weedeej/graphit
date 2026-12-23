@@ -15,6 +15,8 @@ const graphit: Graphit = {
   save: (graph, canvasId) => invoke('save', graph, canvasId),
   run: (graph, canvasId, mode) => invoke('run', graph, canvasId, mode),
   stop: (canvasId) => invoke('stop', canvasId),
+  sendChat: (chatId, projectId, message) => invoke('send-chat', chatId, projectId, message),
+  closeChat: (chatId) => invoke('close-chat', chatId),
   answerPrompt: (id, answer) => invoke('answer-prompt', id, answer),
   onPrompt(callback) {
     const receive = (_event: IpcRendererEvent, request: PromptRequest | null) => callback(request)

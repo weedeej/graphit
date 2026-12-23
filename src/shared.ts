@@ -34,7 +34,8 @@ export const example: Graph = {
   ],
 }
 
-export type PromptRequest = { id: number; canvasId: string; prompt: CodexPrompt }
+export type PromptSource = { canvasId: string; chatId?: never } | { chatId: string; canvasId?: never }
+export type PromptRequest = PromptSource & { id: number; prompt: CodexPrompt }
 export type Progress = {
   nodeId: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
@@ -73,6 +74,8 @@ export interface Graphit {
   save(graph: Graph, canvasId: string): Promise<void>
   run(graph: Graph, canvasId: string, mode: RunMode): Promise<void>
   stop(canvasId: string): Promise<void>
+  sendChat(chatId: string, projectId: string, message: string): Promise<string>
+  closeChat(chatId: string): Promise<void>
   answerPrompt(id: number, answer: CodexAnswer | null): Promise<void>
   onPrompt(callback: (request: PromptRequest | null) => void): () => void
   onProgress(callback: (event: Progress, canvasId: string, graph?: Graph) => void): () => void

@@ -115,33 +115,71 @@ function prototypeGuidance(cwd: string) {
   return `Shared project instructions from ${sharedPath}\n${sharedRules}\n\n`
 }
 
-// Each node gets a dedicated app server. It also handles requests from that node's subagents.
 export async function runNode(
   cwd: string, prompt: string, signal: AbortSignal, respond: CodexResponder,
   onActivity?: (activity: Omit<Activity, 'nodeId'>) => void,
 ): Promise<Result> {
+  const session = openSession(cwd, signal, respond, 'node', onActivity && activityFeed(onActivity))
+  try {
+    return parseResult(await session.send(prompt))
+  } finally {
+    session.close()
+  }
+}
+
+export function createChat(cwd: string, signal: AbortSignal, respond: CodexResponder) {
+  const { send } = openSession(cwd, signal, respond, 'chat')
+  return { send }
+}
+
+// Each node or chat owns one ephemeral thread and its subagents on a dedicated app server.
+function openSession(
+  cwd: string, signal: AbortSignal, respond: CodexResponder, kind: 'node' | 'chat',
+  notify?: ReturnType<typeof activityFeed>,
+) {
   signal.throwIfAborted()
   const guidance = prototypeGuidance(cwd)
-  const notify = onActivity && activityFeed(onActivity)
   const child = spawn(executable(), ['app-server', '--stdio'], { cwd, windowsHide: true })
   const lines = createInterface({ input: child.stdout })
-  const packets = lines[Symbol.asyncIterator]()
   child.stderr.resume()
   const pending = new Map<RequestId, AbortController>()
   const patches = new Map<string, unknown>()
-  let failure: Error | undefined
-  const close = () => {
+  let threadId: string | undefined
+  let turn: {
+    input: string[]
+    answer: string
+    resolve: (answer: string) => void
+    reject: (error: Error) => void
+  } | undefined
+  let closed: Error | undefined
+  const close = (reason?: unknown) => {
+    if (closed) return
+    closed = reason instanceof Error ? reason :
+      new Error(kind === 'node' ? 'Codex CLI closed before finishing this node.' : 'Codex chat closed.')
+    signal.removeEventListener('abort', stop)
+    turn?.reject(closed)
+    turn = undefined
     for (const controller of pending.values()) controller.abort()
+    pending.clear()
+    patches.clear()
     lines.close()
+    // EOF lets the app server shut down its own MCP clients.
+    child.stdout.resume()
+    child.stdin.end()
   }
   const stop = () => {
-    close()
-    if (child.exitCode === null) child.kill()
+    const running = !!turn
+    close(signal.reason)
+    if (running && child.exitCode === null) child.kill()
   }
   child.once('error', () => {
-    failure = new Error('Cannot start Codex CLI. Install @openai/codex or set GRAPHIT_CODEX to the native executable.')
-    close()
+    close(new Error('Cannot start Codex CLI. Install @openai/codex or set GRAPHIT_CODEX to the native executable.'))
   })
+  child.once('exit', () => {
+    // A final response may still be buffered on stdout when a busy process exits.
+    if (!turn) close()
+  })
+  lines.once('error', close)
   child.stdin.on('error', stop)
   signal.addEventListener('abort', stop, { once: true })
   const send = (packet: object) => child.stdin.write(JSON.stringify(packet) + '\n')
@@ -161,17 +199,20 @@ export async function runNode(
     }
   }
 
-  // One client call per method. Server requests have an independent ID space.
+  // Client calls are serial. Server requests have an independent ID space.
   const request = (method: string, params: object) => send({ id: method, method, params })
-  try {
-    request('initialize', {
-      clientInfo: { name: 'graphit', title: 'Graphit', version },
-      capabilities: { experimentalApi: true, requiredHumanApproval: true },
+  function startTurn(input: string[]) {
+    request('turn/start', {
+      threadId,
+      input: input.map(text => ({ type: 'text', text, text_elements: [] })),
+      outputSchema: kind === 'node' ? outputSchema : undefined,
     })
-    let threadId: string | undefined
-    let answer = ''
-    for await (const line of packets) {
-      signal.throwIfAborted()
+  }
+
+  // Keep reading between chat messages so withdrawals and server exits are handled while idle.
+  async function receive() {
+    for await (const line of lines) {
+      if (closed) return
       const { id, method, params, error, result } = JSON.parse(line)
       if (!method) {
         if (error) throw new Error(error.message)
@@ -185,11 +226,7 @@ export async function runNode(
             throw new Error('Codex could not load workspace instructions from ' + join(cwd, 'AGENTS.md'))
           }
           threadId = session.thread.id
-          request('turn/start', {
-            threadId,
-            input: [prompt, '\n\n' + guidance + instructions].map(text => ({ type: 'text', text, text_elements: [] })),
-            outputSchema,
-          })
+          if (turn) startTurn(turn.input)
         }
         continue
       }
@@ -209,24 +246,37 @@ export async function runNode(
         if (method === 'item/started') patches.set(key, params.item.changes)
         if (method === 'item/completed') patches.delete(key)
       }
-      if (!threadId || params?.threadId !== threadId) continue
+      if (!turn || !threadId || params?.threadId !== threadId) continue
       notify?.(method, params)
       if (method === 'item/completed' && params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {
-        answer = params.item.text
+        turn.answer = params.item.text
       }
       if (method === 'turn/completed') {
         const { status, error } = params.turn
         if (status !== 'completed') throw new Error(error?.message || 'Codex turn ' + status)
-        return parseResult(answer)
+        if (kind === 'chat' && !turn.answer?.trim()) throw new Error('Codex returned no reply.')
+        turn.resolve(turn.answer)
+        turn = undefined
       }
     }
-    signal.throwIfAborted()
-    throw failure ?? new Error('Codex CLI closed before finishing this node.')
-  } finally {
-    signal.removeEventListener('abort', stop)
     close()
-    // EOF lets the app server shut down its own MCP clients.
-    child.stdout.resume()
-    child.stdin.end()
   }
+  void receive().catch(close)
+
+  function sendMessage(message: string) {
+    return new Promise<string>((resolve, reject) => {
+      if (closed) throw closed
+      if (turn) throw new Error('A Codex turn is already running.')
+      const input = [message]
+      if (kind === 'node') input.push('\n\n' + guidance + instructions)
+      else if (!threadId && guidance) input.push('\n\n' + guidance)
+      turn = { input, answer: '', resolve, reject }
+      if (threadId) startTurn(input)
+      else request('initialize', {
+        clientInfo: { name: 'graphit', title: 'Graphit', version },
+        capabilities: { experimentalApi: true, requiredHumanApproval: true },
+      })
+    })
+  }
+  return { send: sendMessage, close }
 }

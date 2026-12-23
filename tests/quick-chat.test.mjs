@@ -1,0 +1,104 @@
+// After npm run build, run node tests/quick-chat.test.mjs from the project root.
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { _electron } from 'playwright-core'
+
+// GRAPHIT_CODEX points at Node, so "app-server --stdio" runs this fixture in the actual project.
+function appServer() {
+  const { basename } = require('node:path')
+  const send = packet => console.log(JSON.stringify(packet))
+  const threadId = 'chat'
+  const messages = []
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const { method, id, params } = JSON.parse(line)
+    if (id === undefined) return
+    if (method === 'thread/start') {
+      messages.length = 0
+      if (!params.ephemeral || params.cwd !== process.cwd()) {
+        return send({ id, error: { message: 'Expected a temporary thread in the project folder' } })
+      }
+      return send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
+    }
+    if (method !== 'turn/start') return send({ id, result: {} })
+    messages.push(params.input[0].text)
+    const turnId = String(messages.length)
+    const text = basename(process.cwd()) + ' heard ' + messages.join(' then ')
+    const item = { id: turnId, type: 'agentMessage', phase: 'final_answer', text }
+    send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
+    send({ method: 'item/completed', params: { threadId, turnId, item } })
+    send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } })
+  })
+}
+
+test('Quick Chat uses the clicked project, remembers follow-ups and forgets the conversation on close', async t => {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-chat-')))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const profile = join(root, 'profile')
+  const website = join(root, 'Website')
+  const reports = join(root, 'Reports')
+  for (const folder of [profile, website, reports]) mkdirSync(folder)
+  writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace: website }))
+  writeFileSync(join(website, 'app-server'), '(' + appServer.toString() + ')()')
+  const read = (...path) => JSON.parse(readFileSync(join(profile, ...path), 'utf8'))
+  const savedLibrary = () => {
+    const library = read('library.json')
+    return [library, ...library.canvases.map(id => read('canvases', id, 'canvas.json'))]
+  }
+  const env = { ...process.env, GRAPHIT_CODEX: process.execPath }
+  delete env.ELECTRON_RUN_AS_NODE
+  const app = await _electron.launch({
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    args: ['.', '--user-data-dir=' + profile], env,
+  })
+  try {
+    assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
+    await app.evaluate(({ dialog }, folder) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+    }, reports)
+    const page = await app.firstWindow()
+    const button = name => page.getByRole('button', { name, exact: true })
+    const sidebar = page.getByRole('navigation', { name: 'Projects' })
+    const showSidebar = async () => {
+      if (!await sidebar.isVisible()) await button('Show sidebar').click()
+    }
+    await page.getByRole('tab', { selected: true }).waitFor()
+    await showSidebar()
+    await button('New Project').click()
+    const active = page.getByRole('tab', { name: 'Untitled canvas', selected: true })
+    await active.waitFor()
+    await showSidebar()
+    const before = savedLibrary()
+    const name = 'Quick Chat for Website'
+    const chat = sidebar.getByRole('region', { name })
+    const log = chat.getByRole('log')
+    const input = chat.getByRole('textbox', { name: 'Message' })
+    await button(name).click()
+    await chat.waitFor()
+    const lastCanvas = await sidebar.getByRole('button', { name: 'Untitled canvas' }).boundingBox()
+    assert.ok((await chat.boundingBox()).y >= lastCanvas.y + lastCanvas.height)
+    assert.ok(await active.isVisible())
+
+    await input.fill('Hello')
+    await button('Send message').click()
+    await log.getByText('Hello', { exact: true }).waitFor()
+    await log.getByText('Website heard Hello', { exact: true }).waitFor()
+    await input.fill('Again')
+    await input.press('Enter')
+    await log.getByText('Website heard Hello then Again', { exact: true }).waitFor()
+    await button('Close chat').click()
+    await chat.waitFor({ state: 'hidden' })
+    await button(name).click()
+    await input.waitFor()
+    assert.doesNotMatch(await log.innerText(), /Hello|Again/)
+    await input.fill('Fresh')
+    await input.press('Enter')
+    await log.getByText('Website heard Fresh', { exact: true }).waitFor()
+    assert.deepEqual(savedLibrary(), before)
+  } finally {
+    await app.close()
+  }
+})

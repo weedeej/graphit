@@ -123,7 +123,11 @@ export class LibraryStore {
   }
 
   workspace(canvasId: string) {
-    const path = this.project(this.canvas(canvasId).projectId).folder
+    return this.projectFolder(this.canvas(canvasId).projectId)
+  }
+
+  projectFolder(projectId: string) {
+    const path = this.project(projectId).folder
     const folder = directory(path)
     if (relative(path, folder)) throw new Error('The project path has changed. Choose the folder again.')
     return folder

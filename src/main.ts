@@ -3,11 +3,12 @@ import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
+import { createChat } from './codex'
 import { createResponder, type CodexAnswer } from './codex-request'
 import { checkGraph } from './graph-store'
 import { LibraryStore } from './library'
 import { runGraph } from './runner'
-import type { Activity, Progress, PromptRequest, RunMode } from './shared'
+import type { Activity, Progress, PromptRequest, PromptSource, RunMode } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
 declare const GRAPHIT_SOURCE_ROOT: string
@@ -23,6 +24,10 @@ function runMode(mode: unknown): RunMode {
     return { retry: mode.retry }
   }
   throw new Error('Unknown run mode.')
+}
+
+function checkChatId(id: unknown): asserts id is string {
+  if (typeof id !== 'string' || !id.trim()) throw new Error('Invalid chat ID.')
 }
 
 function openCanvas() {
@@ -102,7 +107,7 @@ function openCanvas() {
     }
     store.edit(canvas.id, graph)
   })
-  // Only the visible request can be answered. Never reuse its ID across nodes or runs.
+  // Only the visible request can be answered. Never reuse its ID across runs or chats.
   let nextId = 0
   const waiting: { request: PromptRequest; finish: (answer: CodexAnswer | null) => void }[] = []
   function displayPrompt() {
@@ -119,6 +124,25 @@ function openCanvas() {
     )) throw new Error('Invalid Codex response.')
     current.finish(answer as CodexAnswer | null)
   })
+  function responder(source: PromptSource, owner: AbortSignal) {
+    return createResponder((prompt, signal) => new Promise(resolve => {
+      const ended = AbortSignal.any([signal, owner])
+      if (ended.aborted) return resolve(null)
+      const request = { id: ++nextId, ...source, prompt }
+      const cancel = () => finish(null)
+      function finish(answer: CodexAnswer | null) {
+        ended.removeEventListener('abort', cancel)
+        const index = waiting.findIndex(entry => entry.request === request)
+        if (index < 0) return
+        waiting.splice(index, 1)
+        if (index === 0) displayPrompt()
+        resolve(answer)
+      }
+      ended.addEventListener('abort', cancel)
+      waiting.push({ request, finish })
+      if (waiting.length === 1) displayPrompt()
+    }))
+  }
   handle('run', async (graph, id, requestedMode) => {
     const canvasId = store.canvas(id).id
     if (runs.has(canvasId)) throw new Error('This canvas is already running.')
@@ -138,23 +162,7 @@ function openCanvas() {
       store.activity(canvasId, event)
       send('activity', event, canvasId)
     }
-    const respond = createResponder((prompt, signal) => new Promise(resolve => {
-      const ended = AbortSignal.any([signal, controller.signal])
-      if (ended.aborted) return resolve(null)
-      const request = { id: ++nextId, canvasId, prompt }
-      const cancel = () => finish(null)
-      function finish(answer: CodexAnswer | null) {
-        ended.removeEventListener('abort', cancel)
-        const index = waiting.findIndex(entry => entry.request === request)
-        if (index < 0) return
-        waiting.splice(index, 1)
-        if (index === 0) displayPrompt()
-        resolve(answer)
-      }
-      ended.addEventListener('abort', cancel)
-      waiting.push({ request, finish })
-      if (waiting.length === 1) displayPrompt()
-    }))
+    const respond = responder({ canvasId }, controller.signal)
     try {
       await runGraph(graph, folder, emit, controller.signal, respond, { mode, progress, onActivity })
     } finally {
@@ -164,7 +172,51 @@ function openCanvas() {
     }
   })
   handle('stop', id => runs.get(store.canvas(id).id)?.abort())
+
+  let chat: {
+    id: string
+    projectId: string
+    controller: AbortController
+    session: ReturnType<typeof createChat>
+    busy: boolean
+  } | undefined
+  function closeChat() {
+    chat?.controller.abort()
+    chat = undefined
+  }
+  handle('close-chat', id => {
+    checkChatId(id)
+    if (chat?.id === id) closeChat()
+  })
+  handle('send-chat', async (chatId, projectId, message) => {
+    checkChatId(chatId)
+    if (typeof projectId !== 'string' || !projectId.trim()) throw new Error('Unknown project.')
+    if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a chat message.')
+    if (chat && (chat.id !== chatId || chat.projectId !== projectId)) {
+      throw new Error('This message does not belong to the open chat.')
+    }
+    if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
+    const controller = chat?.controller ?? new AbortController()
+    try {
+      const folder = store.projectFolder(projectId)
+      chat ??= {
+        id: chatId, projectId, controller, busy: false,
+        session: createChat(folder, controller.signal, responder({ chatId }, controller.signal)),
+      }
+      chat.busy = true
+      const reply = await chat.session.send(message)
+      controller.signal.throwIfAborted()
+      chat.busy = false
+      return reply
+    } catch (error) {
+      controller.abort()
+      // A closed chat can still be unwinding after its replacement has opened.
+      if (chat?.controller === controller) chat = undefined
+      throw error
+    }
+  })
   function stopAll() {
+    closeChat()
     for (const [id, run] of runs) {
       run.abort()
       // Closing the last window may terminate Electron before the run promise settles.
@@ -174,6 +226,8 @@ function openCanvas() {
   }
   win.on('close', stopAll)
   view.on('render-process-gone', stopAll)
+  view.on('did-navigate', closeChat)
+  view.on('destroyed', closeChat)
   win.once('ready-to-show', () => win.show())
   void win.loadFile(page)
 }

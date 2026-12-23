@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
-  ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, MessageCircleMore, PanelLeft, Plus, Workflow, X,
+  ArrowUp, ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, LoaderCircle, MessageCircleMore, PanelLeft,
+  Plus, Workflow, X,
 } from 'lucide-react'
 import { Status } from './canvas'
-import type { Document, Workspace } from './workspace'
+import type { Project } from './shared'
+import { message, type Document, type Workspace } from './workspace'
 
 export function folderName(folder: string) {
   return folder.split(/[\\/]/).pop() || folder || 'Choose folder'
@@ -34,9 +36,101 @@ function SidebarToggle({ visible, toggle }: Pick<NavigationProps, 'visible' | 't
   return <button title={label} aria-label={label} onClick={toggle}><PanelLeft /></button>
 }
 
-export function Sidebar({ workspace, visible, toggle, activate, choose }: NavigationProps) {
+export type Chat = { id: string; project: Project }
+type ChatMessage = { role: 'user' | 'agent' | 'error'; text: string }
+type ChatProps = {
+  chat: Chat
+  input: RefObject<HTMLTextAreaElement | null>
+  visible: boolean
+  close: () => void
+  warn: Workspace['warn']
+}
+
+function QuickChat({ chat, input, visible, close, warn }: ChatProps) {
+  const { id, project } = chat
+  const label = folderName(project.folder)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [draft, setDraft] = useState('')
+  const [waiting, setWaiting] = useState(false)
+  const log = useRef<HTMLDivElement>(null)
+  const follow = useRef(true)
+
+  useEffect(() => () => {
+    window.graphit.closeChat(id).catch(e => warn(message(e)))
+  }, [id, warn])
+
+  useLayoutEffect(() => {
+    const element = log.current!
+    const resize = new ResizeObserver(() => {
+      if (follow.current) element.scrollTop = element.scrollHeight
+    })
+    resize.observe(element)
+    return () => resize.disconnect()
+  }, [])
+
+  useLayoutEffect(() => {
+    if (visible && follow.current) log.current?.lastElementChild?.scrollIntoView({ block: 'nearest' })
+  }, [messages, waiting, visible])
+
+  async function send() {
+    const text = draft.trim()
+    if (!text || waiting) return
+    follow.current = true
+    setDraft('')
+    setWaiting(true)
+    setMessages(prev => [...prev, { role: 'user', text }])
+    input.current?.focus()
+    try {
+      const reply = await window.graphit.sendChat(id, project.id, text)
+      setMessages(prev => [...prev, { role: 'agent', text: reply }])
+    } catch (e) {
+      const error = messages.length ? 'Chat ended. ' + message(e) : message(e)
+      setMessages(prev => [...prev, { role: 'error', text: error }])
+    } finally {
+      setWaiting(false)
+    }
+  }
+
+  return (
+    <section className="quick-chat" aria-label={'Quick Chat for ' + label}>
+      <div className="inspector-head">
+        <MessageCircleMore />
+        <h2 title={project.folder}>{label}</h2>
+        <button title="Close chat" aria-label="Close chat" onClick={close}><X /></button>
+      </div>
+      <div className="chat-messages" role="log" ref={log}
+        onScroll={event => {
+          const element = event.currentTarget
+          if (visible) follow.current = element.scrollTop + element.clientHeight >= element.scrollHeight - 1
+        }}
+      >
+        {messages.map(({ role, text }, index) => (
+          <div key={index} className={'output ' + role} role={role === 'error' ? 'alert' : undefined}>{text}</div>
+        ))}
+        {waiting && <span className="status running" role="status" aria-label="Waiting for reply"><LoaderCircle /></span>}
+      </div>
+      <form onSubmit={event => { event.preventDefault(); void send() }}>
+        <textarea ref={input} autoFocus aria-label="Message" placeholder="Message" rows={1}
+          value={draft} onChange={event => setDraft(event.target.value)}
+          onKeyDown={event => {
+            if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return
+            event.preventDefault()
+            void send()
+          }} />
+        <button className="run" title="Send message" aria-label="Send message" disabled={waiting || !draft.trim()}>
+          <ArrowUp />
+        </button>
+      </form>
+    </section>
+  )
+}
+
+type SidebarProps = NavigationProps & { chat?: Chat; setChat: (chat?: Chat) => void }
+
+export function Sidebar({ workspace, visible, toggle, activate, choose, chat, setChat }: SidebarProps) {
   const { documents, projects, activeId, choosing } = workspace
   const [collapsed, setCollapsed] = useState(new Set<string>())
+  const chatInput = useRef<HTMLTextAreaElement>(null)
   const projectId = documents.find(doc => doc.id === activeId)?.projectId
   useEffect(() => {
     if (projectId) setCollapsed(prev => {
@@ -80,7 +174,12 @@ export function Sidebar({ workspace, visible, toggle, activate, choose }: Naviga
                     {expanded ? <FolderOpen /> : <Folder />}
                     <span>{label}</span>
                   </button>
-                  <button title="Quick Chat" aria-label={'Quick Chat for ' + label} disabled>
+                  <button title="Quick Chat" aria-label={'Quick Chat for ' + label}
+                    aria-pressed={chat?.project.id === id}
+                    onClick={() => {
+                      if (chat?.project.id === id) chatInput.current?.focus()
+                      else setChat({ id: crypto.randomUUID(), project })
+                    }}>
                     <MessageCircleMore />
                   </button>
                   <button title="Add canvas" aria-label={'Add canvas to ' + label} disabled={choosing} onClick={() => choose(id)}>
@@ -102,6 +201,8 @@ export function Sidebar({ workspace, visible, toggle, activate, choose }: Naviga
             )
           })}
         </div>
+        {chat && <QuickChat key={chat.id} chat={chat} input={chatInput} visible={visible}
+          close={() => setChat()} warn={workspace.warn} />}
       </nav>
     </>
   )

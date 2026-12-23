@@ -13,7 +13,7 @@
   min-width: 0;
   min-height: 0;
 }
-.workbench :is(.sidebar, .tabs, .activity-feed, .node-inspector, .project-list) {
+.workbench :is(.sidebar, .tabs, .activity-feed, .node-inspector, .project-list, .chat-messages, .quick-chat textarea) {
   scrollbar-width: thin;
   scrollbar-color: var(--outline) transparent;
 }
@@ -78,6 +78,7 @@
   padding-left: 2px;
 }
 .project-row .project-folder[aria-expanded=true]:not(:hover) { background: transparent; }
+.project-row button[aria-pressed=true] { color: var(--accent); background: var(--wash); }
 .workbench .project-folder .lucide { color: var(--soft); }
 .workbench .project-folder .lucide:first-child { width: 14px; height: 14px; margin-right: -3px; }
 .project-canvases {
@@ -102,6 +103,68 @@
 .project-canvases button[aria-current]:hover:not(:disabled) { background: var(--wash); }
 .workbench .project-canvases .lucide { width: 15px; height: 15px; }
 .sidebar button span, .tab span, .activity-node span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-chat {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: 8px;
+  margin-inline: -12px;
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--bar);
+}
+.quick-chat .inspector-head { margin: 0 -5px 0 2px; gap: 8px; }
+.quick-chat .inspector-head > .lucide { color: var(--accent); }
+.quick-chat .inspector-head h2 {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin-inline: -8px;
+  padding-inline: 8px;
+  color: var(--ink);
+}
+.chat-messages > :not(:first-child) { margin-top: 10px; }
+.chat-messages .user {
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  margin-left: auto;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--wash);
+}
+.chat-messages .error { color: var(--red); }
+.quick-chat form {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid var(--outline);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+.quick-chat form:focus-within { border-color: var(--focus); box-shadow: 0 0 0 1px var(--focus); }
+.quick-chat textarea {
+  flex: 1;
+  min-width: 0;
+  field-sizing: content;
+  max-height: min(5lh, 12vh);
+  padding: 5px 6px;
+  resize: none;
+  border: 0;
+  outline: none;
+  color: var(--ink);
+  background: transparent;
+}
+.quick-chat textarea::placeholder { color: var(--soft); }
+.quick-chat button.run { min-width: 0; }
 .tabs-row {
   display: flex;
   flex: none;

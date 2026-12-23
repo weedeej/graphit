@@ -10,7 +10,7 @@ import './editor.css'
 import './shell.css'
 import { Canvas, sameEdge, Status, type Selection } from './canvas'
 import { CodexDialog } from './codex-dialog'
-import { canvasName, folderName, Sidebar, Tabs } from './navigation'
+import { canvasName, folderName, Sidebar, Tabs, type Chat } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { runOrder, startNodeId } from './plan'
 import { example, type Graph, type Library, type RunMode } from './shared'
@@ -227,6 +227,7 @@ function App({ initial }: { initial: Library }) {
   const project = projects.find(p => p.id === doc?.projectId)
   const viewports = useRef(new Map<string, Viewport>())
   const [visible, setVisible] = useState(!compact.matches)
+  const [chat, setChat] = useState<Chat>()
 
   useEffect(() => {
     const adapt = () => setVisible(!compact.matches)
@@ -251,7 +252,7 @@ function App({ initial }: { initial: Library }) {
         setVisible(false)
       }
     }}>
-      <Sidebar {...navigation} />
+      <Sidebar {...navigation} chat={chat} setChat={setChat} />
       <div className="work-area">
         <Tabs {...navigation} />
         {doc && project ? (
@@ -266,8 +267,11 @@ function App({ initial }: { initial: Library }) {
           </div>
         )}
       </div>
-      {request && <CodexDialog key={request.id} request={request} stop={() => workspace.stop(request.canvasId)}
-        stopping={!!documents.find(d => d.id === request.canvasId)?.stopping} />}
+      {request && (request.canvasId !== undefined || request.chatId === chat?.id) && (
+        <CodexDialog key={request.id} request={request}
+          stop={() => request.canvasId !== undefined ? workspace.stop(request.canvasId) : setChat(undefined)}
+          stopping={!!documents.find(d => d.id === request.canvasId)?.stopping} />
+      )}
       {error && (
         <div className="alert" role="alert">
           <CircleAlert />{error}<button title="Dismiss" aria-label="Dismiss" onClick={() => warn('')}><X /></button>

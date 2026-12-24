@@ -10,7 +10,7 @@ export function validModelSettings(value: unknown): value is ModelSettings | und
   if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false
   return Object.entries(value).every(([key, setting]) => {
     if (key === 'cyberAccessProgram') return setting === undefined || cyberAccessPrograms.includes(setting)
-    return (key === 'model' || key === 'effort' || key === 'serviceTier') &&
+    return (key === 'provider' || key === 'model' || key === 'effort' || key === 'serviceTier') &&
       (setting === undefined || (typeof setting === 'string' && !!setting.trim()))
   })
 }

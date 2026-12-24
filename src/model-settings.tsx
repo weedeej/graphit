@@ -96,7 +96,17 @@ function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
         <strong>Model settings</strong>
         <button type="button" disabled={!value} onClick={() => onChange(undefined)}>Reset</button>
       </div>
-      {catalog ? <SettingsFields catalog={catalog} value={value} onChange={onChange} />
+      <label>Responses provider ID
+        <input value={value?.provider ?? ''} placeholder="Default (Codex config)"
+          onChange={event => {
+            const provider = event.target.value
+            onChange(provider ? { provider, model: value?.provider ? value.model : undefined } : undefined)
+          }} />
+      </label>
+      {value?.provider ? <label>Model ID
+        <input value={value.model ?? ''} placeholder="Provider model ID"
+          onChange={event => onChange({ provider: value.provider, model: event.target.value || undefined })} />
+      </label> : catalog ? <SettingsFields catalog={catalog} value={value} onChange={onChange} />
         : error ? <>
           <div role="alert">{error}</div>
           <button type="button" onClick={() => { setError(''); setAttempt(n => n + 1) }}>Retry</button>

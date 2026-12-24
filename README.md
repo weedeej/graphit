@@ -52,3 +52,24 @@ The `versions` folder beside each `canvas.json` holds previous graph snapshots. 
 From the `graphit-prototype` checkout, run `npm ci` and then `npm start`. To rebuild the Windows app, run `npm run build` followed by `npm run package`.
 
 If Windows has locked the running app, packaging leaves that build untouched and creates a separate folder under `release`. The command prints the full path to the new executable. Close the running app before opening the new build.
+
+## Custom Responses providers (experimental)
+
+Configure a named provider in your Codex user config (typically `~/.codex/config.toml`). For example:
+
+```toml
+[model_providers.openrouter]
+name = "OpenRouter"
+base_url = "https://openrouter.ai/api/v1"
+env_key = "OPENROUTER_API_KEY"
+wire_api = "responses"
+
+[model_providers.local]
+name = "Local Responses server"
+base_url = "http://127.0.0.1:1234/v1"
+wire_api = "responses"
+```
+
+Set the API key in the environment before launching Graphit. Do not put keys in node instructions or canvas settings. In a node's gear menu, enter the configured provider ID (e.g. `openrouter`) and the exact model ID supported by that endpoint. Leave provider blank to use the existing Codex configuration. Quick Chat uses the same controls; start a new chat when switching providers.
+
+The endpoint must implement the Responses API features used by your installed Codex version, including tool calls, streaming and structured results for runnable nodes. Chat Completions-only endpoints are not supported. Provider compatibility varies; these examples are configuration templates, not verified endpoints. Requests send task context to the selected provider. Codex retains its normal tool and approval handling.

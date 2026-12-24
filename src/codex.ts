@@ -429,7 +429,8 @@ function openSession(
         if (id === 'initialize') {
           // A user can mention a canvas mid-turn. Calls still require a grant on this turn.
           const dynamicTools = kind === 'chat' || turn?.live ? canvasTools : undefined
-          request('thread/start', { cwd, ephemeral: true, dynamicTools })
+          request('thread/start', { cwd, ephemeral: true, dynamicTools,
+            modelProvider: turn?.settings.provider, model: turn?.settings.model })
         } else if (id === 'thread/start') {
           const session: Session = result
           if (relative(cwd, session.cwd)) throw new Error('Codex could not use the selected folder at ' + cwd)
@@ -496,6 +497,10 @@ function openSession(
     return new Promise<string>((resolve, reject) => {
       if (closed) throw closed
       if (turn) throw new Error('A Codex turn is already running.')
+      if (threadId && settings.provider !== previous.provider) {
+        throw new Error('Start a new Quick Chat to change model providers.')
+      }
+      if (settings.provider && !settings.model?.trim()) throw new Error('Enter a model ID for the custom provider.')
       const input = [message]
       if (kind === 'node') input.push('\n\n' + guidance + instructions)
       else if (!threadId && guidance) input.push('\n\n' + guidance)

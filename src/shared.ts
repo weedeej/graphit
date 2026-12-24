@@ -4,6 +4,7 @@ export type Addition = { title: string; description: string }
 export type Mention = { id: string; nodeId?: string; start: number; end: number }
 export const cyberAccessPrograms = ['standard', 'daybreakBlue', 'daybreakRed'] as const
 export type ModelSettings = {
+  provider?: string
   model?: string
   effort?: string
   serviceTier?: string

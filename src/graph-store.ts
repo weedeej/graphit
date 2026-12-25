@@ -3,17 +3,9 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { validMentions } from './canvas-mentions'
 import { graphOrder } from './plan'
-import { cyberAccessPrograms, example, type Graph, type ModelSettings } from './shared'
+import { example, validModelSettings, type Graph } from './shared'
 
-export function validModelSettings(value: unknown): value is ModelSettings | undefined {
-  if (value === undefined) return true
-  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false
-  return Object.entries(value).every(([key, setting]) => {
-    if (key === 'cyberAccessProgram') return setting === undefined || cyberAccessPrograms.includes(setting)
-    return (key === 'provider' || key === 'model' || key === 'effort' || key === 'serviceTier') &&
-      (setting === undefined || (typeof setting === 'string' && !!setting.trim()))
-  })
-}
+export { validModelSettings }
 
 export function checkGraph(graph: unknown): asserts graph is Graph {
   const value = graph as Partial<Graph> | null

@@ -4,7 +4,7 @@ import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
-import { createChat, listModels } from '../src/codex'
+import { codexStatus, createChat, listModels } from '../src/codex'
 import { runGraph } from '../src/runner'
 import type { ModelSettings, Progress } from '../src/shared'
 
@@ -21,13 +21,17 @@ const model = {
 }
 
 type Params = Record<string, unknown>
-function appServer(t: TestContext, replies: Record<string, (params: Params) => object> = {}) {
+function useMockExecutable(t: TestContext) {
   const previous = process.env.GRAPHIT_CODEX
   process.env.GRAPHIT_CODEX = process.execPath
   t.after(() => {
     if (previous === undefined) delete process.env.GRAPHIT_CODEX
     else process.env.GRAPHIT_CODEX = previous
   })
+}
+
+function appServer(t: TestContext, replies: Record<string, (params: Params) => object> = {}) {
+  useMockExecutable(t)
   const threads: Params[] = []
   const turns: Params[] = []
   const inputs: PassThrough[] = []
@@ -59,6 +63,25 @@ function appServer(t: TestContext, replies: Record<string, (params: Params) => o
   return { threads, turns, inputs }
 }
 
+test('CLI status distinguishes signed out, unavailable and login errors without exposing credentials', async t => {
+  useMockExecutable(t)
+  let signedIn = true
+  let loginOutput = 'Logged in using an API key - sk-private'
+  t.mock.method(childProcess, 'execFile', (_path, args, _options, done) => {
+    if (args[0] === '--version') done(null, 'codex-cli 0.177.3\n', '')
+    else done(signedIn ? null : new Error('not signed in'), '', loginOutput)
+  })
+  const installed = { installed: true, version: '0.177.3' }
+  assert.deepEqual(await codexStatus(), { ...installed, signedIn: true })
+  signedIn = false
+  loginOutput = 'Warning\nNot logged in\n'
+  assert.deepEqual(await codexStatus(), { ...installed, signedIn: false })
+  loginOutput = 'Could not read configuration'
+  assert.deepEqual(await codexStatus(), installed)
+  process.env.GRAPHIT_CODEX = 'invalid-relative-path'
+  assert.deepEqual(await codexStatus(), { installed: false })
+})
+
 test('lists visible models and project defaults without opening a thread or returning private config', async t => {
   const { threads, inputs } = appServer(t, {
     'config/read': params => ({ result: { config: params.cwd === cwd ? {
@@ -85,6 +108,16 @@ test('lists visible models and project defaults without opening a thread or retu
   })
   assert.deepEqual(threads, [])
   assert.ok(inputs[0].writableEnded)
+})
+
+test('named providers list their own models independently of the project defaults', async t => {
+  appServer(t, {
+    'config/read': () => ({ result: { config: { model_provider: 'project', model: 'project-model' } } }),
+    'model/list': ({ modelProvider }) => ({ result: { data: modelProvider === 'custom' ? [model] : [] } }),
+  })
+  const catalog = await listModels(cwd, 'custom')
+  assert.deepEqual(catalog.models.map(option => option.model), ['base'])
+  assert.equal(catalog.defaults.model, 'base')
 })
 
 test('uses catalog defaults when the project has no configured overrides', async t => {
@@ -166,6 +199,35 @@ test('managed chats use provider defaults, support model overrides and reject st
   saved.apiKey = 'replacement'
   await assert.rejects(chat.send('Again', { provider }), /new Quick Chat/)
   assert.deepEqual(turns.map(turn => turn.model), ['local', 'other', 'local'])
+})
+
+test('managed providers without legacy defaults need a selection and send custom headers to Codex', async t => {
+  const provider = 'graphit_5c96168e-fb68-4fd4-8f04-175ec93306b0'
+  const headers = { 'X-API-Key': 'dummy-custom', Authorization: 'ApiKey dummy-auth' }
+  const { threads } = appServer(t, {
+    'thread/start': ({ modelProvider }) => ({ result: { cwd, thread: { id: 'root' }, modelProvider } }),
+  })
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const chat = createChat(cwd, controller.signal, respond, undefined,
+    () => ({ name: 'Gateway', baseUrl: 'https://example.com/v1', headers }))
+  await assert.rejects(chat.send('Hello', { provider }), /Choose a model/)
+  assert.equal(await chat.send('Hello', { provider, model: 'selected' }), 'Reply')
+  const { model_providers } = threads[0].config as { model_providers: Record<string, Params> }
+  assert.deepEqual(model_providers[provider].http_headers, headers)
+  assert.equal(model_providers[provider].experimental_bearer_token, undefined)
+  assert.equal(threads[0].model, 'selected')
+})
+
+test('custom header values are redacted from provider errors', async t => {
+  const provider = 'graphit_5c96168e-fb68-4fd4-8f04-175ec93306b0'
+  const headers = { 'X-API-Key': 'dummy-custom', Authorization: 'ApiKey dummy' }
+  appServer(t, { 'thread/start': () => ({ error: { message: 'Rejected: dummy-custom, dummy' } }) })
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const chat = createChat(cwd, controller.signal, respond, undefined,
+    () => ({ name: 'Gateway', baseUrl: 'https://example.com/v1', headers }))
+  await assert.rejects(chat.send('Hello', { provider, model: 'selected' }), { message: 'Rejected: [redacted], [redacted]' })
 })
 
 test('provider errors redact the saved key before reaching the chat', async t => {

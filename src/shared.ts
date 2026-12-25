@@ -10,6 +10,15 @@ export type ModelSettings = {
   serviceTier?: string
   cyberAccessProgram?: typeof cyberAccessPrograms[number]
 }
+export function validModelSettings(value: unknown): value is ModelSettings | undefined {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false
+  return Object.entries(value).every(([key, setting]) => {
+    if (key === 'cyberAccessProgram') return setting === undefined || cyberAccessPrograms.includes(setting)
+    return (key === 'provider' || key === 'model' || key === 'effort' || key === 'serviceTier') &&
+      (setting === undefined || (typeof setting === 'string' && !!setting.trim()))
+  })
+}
 export type ModelOption = {
   model: string
   displayName: string
@@ -23,8 +32,22 @@ export type ModelCatalog = { defaults: ModelSettings; models: ModelOption[] }
 export function isManagedProvider(id: string) {
   return /^graphit_[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)
 }
-export type Provider = { id: string; name: string; baseUrl: string; model: string; hasApiKey: boolean }
-export type ProviderInput = Omit<Provider, 'id' | 'hasApiKey'> & { id?: string; apiKey?: string }
+export type CodexStatus = { installed: boolean; version?: string; signedIn?: boolean }
+export type Provider = {
+  id: string
+  name: string
+  baseUrl: string
+  model?: string // Legacy default for existing canvases.
+  hasApiKey: boolean
+  headerNames: string[]
+}
+export type ProviderInput = {
+  id?: string
+  name: string
+  baseUrl: string
+  apiKey?: string
+  headers?: { name: string; value?: string }[]
+}
 export type Step = {
   id: string
   title: string
@@ -106,13 +129,14 @@ export function canvasName(doc: CanvasDoc, docs: CanvasDoc[]) {
 export interface Graphit {
   load(): Promise<Library>
   chooseWorkspace(): Promise<{ project: Project; canvas: CanvasDoc } | null>
-  newCanvas(projectId: string): Promise<CanvasDoc>
+  newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
   setTabs(tabs: string[], activeId: string): Promise<void>
   interact?(canvasId: string): Promise<void>
   save(graph: Graph, canvasId: string): Promise<void>
   run(graph: Graph, canvasId: string, mode: RunMode): Promise<void>
   stop(canvasId: string): Promise<void>
-  listModels(projectId: string): Promise<ModelCatalog>
+  codexStatus(): Promise<CodexStatus>
+  listModels(projectId: string, provider?: string): Promise<ModelCatalog>
   listProviders(): Promise<Provider[]>
   saveProvider(input: ProviderInput): Promise<Provider[]>
   deleteProvider(id: string): Promise<Provider[]>

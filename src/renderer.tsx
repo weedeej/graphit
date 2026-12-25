@@ -205,7 +205,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
         )}
       </header>
       <div className="workspace-body">
-        <Canvas graph={graph} locked={busy} events={results} selection={selection}
+        <Canvas projectId={doc.projectId} graph={graph} locked={busy} events={results} selection={selection}
           unread={doc.unread} dismissAddition={dismissAddition}
           initialViewport={viewports.get(id)} fitRequest={fitRequest}
           onViewportChange={viewport => viewport ? viewports.set(id, viewport) : viewports.delete(id)}

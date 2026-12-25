@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
+import { lastModelSettings } from './model-preferences'
 import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
 import {
   type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
@@ -79,7 +80,7 @@ export function useWorkspace(initial: Library) {
     setChoosing(true)
     try {
       const result = projectId
-        ? { project: undefined, canvas: await window.graphit.newCanvas(projectId) }
+        ? { project: undefined, canvas: await window.graphit.newCanvas(projectId, lastModelSettings(projectId)) }
         : await window.graphit.chooseWorkspace()
       if (!result) return
       const { project, canvas } = result

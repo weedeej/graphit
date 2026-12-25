@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { chatPrompt, validRanges, type Draft } from './canvas-mentions'
-import { createChat, listModels, type Live } from './codex'
+import { codexStatus, createChat, listModels, type Live } from './codex'
 import { steerActivity } from './codex-activity'
 import { createResponder, type CodexAnswer } from './codex-request'
 import { checkGraph, validModelSettings } from './graph-store'
@@ -13,7 +13,8 @@ import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
 import { ProviderStore } from './providers'
 import { runGraph } from './runner'
-import type { Activity, Mention, Progress, PromptRequest, PromptSource, RunMode, SteerTarget } from './shared'
+import { isManagedProvider, type Activity, type Mention, type Progress, type PromptRequest,
+  type PromptSource, type RunMode, type SteerTarget } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
 declare const GRAPHIT_SOURCE_ROOT: string
@@ -108,7 +109,10 @@ function openCanvas() {
       choosing = false
     }
   })
-  handle('new-canvas', projectId => store.newCanvas(projectId))
+  handle('new-canvas', (projectId, settings) => {
+    if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
+    return store.newCanvas(projectId, settings)
+  })
   handle('set-tabs', (tabs, activeId) => store.setTabs(tabs, activeId))
   handle('interact', id => store.interact(id))
   handle('save', (graph, id) => {
@@ -231,9 +235,12 @@ function openCanvas() {
   handle('list-providers', () => providers.list())
   handle('save-provider', input => providers.save(input))
   handle('delete-provider', id => providers.delete(id))
-  handle('list-models', projectId => {
+  handle('codex-status', () => codexStatus())
+  handle('list-models', (projectId, provider) => {
     checkProjectId(projectId)
-    return listModels(store.projectFolder(projectId))
+    const folder = store.projectFolder(projectId)
+    if (provider !== undefined && (typeof provider !== 'string' || !provider.trim())) throw new Error('Invalid provider.')
+    return provider && isManagedProvider(provider) ? providers.listModels(provider) : listModels(folder, provider)
   })
 
   const chats = new Map<string, {

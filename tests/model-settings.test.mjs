@@ -36,6 +36,7 @@ async function editor(t) {
   await page.goto(new URL('../dist/index.html', import.meta.url).href)
   await page.evaluate(catalog => {
     window.graphit.listProviders = async () => []
+    window.graphit.codexStatus = async () => ({ installed: true, signedIn: true })
     window.graphit.listModels = async projectId => {
       if (projectId !== 'project') throw new Error('Unknown project')
       if (window.offline) throw new Error('Model service offline')
@@ -67,10 +68,10 @@ async function editor(t) {
 test('provider edits keep keys private, support clearing a key and confirm deletion', async t => {
   const { page, button } = await editor(t)
   await page.evaluate(() => {
-    let provider = { id: 'local', name: 'Local', baseUrl: 'http://localhost/v1', model: 'test-model', hasApiKey: true }
+    let provider = { id: 'local', name: 'Local', baseUrl: 'http://localhost/v1', headerNames: [], hasApiKey: true }
     window.graphit.listProviders = async () => [provider]
-    window.graphit.saveProvider = async ({ apiKey, ...input }) => {
-      provider = { ...input, hasApiKey: apiKey === undefined ? provider.hasApiKey : !!apiKey }
+    window.graphit.saveProvider = async ({ apiKey, headers, ...input }) => {
+      provider = { ...input, headerNames: headers.map(item => item.name), hasApiKey: apiKey === undefined ? provider.hasApiKey : !!apiKey }
       return [provider]
     }
     window.graphit.deleteProvider = async id => id === provider.id ? [] : [provider]
@@ -104,20 +105,29 @@ test('saved providers work in nodes and Quick Chat alongside named Codex provide
   const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
   await page.evaluate(provider => {
     window.graphit.listProviders = async () => [
-      { id: provider, name: 'Local', baseUrl: 'http://localhost/v1', model: 'test-model', hasApiKey: true },
+      { id: provider, name: 'Local', baseUrl: 'http://localhost/v1', headerNames: [], model: 'test-model', hasApiKey: true },
     ]
+    const defaults = window.graphit.listModels
+    window.graphit.listModels = async (project, id) => {
+      if (!id) return defaults(project)
+      const local = id === provider
+      const choices = local ? ['test-model', 'override'] : id === 'configured' ? ['codex-model'] : []
+      return { defaults: local ? { model: 'test-model' } : {},
+        models: choices.map(model => ({ model, displayName: model })) }
+    }
   }, provider)
   await button('Draft').click()
   await button('Model settings').click()
   await field('Provider').selectOption({ label: 'Local' })
-  const model = page.getByLabel('Model ID', { exact: true })
-  assert.equal(await model.getAttribute('placeholder'), 'test-model')
+  const model = field('Model')
+  assert.equal(await model.inputValue(), 'test-model')
   assert.deepEqual(await saved('draft'), { provider })
-  await model.fill('override')
+  await model.selectOption('override')
   assert.deepEqual(await saved('draft'), { provider, model: 'override' })
   await field('Provider').selectOption({ label: 'Named Codex provider' })
   await page.getByLabel('Responses provider ID').fill('configured')
-  await model.fill('codex-model')
+  await button('List models').click()
+  await model.selectOption('codex-model')
   assert.deepEqual(await saved('draft'), { provider: 'configured', model: 'codex-model' })
   await button('Reset').click()
   assert.equal(await saved('draft'), undefined)
@@ -125,16 +135,48 @@ test('saved providers work in nodes and Quick Chat alongside named Codex provide
   await button('Close').click()
   await button('Quick Chat for Example').click()
   await button('Model settings').click()
+  assert.equal(await field('Provider').inputValue(), '')
   await field('Provider').selectOption({ label: 'Local' })
+  await model.selectOption('override')
   await page.keyboard.press('Escape')
   const input = page.getByRole('textbox', { name: 'Message' })
   await input.fill('Hello')
   await input.press('Enter')
   await page.getByRole('log').getByText('Received Hello').waitFor()
-  assert.deepEqual(await page.evaluate(() => window.sent), { provider })
+  assert.deepEqual(await page.evaluate(() => window.sent), { provider, model: 'override' })
+  await button('Close chat').click()
+  await button('Add node').click()
+  assert.deepEqual(await page.evaluate(() => window.saved.nodes.at(-1).modelSettings), { provider, model: 'override' })
+  assert.equal(await saved('draft'), undefined)
 })
 
-test('Quick Chat sends its model settings after minimizing and forgets them on close', async t => {
+test('a legacy provider with one model carries its selection into new chats without changing the original node', async t => {
+  const { page, button, field, saved } = await editor(t)
+  const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
+  await page.evaluate(provider => {
+    const model = 'legacy-model'
+    window.graphit.listProviders = async () => [{ id: provider, name: 'Legacy', model }]
+    const defaults = window.graphit.listModels
+    window.graphit.listModels = async (project, id) => id === provider
+      ? { defaults: { model }, models: [{ model, displayName: model }] }
+      : defaults(project)
+  }, provider)
+  await button('Draft').click()
+  await button('Model settings').click()
+  await field('Provider').selectOption({ label: 'Legacy' })
+  assert.equal(await field('Model').inputValue(), 'legacy-model')
+  await page.keyboard.press('Escape')
+  await button('Close').click()
+  await button('Quick Chat for Example').click()
+  const input = page.getByRole('textbox', { name: 'Message' })
+  await input.fill('Hello')
+  await input.press('Enter')
+  await page.getByRole('log').getByText('Received Hello').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent), { provider, model: 'legacy-model' })
+  assert.deepEqual(await saved('draft'), { provider })
+})
+
+test('Quick Chat keeps settings after minimizing and reuses them in the next chat', async t => {
   const { page, button, configure } = await editor(t)
   const launch = button('Quick Chat for Example')
   await launch.click()
@@ -152,7 +194,31 @@ test('Quick Chat sends its model settings after minimizing and forgets them on c
   await input.fill('Fresh')
   await input.press('Enter')
   await page.getByRole('log').getByText('Received Fresh').waitFor()
-  assert.deepEqual(await page.evaluate(() => window.sent ?? {}), {})
+  assert.deepEqual(await page.evaluate(() => window.sent), settings)
+})
+
+test('new chats inherit the last complete node selection even if another model list fails', async t => {
+  const { page, button, field, configure } = await editor(t)
+  await page.evaluate(() => {
+    window.graphit.listProviders = async () => [
+      { id: 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22', name: 'Offline' },
+    ]
+  })
+  await button('Draft').click()
+  await configure()
+  await button('Model settings').click()
+  await page.evaluate(() => { window.offline = true })
+  await field('Provider').selectOption({ label: 'Offline' })
+  await page.getByRole('alert').filter({ hasText: 'Model service offline' }).waitFor()
+  assert.equal(await field('Model').count(), 0)
+  await page.keyboard.press('Escape')
+  await button('Close').click()
+  await button('Quick Chat for Example').click()
+  const input = page.getByRole('textbox', { name: 'Message' })
+  await input.fill('Hello')
+  await input.press('Enter')
+  await page.getByRole('log').getByText('Received Hello').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent), settings)
 })
 
 test('nodes save independent model settings and drop unsupported choices when switching models', async t => {

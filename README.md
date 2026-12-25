@@ -10,7 +10,7 @@ Switch canvases by clicking a tab or a canvas in the sidebar. Closing a tab leav
 
 Type `@` in a node title, its instructions or Quick Chat and select a canvas. The agent can check live progress on that canvas and steer its running nodes. In Quick Chat, select the canvas in each message that needs this access.
 
-Click the gear in the header of Quick Chat or a runnable node to choose **Model**, **Reasoning**, **Speed mode** and **Cyber access**. Codex supplies the available choices and defaults for the project. Graphit saves each node's settings with its canvas. Quick Chat keeps its settings until you close the chat.
+Click the gear in Quick Chat or a runnable node to choose a **Provider** and **Model**. Codex also offers **Reasoning**, **Speed mode** and **Cyber access** where supported. Graphit remembers the last selection for new chats and nodes in the same project, including the Start Node on a new canvas. Existing nodes keep their own settings. Choose **Reset** to restore the project defaults and clear the remembered selection.
 
 ## Run a graph
 
@@ -55,12 +55,13 @@ If Windows has locked the running app, packaging leaves that build untouched and
 
 ## OpenAI-compatible providers
 
-Graphit uses the installed Codex CLI. Choose an endpoint that supports the OpenAI Responses API, streaming, tool calls and structured results for runnable nodes. Chat Completions-only endpoints are unsupported. The selected provider receives task context. Codex continues to handle tools and approvals.
+Graphit uses the installed Codex CLI. Choose a provider that supports OpenAI model listing (`GET /models`) and the Responses API (`POST /responses`) with streaming, tool calls and structured results for runnable nodes. The selected provider receives task context. Codex continues to handle tools and approvals.
 
-1. Open **Settings** from the gear at the right end of the tab bar and choose **Add provider**.
-2. Enter a name, the API base URL (for example, `http://127.0.0.1:1234/v1`, without `/responses`), a model ID and an API key if required. Click **Save**.
-3. Open **Model settings** in a node or Quick Chat and choose the saved **Provider**. Leave **Model ID** blank to use the provider’s saved model or enter an override. Start a new Quick Chat to switch providers after sending a message.
+1. Open **Settings** from the gear at the right end of the tab bar. **Providers** shows the Codex CLI status and saved providers.
+2. Choose **Add provider**. Enter a name and the API base URL (for example, `http://127.0.0.1:1234/v1`, without `/responses`).
+3. For Bearer authentication, enter the key in **API key**. If your provider expects the key in a header such as `X-API-Key`, leave **API key** blank and use **Add header** to enter the header name and its full value. Graphit sends these credentials for model discovery and model requests. Click **Save**.
+4. Open **Model settings** in a node or Quick Chat, choose the saved **Provider**, then select a **Model** from its list. Start a new Quick Chat to switch providers after sending a message.
 
-Click a provider in **Settings** to edit or delete it. Graphit encrypts saved keys locally and keeps them separate from canvases. Leave the key blank when editing to keep it, or select **Clear saved API key** to remove it. Changing the URL’s origin requires entering a new key or clearing the saved one.
+Click a provider in **Settings** to edit or delete it. Graphit encrypts saved keys and header values locally and keeps them separate from canvases. Leave a saved value blank to keep it. Use **Clear saved API key** or **Remove header** to remove credentials. If the URL’s origin changes, re-enter or remove saved credentials.
 
-To use a provider already defined in `~/.codex/config.toml`, choose **Named Codex provider** and enter its provider ID and model ID. **Default (Codex config)** restores the project’s usual provider.
+To use a provider defined in `~/.codex/config.toml`, choose **Named Codex provider**, enter its provider ID, click **List models** and select a model. Codex’s catalog can show built-in models for providers configured only in Codex. To fetch the provider’s live `/models` list, add it under **Settings → Providers** and select the saved provider in **Model settings**. **Default (Codex config)** restores the project’s usual provider.

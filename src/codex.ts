@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { delimiter, isAbsolute, join, relative } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -9,7 +9,7 @@ import type { CodexResponder } from './codex-request'
 import { canvasTools, type CanvasCall, type Steer } from './live-canvases'
 import type { ResolveProvider } from './providers'
 import { additionKey, cyberAccessPrograms, isManagedProvider, type Activity, type Addition, type ChatProgress,
-  type ModelCatalog, type ModelOption, type ModelSettings } from './shared'
+  type CodexStatus, type ModelCatalog, type ModelOption, type ModelSettings } from './shared'
 
 declare const GRAPHIT_SOURCE_ROOT: string
 
@@ -31,6 +31,24 @@ function executable() {
   }
   // An unqualified executable could resolve to a file in the selected folder.
   throw new Error('Cannot find Codex CLI. Install @openai/codex or set GRAPHIT_CODEX to the native executable.')
+}
+
+// The login command can print part of the saved key. Only expose its status.
+export async function codexStatus(): Promise<CodexStatus> {
+  const probe = (args: string[]) => new Promise<{ ok: boolean; stdout: string; stderr: string }>(resolve => {
+    execFile(executable(), args, { windowsHide: true }, (error, stdout, stderr) => {
+      resolve({ ok: !error, stdout, stderr })
+    })
+  })
+  const binary = await probe(['--version']).catch(() => undefined)
+  if (!binary?.ok) return { installed: false }
+  const version = /^codex-cli\s+([\d.]+(?:-[\w.-]+)?)/m.exec(binary.stdout)?.[1]
+  if (!version) return { installed: false }
+  const status: CodexStatus = { installed: true, version }
+  const login = await probe(['login', 'status']).catch(() => undefined)
+  if (login?.ok) status.signedIn = true
+  else if (login && /^Not logged in\s*$/im.test(login.stderr + '\n' + login.stdout)) status.signedIn = false
+  return status
 }
 
 const outputSchema = {
@@ -240,7 +258,7 @@ function modelOption(item: CatalogModel): ModelOption {
 }
 
 // Read only the selected project's picker data. Never send its full config to the renderer.
-export async function listModels(cwd: string): Promise<ModelCatalog> {
+export async function listModels(cwd: string, provider?: string): Promise<ModelCatalog> {
   const server = openServer(cwd)
   try {
     const defaults: ModelSettings = {}
@@ -253,7 +271,8 @@ export async function listModels(cwd: string): Promise<ModelCatalog> {
         continue
       }
       if (id === 'initialize') {
-        server.request('config/read', { cwd })
+        if (provider) nextPage = modelPages(server, provider)
+        else server.request('config/read', { cwd })
       } else if (id === 'config/read') {
         const { model, model_provider, model_reasoning_effort, service_tier } = result.config
         if (model) defaults.model = model
@@ -343,7 +362,17 @@ function openSession(
     closed = reason instanceof Error ? reason :
       new Error(kind === 'node' ? 'Codex CLI closed before finishing this node.' : 'Codex chat closed.')
     // A gateway may echo the rejected credential in an HTTP error.
-    if (provider?.apiKey) closed = new Error(closed.message.replaceAll(provider.apiKey, '[redacted]'))
+    if (provider) {
+      const secrets = Object.entries(provider.headers ?? {}).flatMap(([name, value]) => {
+        // Some servers echo only the credential following the auth scheme.
+        const credential = name.toLowerCase() === 'authorization' && /^\S+\s+(.+)$/.exec(value)?.[1]
+        return credential ? [value, credential] : [value]
+      })
+      if (provider.apiKey) secrets.push(provider.apiKey)
+      for (const secret of secrets.sort((a, b) => b.length - a.length)) {
+        if (secret && closed.message.includes(secret)) closed = new Error(closed.message.replaceAll(secret, '[redacted]'))
+      }
+    }
     signal.removeEventListener('abort', stop)
     turn?.unregister?.()
     turn?.reject(closed)
@@ -441,7 +470,7 @@ function openSession(
           // Thread-scoped overrides travel over stdin. No global config, process arguments or shell environment.
           const config = provider && modelProvider ? { model_providers: {
             [modelProvider]: { name: provider.name, base_url: provider.baseUrl, wire_api: 'responses',
-              experimental_bearer_token: provider.apiKey },
+              experimental_bearer_token: provider.apiKey, http_headers: provider.headers },
           } } : undefined
           request('thread/start', { cwd, ephemeral: true, dynamicTools, config, modelProvider,
             model: modelProvider ? turn?.settings.model : undefined })
@@ -526,7 +555,7 @@ function openSession(
         provider = selected
         settings = { ...settings, model: settings.model ?? provider.model }
       }
-      if (settings.provider && !settings.model?.trim()) throw new Error('Enter a model ID for the custom provider.')
+      if (settings.provider && !settings.model?.trim()) throw new Error('Choose a model in Model settings.')
       const input = [message]
       if (kind === 'node') input.push('\n\n' + guidance + instructions)
       else if (!threadId && guidance) input.push('\n\n' + guidance)

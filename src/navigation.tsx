@@ -8,10 +8,11 @@ import { Status } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
 import { interactionTime, minute } from './interaction-time'
+import { lastModelSettings } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { ActivityEntry } from './panels'
 import { ProviderSettings } from './provider-settings'
-import { canvasName, type Activity, type ModelSettings, type Project } from './shared'
+import { canvasName, type Activity, type Project } from './shared'
 import { message, type Document, type Workspace } from './workspace'
 
 export function folderName(folder: string) {
@@ -86,7 +87,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
   const label = folderName(project.folder)
   const [turns, setTurns] = useState<ChatTurn[]>([])
   const [composer, setComposer] = useState<ComposerState>()
-  const [modelSettings, setModelSettings] = useState<ModelSettings>()
+  const [modelSettings, setModelSettings] = useState(() => lastModelSettings(project.id))
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
   const runningTool = waiting && current.activity.findLast(item => item.kind === 'tool' && item.status === 'running')

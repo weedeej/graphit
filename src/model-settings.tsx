@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { ChevronDown, Settings } from 'lucide-react'
+import { rememberModelSettings } from './model-preferences'
 import { isManagedProvider, type ModelCatalog, type ModelSettings, type Provider } from './shared'
 import { message } from './workspace'
 import './model-settings.css'
@@ -76,40 +77,75 @@ function SettingsFields({ value, onChange, catalog }: Pick<SettingsProps, 'value
   )
 }
 
-function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
-  const [providers, setProviders] = useState<Provider[]>()
-  const [providerError, setProviderError] = useState('')
-  const [named, setNamed] = useState(false)
-  const managed = value?.provider && isManagedProvider(value.provider)
-  const selected = providers?.find(provider => provider.id === value?.provider)
-  const manual = named || (!!value?.provider && !managed)
+function ModelList({ projectId, value, onChange, rememberDefault }: SettingsProps & { rememberDefault: boolean }) {
+  const provider = value?.provider
   const [catalog, setCatalog] = useState<ModelCatalog>()
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
-    window.graphit.listProviders().then(setProviders).catch(e => setProviderError(message(e)))
-  }, [])
-  useEffect(() => {
     let active = true
-    window.graphit.listModels(projectId).then(result => {
+    window.graphit.listModels(projectId, provider).then(result => {
       if (!active) return
-      if (result.models.length) setCatalog(result)
-      else setError('No models available.')
+      if (!result.models.length) return setError('No models available.')
+      // Legacy providers can already have a valid selection without a Model change event.
+      const model = result.defaults.model
+      if (rememberDefault && provider && model && result.models.some(item => item.model === model)) {
+        rememberModelSettings(projectId, { provider, model })
+      }
+      setCatalog(result)
     }).catch(e => { if (active) setError(message(e)) })
     return () => { active = false }
-  }, [projectId, attempt])
+  }, [projectId, provider, attempt, rememberDefault])
+
+  if (error) return <>
+    <div role="alert">{error}</div>
+    <button type="button" onClick={() => { setError(''); setAttempt(n => n + 1) }}>Retry</button>
+  </>
+  if (!catalog) return <div role="status">Loading models…</div>
+  if (!provider) return <SettingsFields catalog={catalog} value={value} onChange={onChange} />
+  const current = value?.model ?? (isManagedProvider(provider) ? catalog.defaults.model : undefined)
+  return (
+    <label>Model
+      <select value={current ?? ''} onChange={event => onChange({ provider, model: event.target.value })}>
+        {!current && <option value="" disabled>Select model</option>}
+        {current && !catalog.models.some(item => item.model === current) &&
+          <option value={current} disabled>{current}</option>}
+        {catalog.models.map(({ model, displayName }) => <option key={model} value={model}>{displayName}</option>)}
+      </select>
+      <ChevronDown />
+    </label>
+  )
+}
+
+function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
+  const [providers, setProviders] = useState<Provider[]>()
+  const [providerError, setProviderError] = useState('')
+  const managed = value?.provider && isManagedProvider(value.provider)
+  const selected = providers?.find(provider => provider.id === value?.provider)
+  const [named, setNamed] = useState(managed ? undefined : value?.provider)
+  const [picked, setPicked] = useState<string>()
+  const manual = named !== undefined
+  useEffect(() => {
+    window.graphit.listProviders().then(setProviders).catch(e => setProviderError(message(e)))
+  }, [])
+
+  function update(next?: ModelSettings) {
+    rememberModelSettings(projectId, next)
+    onChange(next)
+  }
 
   return (
     <>
       <div className="model-settings-head">
         <strong>Model settings</strong>
-        <button type="button" disabled={!value && !manual} onClick={() => { setNamed(false); onChange(undefined) }}>Reset</button>
+        <button type="button" disabled={!value && !manual} onClick={() => { setNamed(undefined); update() }}>Reset</button>
       </div>
       <label>Provider
         <select value={manual ? 'manual' : value?.provider ?? ''} onChange={event => {
           const id = event.target.value
-          setNamed(id === 'manual')
-          onChange(id && id !== 'manual' ? { provider: id } : undefined)
+          setPicked(id)
+          setNamed(id === 'manual' ? '' : undefined)
+          if (id !== 'manual') update(id ? { provider: id } : undefined)
         }}>
           <option value="">Default (Codex config)</option>
           {managed && !selected && <option value={value?.provider} disabled>
@@ -122,20 +158,12 @@ function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
       </label>
       {providerError && <div role="alert">{providerError}</div>}
       {manual && <label>Responses provider ID
-        <input value={value?.provider ?? ''}
-          onChange={event => {
-            const provider = event.target.value
-            onChange(provider ? { provider, model: value?.provider ? value.model : undefined } : undefined)
-          }} />
+        <input value={named} onChange={event => setNamed(event.target.value)} />
       </label>}
-      {value?.provider ? <label>Model ID
-        <input value={value.model ?? ''} placeholder={selected?.model ?? 'Provider model ID'}
-          onChange={event => onChange({ provider: value.provider, model: event.target.value || undefined })} />
-      </label> : manual ? null : catalog ? <SettingsFields catalog={catalog} value={value} onChange={onChange} />
-        : error ? <>
-          <div role="alert">{error}</div>
-          <button type="button" onClick={() => { setError(''); setAttempt(n => n + 1) }}>Retry</button>
-        </> : <div role="status">Loading models…</div>}
+      {manual && named.trim() !== value?.provider
+        ? <button type="button" disabled={!named.trim()} onClick={() => update({ provider: named.trim() })}>List models</button>
+        : <ModelList key={value?.provider ?? ''} projectId={projectId} value={value} onChange={update}
+          rememberDefault={!!managed && picked === value?.provider} />}
     </>
   )
 }

@@ -10,6 +10,7 @@ import {
 import type { Edge, Graph, Progress, Step } from './shared'
 import { executionOrder, runOrder, startNodeId } from './plan'
 import { arrangeGraph, width, height } from './layout'
+import { lastModelSettings } from './model-preferences'
 
 const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
 const minZoom = 0.1
@@ -106,6 +107,7 @@ function fittedViewport(nodes: TaskNode[], w: number, h: number): Viewport {
 }
 
 type Props = {
+  projectId: string
   graph: Graph
   events: Map<string, Progress>
   unread: ReadonlySet<string>
@@ -137,7 +139,7 @@ function ZoomControls({ onAdjust, onFit }: { onAdjust: () => void; onFit: () => 
   )
 }
 
-export function Canvas({ graph, events, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
+export function Canvas({ projectId, graph, events, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
   initialViewport, onViewportChange, fitRequest }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const panelWidth = useStore(state => state.width)
@@ -277,7 +279,9 @@ export function Canvas({ graph, events, unread, dismissAddition, locked, selecti
       pos.y += height + 36
     }
     const id = crypto.randomUUID()
-    const step = { id, title: '', instruction: '', x: Math.round(pos.x), y: Math.round(pos.y) }
+    const step: Step = { id, title: '', instruction: '', x: Math.round(pos.x), y: Math.round(pos.y) }
+    const settings = lastModelSettings(projectId)
+    if (settings) step.modelSettings = settings
     const edges = [...graph.edges]
     if (port) edges.push(port.outgoing ? { source: port.id, target: id } : { source: id, target: port.id })
     edit({ ...graph, nodes: [...graph.nodes, step], edges, startId: startId ?? id })

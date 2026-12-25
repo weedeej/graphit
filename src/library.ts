@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
 import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
 import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
-import { example, type Activity, type CanvasDoc, type Graph, type Library, type Progress, type RunMode } from './shared'
+import { example, type Activity, type CanvasDoc, type Graph, type Library, type ModelSettings, type Progress, type RunMode } from './shared'
 
 function readOptional(path: string): unknown {
   try {
@@ -152,8 +152,9 @@ export class LibraryStore {
     return { project, canvas }
   }
 
-  newCanvas(projectId: unknown) {
+  newCanvas(projectId: unknown, modelSettings?: ModelSettings) {
     const canvas = createCanvas(this.project(projectId).id)
+    if (modelSettings) canvas.graph.nodes[0].modelSettings = modelSettings
     this.write(canvas)
     this.saveIndex({
       ...this.data, canvases: [...this.data.canvases, canvas],

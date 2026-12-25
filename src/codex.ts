@@ -2,11 +2,13 @@ import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { delimiter, isAbsolute, join, relative } from 'node:path'
 import { createInterface } from 'node:readline'
+import { isDeepStrictEqual } from 'node:util'
 import { version } from '../package.json'
 import { activityFeed, chatFeed } from './codex-activity'
 import type { CodexResponder } from './codex-request'
 import { canvasTools, type CanvasCall, type Steer } from './live-canvases'
-import { additionKey, cyberAccessPrograms, type Activity, type Addition, type ChatProgress,
+import type { ResolveProvider } from './providers'
+import { additionKey, cyberAccessPrograms, isManagedProvider, type Activity, type Addition, type ChatProgress,
   type ModelCatalog, type ModelOption, type ModelSettings } from './shared'
 
 declare const GRAPHIT_SOURCE_ROOT: string
@@ -285,8 +287,9 @@ export async function runNode(
   onActivity?: (activity: Omit<Activity, 'nodeId'>) => void,
   settings?: ModelSettings,
   live?: Live,
+  resolveProvider?: ResolveProvider,
 ): Promise<Result> {
-  const session = openSession(cwd, signal, respond, 'node')
+  const session = openSession(cwd, signal, respond, 'node', resolveProvider)
   try {
     return parseResult(await session.send(prompt, onActivity && activityFeed(onActivity), settings, live))
   } finally {
@@ -296,8 +299,9 @@ export async function runNode(
 
 export function createChat(
   cwd: string, signal: AbortSignal, respond: CodexResponder, onProgress?: (event: ChatProgress) => void,
+  resolveProvider?: ResolveProvider,
 ) {
-  const { send } = openSession(cwd, signal, respond, 'chat')
+  const { send } = openSession(cwd, signal, respond, 'chat', resolveProvider)
   return {
     send: (message: string, settings?: ModelSettings, live?: Live) =>
       send(message, chatFeed(onProgress), settings, live),
@@ -309,6 +313,7 @@ type Feed = ReturnType<typeof activityFeed> | ReturnType<typeof chatFeed>
 // Each node or chat owns one ephemeral thread and its subagents on a dedicated app server.
 function openSession(
   cwd: string, signal: AbortSignal, respond: CodexResponder, kind: 'node' | 'chat',
+  resolveProvider?: ResolveProvider,
 ) {
   signal.throwIfAborted()
   const guidance = prototypeGuidance(cwd)
@@ -320,6 +325,7 @@ function openSession(
   let initial: Session
   let effortPage: ReturnType<typeof modelPages> | undefined
   let previous: ModelSettings = {}
+  let provider: ReturnType<ResolveProvider> | undefined
   let turn: {
     id?: string
     notify?: Feed
@@ -336,6 +342,8 @@ function openSession(
     if (closed) return
     closed = reason instanceof Error ? reason :
       new Error(kind === 'node' ? 'Codex CLI closed before finishing this node.' : 'Codex chat closed.')
+    // A gateway may echo the rejected credential in an HTTP error.
+    if (provider?.apiKey) closed = new Error(closed.message.replaceAll(provider.apiKey, '[redacted]'))
     signal.removeEventListener('abort', stop)
     turn?.unregister?.()
     turn?.reject(closed)
@@ -429,9 +437,19 @@ function openSession(
         if (id === 'initialize') {
           // A user can mention a canvas mid-turn. Calls still require a grant on this turn.
           const dynamicTools = kind === 'chat' || turn?.live ? canvasTools : undefined
-          request('thread/start', { cwd, ephemeral: true, dynamicTools })
+          const modelProvider = turn?.settings.provider
+          // Thread-scoped overrides travel over stdin. No global config, process arguments or shell environment.
+          const config = provider && modelProvider ? { model_providers: {
+            [modelProvider]: { name: provider.name, base_url: provider.baseUrl, wire_api: 'responses',
+              experimental_bearer_token: provider.apiKey },
+          } } : undefined
+          request('thread/start', { cwd, ephemeral: true, dynamicTools, config, modelProvider,
+            model: modelProvider ? turn?.settings.model : undefined })
         } else if (id === 'thread/start') {
           const session: Session = result
+          if (provider && session.modelProvider !== turn?.settings.provider) {
+            throw new Error('Codex could not use the selected provider.')
+          }
           if (relative(cwd, session.cwd)) throw new Error('Codex could not use the selected folder at ' + cwd)
           if (guidance && !session.instructionSources?.some(path => !relative(join(cwd, 'AGENTS.md'), path))) {
             throw new Error('Codex could not load workspace instructions from ' + join(cwd, 'AGENTS.md'))
@@ -496,6 +514,19 @@ function openSession(
     return new Promise<string>((resolve, reject) => {
       if (closed) throw closed
       if (turn) throw new Error('A Codex turn is already running.')
+      if (threadId && settings.provider !== previous.provider) {
+        throw new Error('Start a new Quick Chat to change model providers.')
+      }
+      if (settings.provider && isManagedProvider(settings.provider)) {
+        if (!resolveProvider) throw new Error('Provider unavailable.')
+        const selected = resolveProvider(settings.provider)
+        if (threadId && !isDeepStrictEqual(provider, selected)) {
+          throw new Error('Start a new Quick Chat to use updated provider settings.')
+        }
+        provider = selected
+        settings = { ...settings, model: settings.model ?? provider.model }
+      }
+      if (settings.provider && !settings.model?.trim()) throw new Error('Enter a model ID for the custom provider.')
       const input = [message]
       if (kind === 'node') input.push('\n\n' + guidance + instructions)
       else if (!threadId && guidance) input.push('\n\n' + guidance)

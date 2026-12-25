@@ -4,6 +4,7 @@ export type Addition = { title: string; description: string }
 export type Mention = { id: string; nodeId?: string; start: number; end: number }
 export const cyberAccessPrograms = ['standard', 'daybreakBlue', 'daybreakRed'] as const
 export type ModelSettings = {
+  provider?: string
   model?: string
   effort?: string
   serviceTier?: string
@@ -19,6 +20,11 @@ export type ModelOption = {
   cyber: NonNullable<ModelSettings['cyberAccessProgram']>[]
 }
 export type ModelCatalog = { defaults: ModelSettings; models: ModelOption[] }
+export function isManagedProvider(id: string) {
+  return /^graphit_[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)
+}
+export type Provider = { id: string; name: string; baseUrl: string; model: string; hasApiKey: boolean }
+export type ProviderInput = Omit<Provider, 'id' | 'hasApiKey'> & { id?: string; apiKey?: string }
 export type Step = {
   id: string
   title: string
@@ -107,6 +113,9 @@ export interface Graphit {
   run(graph: Graph, canvasId: string, mode: RunMode): Promise<void>
   stop(canvasId: string): Promise<void>
   listModels(projectId: string): Promise<ModelCatalog>
+  listProviders(): Promise<Provider[]>
+  saveProvider(input: ProviderInput): Promise<Provider[]>
+  deleteProvider(id: string): Promise<Provider[]>
   sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[]): Promise<string>
   closeChat(chatId: string): Promise<void>
   steer(steerId: string, message: string, mentions?: Mention[]): Promise<void>

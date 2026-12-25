@@ -150,3 +150,41 @@ test('a chat without configured reasoning restores the model default after an ov
   assert.equal(turns[1].model, 'base')
   assert.equal(turns[1].effort, 'medium')
 })
+
+test('managed chats use provider defaults, support model overrides and reject stale credentials', async t => {
+  const provider = 'graphit_5c96168e-fb68-4fd4-8f04-175ec93306b0'
+  const saved = { name: 'Gateway', model: 'local', baseUrl: 'https://example.com/v1', apiKey: 'dummy-secret' }
+  const { turns } = appServer(t, {
+    'thread/start': ({ modelProvider }) => ({ result: { cwd, thread: { id: 'root' }, modelProvider } }),
+  })
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const chat = createChat(cwd, controller.signal, respond, undefined, () => ({ ...saved }))
+  await chat.send('Hello', { provider })
+  await chat.send('Next', { provider, model: 'other' })
+  await chat.send('Default', { provider })
+  saved.apiKey = 'replacement'
+  await assert.rejects(chat.send('Again', { provider }), /new Quick Chat/)
+  assert.deepEqual(turns.map(turn => turn.model), ['local', 'other', 'local'])
+})
+
+test('provider errors redact the saved key before reaching the chat', async t => {
+  const provider = 'graphit_5c96168e-fb68-4fd4-8f04-175ec93306b0'
+  const apiKey = 'dummy-secret'
+  appServer(t, { 'thread/start': () => ({ error: { message: 'Rejected: ' + apiKey } }) })
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const chat = createChat(cwd, controller.signal, respond, undefined,
+    () => ({ name: 'Gateway', model: 'local', baseUrl: 'https://example.com/v1', apiKey }))
+  await assert.rejects(chat.send('Hello', { provider }), { message: 'Rejected: [redacted]' })
+})
+
+test('existing named Codex providers keep using Codex configuration', async t => {
+  const { threads } = appServer(t)
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const chat = createChat(cwd, controller.signal, respond)
+  assert.equal(await chat.send('Hello', { provider: 'graphit_local', model: 'local' }), 'Reply')
+  assert.equal(threads[0].modelProvider, 'graphit_local')
+  assert.equal(threads[0].config, undefined)
+})

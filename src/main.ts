@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -11,6 +11,7 @@ import { createResponder, type CodexAnswer } from './codex-request'
 import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
+import { ProviderStore } from './providers'
 import { runGraph } from './runner'
 import type { Activity, Mention, Progress, PromptRequest, PromptSource, RunMode, SteerTarget } from './shared'
 
@@ -68,6 +69,7 @@ function openCanvas() {
   })
 
   let store: LibraryStore
+  const providers = new ProviderStore(userData, safeStorage)
   const live = new LiveCanvases(() => store.data.canvases, logSteer)
   let choosing = false
   const runs = new Map<string, AbortController>()
@@ -217,7 +219,8 @@ function openCanvas() {
         projectId, canvases: store.data.canvases,
         live: (nodeId: string, mentions: Mention[]) => liveTurn(projectId, { canvasId, nodeId }, mentions),
       }
-      await runGraph(graph, folder, emit, controller.signal, respond, { mode, progress, onActivity, mentionContext })
+      await runGraph(graph, folder, emit, controller.signal, respond,
+        { mode, progress, onActivity, mentionContext, resolveProvider: providers.resolve })
     } finally {
       controller.abort()
       runs.delete(canvasId)
@@ -225,6 +228,9 @@ function openCanvas() {
     }
   })
   handle('stop', id => runs.get(store.canvas(id).id)?.abort())
+  handle('list-providers', () => providers.list())
+  handle('save-provider', input => providers.save(input))
+  handle('delete-provider', id => providers.delete(id))
   handle('list-models', projectId => {
     checkProjectId(projectId)
     return listModels(store.projectFolder(projectId))
@@ -263,7 +269,7 @@ function openCanvas() {
         chat = {
           projectId, controller, busy: false,
           session: createChat(folder, controller.signal, responder({ chatId }, controller.signal),
-            event => send('chat-progress', event, chatId)),
+            event => send('chat-progress', event, chatId), providers.resolve),
         }
         chats.set(chatId, chat)
       }

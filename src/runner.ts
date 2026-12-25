@@ -2,9 +2,11 @@ import { resolveMentions } from './canvas-mentions'
 import { runNode, type Live } from './codex'
 import type { CodexResponder } from './codex-request'
 import { prepareRun } from './plan'
+import type { ResolveProvider } from './providers'
 import type { Activity, CanvasDoc, Graph, Mention, Progress, RunMode, Step } from './shared'
 
 type Options = {
+  resolveProvider?: ResolveProvider
   mode?: RunMode
   progress?: Progress[]
   onActivity?: (event: Activity) => void
@@ -28,7 +30,7 @@ export async function runGraph(
   emit: (event: Progress) => void,
   signal: AbortSignal,
   respond: CodexResponder,
-  { mode = 'run', progress = [], onActivity, mentionContext }: Options = {},
+  { mode = 'run', progress = [], onActivity, mentionContext, resolveProvider }: Options = {},
 ): Promise<void> {
   const { tasks, order, parents, pending, retained } = prepareRun(graph, progress, mode)
   const userNodes = tasks.map(({ id, title, instruction }) => {
@@ -84,7 +86,7 @@ export async function runGraph(
     try {
       const live = mentionContext?.live(nodeId, [...(node.mentions?.title ?? []), ...(node.mentions?.instruction ?? [])])
       const result = await runNode(workspace, prompt, signal, respond,
-        onActivity && (activity => onActivity({ ...activity, nodeId })), node.modelSettings, live)
+        onActivity && (activity => onActivity({ ...activity, nodeId })), node.modelSettings, live, resolveProvider)
       signal.throwIfAborted()
       event = { ...result, nodeId }
     } catch (error) {

@@ -52,3 +52,15 @@ The `versions` folder beside each `canvas.json` holds previous graph snapshots. 
 From the `graphit-prototype` checkout, run `npm ci` and then `npm start`. To rebuild the Windows app, run `npm run build` followed by `npm run package`.
 
 If Windows has locked the running app, packaging leaves that build untouched and creates a separate folder under `release`. The command prints the full path to the new executable. Close the running app before opening the new build.
+
+## OpenAI-compatible providers
+
+Graphit uses the installed Codex CLI. Choose an endpoint that supports the OpenAI Responses API, streaming, tool calls and structured results for runnable nodes. Chat Completions-only endpoints are unsupported. The selected provider receives task context. Codex continues to handle tools and approvals.
+
+1. Open **Settings** from the gear at the right end of the tab bar and choose **Add provider**.
+2. Enter a name, the API base URL (for example, `http://127.0.0.1:1234/v1`, without `/responses`), a model ID and an API key if required. Click **Save**.
+3. Open **Model settings** in a node or Quick Chat and choose the saved **Provider**. Leave **Model ID** blank to use the provider’s saved model or enter an override. Start a new Quick Chat to switch providers after sending a message.
+
+Click a provider in **Settings** to edit or delete it. Graphit encrypts saved keys locally and keeps them separate from canvases. Leave the key blank when editing to keep it, or select **Clear saved API key** to remove it. Changing the URL’s origin requires entering a new key or clearing the saved one.
+
+To use a provider already defined in `~/.codex/config.toml`, choose **Named Codex provider** and enter its provider ID and model ID. **Default (Codex config)** restores the project’s usual provider.

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
   ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, LoaderCircle, MessageCircleMore, Minus,
-  PanelLeft, Plus, Workflow, X,
+  PanelLeft, Plus, Settings, Workflow, X,
 } from 'lucide-react'
 import { AgentReply } from './agent-reply'
 import { Status } from './canvas'
@@ -10,6 +10,7 @@ import { ChatComposer, type ComposerState } from './chat-composer'
 import { interactionTime, minute } from './interaction-time'
 import { ModelSettingsButton } from './model-settings'
 import { ActivityEntry } from './panels'
+import { ProviderSettings } from './provider-settings'
 import { canvasName, type Activity, type ModelSettings, type Project } from './shared'
 import { message, type Document, type Workspace } from './workspace'
 
@@ -311,6 +312,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
 }
 
 export function Tabs({ workspace, visible, toggle, activate, choose }: NavigationProps) {
+  const [settings, setSettings] = useState(false)
   const { tabs, documents, activeId, choosing, close } = workspace
   const current = documents.find(doc => doc.id === activeId)
   const list = useRef<HTMLDivElement>(null)
@@ -359,6 +361,11 @@ export function Tabs({ workspace, visible, toggle, activate, choose }: Navigatio
           <Plus />
         </button>
       )}
+      <div className="spacer" />
+      <button title="Settings" aria-label="Settings" aria-haspopup="dialog" onClick={() => setSettings(true)}>
+        <Settings />
+      </button>
+      {settings && <ProviderSettings close={() => setSettings(false)} />}
     </div>
   )
 }

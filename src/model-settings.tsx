@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { ChevronDown, Settings } from 'lucide-react'
-import type { ModelCatalog, ModelSettings } from './shared'
+import { isManagedProvider, type ModelCatalog, type ModelSettings, type Provider } from './shared'
 import { message } from './workspace'
 import './model-settings.css'
 
@@ -77,9 +77,18 @@ function SettingsFields({ value, onChange, catalog }: Pick<SettingsProps, 'value
 }
 
 function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
+  const [providers, setProviders] = useState<Provider[]>()
+  const [providerError, setProviderError] = useState('')
+  const [named, setNamed] = useState(false)
+  const managed = value?.provider && isManagedProvider(value.provider)
+  const selected = providers?.find(provider => provider.id === value?.provider)
+  const manual = named || (!!value?.provider && !managed)
   const [catalog, setCatalog] = useState<ModelCatalog>()
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    window.graphit.listProviders().then(setProviders).catch(e => setProviderError(message(e)))
+  }, [])
   useEffect(() => {
     let active = true
     window.graphit.listModels(projectId).then(result => {
@@ -94,9 +103,35 @@ function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
     <>
       <div className="model-settings-head">
         <strong>Model settings</strong>
-        <button type="button" disabled={!value} onClick={() => onChange(undefined)}>Reset</button>
+        <button type="button" disabled={!value && !manual} onClick={() => { setNamed(false); onChange(undefined) }}>Reset</button>
       </div>
-      {catalog ? <SettingsFields catalog={catalog} value={value} onChange={onChange} />
+      <label>Provider
+        <select value={manual ? 'manual' : value?.provider ?? ''} onChange={event => {
+          const id = event.target.value
+          setNamed(id === 'manual')
+          onChange(id && id !== 'manual' ? { provider: id } : undefined)
+        }}>
+          <option value="">Default (Codex config)</option>
+          {managed && !selected && <option value={value?.provider} disabled>
+            {providers ? 'Unavailable provider' : value?.provider}
+          </option>}
+          {providers?.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
+          <option value="manual">Named Codex provider</option>
+        </select>
+        <ChevronDown />
+      </label>
+      {providerError && <div role="alert">{providerError}</div>}
+      {manual && <label>Responses provider ID
+        <input value={value?.provider ?? ''}
+          onChange={event => {
+            const provider = event.target.value
+            onChange(provider ? { provider, model: value?.provider ? value.model : undefined } : undefined)
+          }} />
+      </label>}
+      {value?.provider ? <label>Model ID
+        <input value={value.model ?? ''} placeholder={selected?.model ?? 'Provider model ID'}
+          onChange={event => onChange({ provider: value.provider, model: event.target.value || undefined })} />
+      </label> : manual ? null : catalog ? <SettingsFields catalog={catalog} value={value} onChange={onChange} />
         : error ? <>
           <div role="alert">{error}</div>
           <button type="button" onClick={() => { setError(''); setAttempt(n => n + 1) }}>Retry</button>

@@ -35,6 +35,7 @@ async function editor(t) {
   })
   await page.goto(new URL('../dist/index.html', import.meta.url).href)
   await page.evaluate(catalog => {
+    window.graphit.listProviders = async () => []
     window.graphit.listModels = async projectId => {
       if (projectId !== 'project') throw new Error('Unknown project')
       if (window.offline) throw new Error('Model service offline')
@@ -62,6 +63,76 @@ async function editor(t) {
   }
   return { page, button, field, configure, saved }
 }
+
+test('provider edits keep keys private, support clearing a key and confirm deletion', async t => {
+  const { page, button } = await editor(t)
+  await page.evaluate(() => {
+    let provider = { id: 'local', name: 'Local', baseUrl: 'http://localhost/v1', model: 'test-model', hasApiKey: true }
+    window.graphit.listProviders = async () => [provider]
+    window.graphit.saveProvider = async ({ apiKey, ...input }) => {
+      provider = { ...input, hasApiKey: apiKey === undefined ? provider.hasApiKey : !!apiKey }
+      return [provider]
+    }
+    window.graphit.deleteProvider = async id => id === provider.id ? [] : [provider]
+  })
+  await button('Settings').click()
+  const dialog = page.getByRole('dialog', { name: 'Settings', exact: true })
+  await button('Edit Local').click()
+  const key = dialog.getByLabel('API key', { exact: true })
+  assert.equal(await key.inputValue(), '')
+  await dialog.getByLabel('Name').fill('Renamed')
+  await button('Save').click()
+  await button('Edit Renamed').click()
+  const clear = dialog.getByLabel('Clear saved API key')
+  await clear.check()
+  assert.equal(await key.isDisabled(), true)
+  await button('Save').click()
+  await button('Edit Renamed').click()
+  assert.equal(await clear.count(), 0)
+  page.once('dialog', confirmation => confirmation.dismiss())
+  await button('Delete provider').click()
+  page.once('dialog', confirmation => confirmation.accept())
+  await button('Delete provider').click()
+  await button('Add provider').waitFor()
+  assert.equal(await button('Edit Renamed').count(), 0)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+})
+
+test('saved providers work in nodes and Quick Chat alongside named Codex providers', async t => {
+  const { page, button, field, saved } = await editor(t)
+  const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
+  await page.evaluate(provider => {
+    window.graphit.listProviders = async () => [
+      { id: provider, name: 'Local', baseUrl: 'http://localhost/v1', model: 'test-model', hasApiKey: true },
+    ]
+  }, provider)
+  await button('Draft').click()
+  await button('Model settings').click()
+  await field('Provider').selectOption({ label: 'Local' })
+  const model = page.getByLabel('Model ID', { exact: true })
+  assert.equal(await model.getAttribute('placeholder'), 'test-model')
+  assert.deepEqual(await saved('draft'), { provider })
+  await model.fill('override')
+  assert.deepEqual(await saved('draft'), { provider, model: 'override' })
+  await field('Provider').selectOption({ label: 'Named Codex provider' })
+  await page.getByLabel('Responses provider ID').fill('configured')
+  await model.fill('codex-model')
+  assert.deepEqual(await saved('draft'), { provider: 'configured', model: 'codex-model' })
+  await button('Reset').click()
+  assert.equal(await saved('draft'), undefined)
+  await page.keyboard.press('Escape')
+  await button('Close').click()
+  await button('Quick Chat for Example').click()
+  await button('Model settings').click()
+  await field('Provider').selectOption({ label: 'Local' })
+  await page.keyboard.press('Escape')
+  const input = page.getByRole('textbox', { name: 'Message' })
+  await input.fill('Hello')
+  await input.press('Enter')
+  await page.getByRole('log').getByText('Received Hello').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent), { provider })
+})
 
 test('Quick Chat sends its model settings after minimizing and forgets them on close', async t => {
   const { page, button, configure } = await editor(t)

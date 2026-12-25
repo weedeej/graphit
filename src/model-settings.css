@@ -42,10 +42,12 @@
   font-size: 12px;
   font-weight: 550;
 }
-.model-settings select {
+.model-settings :is(select, input) {
   grid-area: 1 / 2;
   appearance: none;
   min-width: 0;
+  width: 100%;
+  margin: 0;
   height: 30px;
   padding: 0 28px 0 9px;
   color: var(--ink);
@@ -55,8 +57,10 @@
   background: var(--panel);
   border: 1px solid var(--outline);
   border-radius: 7px;
-  cursor: pointer;
 }
+.model-settings input { padding-right: 9px; }
+.model-settings input::placeholder, .provider-settings input::placeholder { color: var(--soft); }
+.model-settings select { cursor: pointer; }
 .model-settings select:enabled:hover { background: var(--hover); }
 .model-settings select:disabled { color: var(--soft); background: var(--canvas); cursor: default; }
 .model-settings label .lucide {
@@ -66,3 +70,33 @@
   pointer-events: none;
   color: var(--soft);
 }
+
+.provider-settings { width: min(470px, 90vw); }
+.settings-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 14px 14px 22px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-heading h2 { margin: 0; }
+.settings-heading button { color: var(--text); }
+.provider-settings h3 { margin: 0 0 14px; font-size: 14px; font-weight: 620; }
+.provider-settings section { padding: 18px 22px 22px; overflow-y: auto; }
+.provider-settings section button {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 36px;
+  margin-top: 6px;
+  border: 1px solid var(--line);
+}
+.provider-settings section span { overflow: hidden; text-overflow: ellipsis; }
+.provider-settings section .lucide-pencil { color: var(--soft); }
+.provider-settings section .provider-add {
+  justify-content: center;
+  color: var(--accent);
+  background: var(--wash);
+  border-color: transparent;
+}
+.provider-settings section .provider-add:hover:enabled { border-color: var(--accent); }

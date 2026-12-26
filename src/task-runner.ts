@@ -17,7 +17,7 @@ type Task = {
   resolveProvider?: ResolveProvider
   onActivity?: (event: Omit<Activity, 'nodeId'>) => void
   onUsage?: (attempt: UsageAttempt) => void
-  checkpoint?: (event: Progress) => void
+  checkpoint?: (event: Progress, attempt?: UsageAttempt) => void
   preferences?: TaskPreference[]
   resume?: WorkHandoff
   chat?: ReturnType<typeof createChat>
@@ -40,7 +40,7 @@ function startUsage(nodeId: string, settings?: ModelSettings, emit?: Task['onUsa
     },
     finish(status: Progress['status']) {
       attempt = { ...attempt, status }
-      emit?.(attempt)
+      return attempt
     },
   }
 }
@@ -51,6 +51,10 @@ export async function runTask({
 }: Task): Promise<Progress> {
   const { id: nodeId, title, instruction } = node
   const steering = () => [...(resume?.developerSteering ?? []), ...(live.developerSteering ?? [])]
+  function publish(event: Progress, attempt?: UsageAttempt) {
+    checkpoint?.(event, attempt)
+    return event
+  }
   function failed(error: unknown): Progress {
     return signal.aborted ? { nodeId, status: 'stopped' }
       : { nodeId, status: 'failed', output: error instanceof Error ? error.message : String(error) }
@@ -70,8 +74,10 @@ export async function runTask({
     } catch (error) {
       event = failed(error)
     }
-    usage.finish(event.status)
-    return event
+    const attempt = usage.finish(event.status)
+    // Quick Chat has no graph checkpoint to carry the final usage snapshot.
+    if (!checkpoint) onUsage?.(attempt)
+    return { event, attempt }
   }
 
   let handoff: WorkHandoff
@@ -79,10 +85,11 @@ export async function runTask({
     try {
       validateHandoff(instruction, resume)
     } catch (error) {
-      return failed(error)
+      return publish(failed(error))
     }
     handoff = { ...resume, steps: resume.steps.map(step =>
       step.status === 'completed' ? step : { focus: step.focus, status: 'pending' }) }
+    save()
   } else {
     let staged: WorkHandoff | undefined
     if (canHandoff(instruction)) {
@@ -91,20 +98,22 @@ export async function runTask({
         staged = parseHandoff(instruction, args)
       }
     }
-    const source = await turn(prompt, node.modelSettings, startUsage(nodeId, node.modelSettings, onUsage))
+    const usage = startUsage(nodeId, node.modelSettings, onUsage)
+    const { event: source, attempt } = await turn(prompt, node.modelSettings, usage)
     delete live.handoff
-    if (!staged || source.status !== 'completed') return source
+    if (!staged || source.status !== 'completed') return publish(source, attempt)
     chat?.close()
     handoff = { ...staged, output: source.output }
     if (source.additions?.length) handoff.additions = source.additions
+    save(attempt)
   }
 
   function snapshot(): WorkHandoff {
     const messages = steering()
     return messages.length ? { ...handoff, developerSteering: messages.map(text => redact(text.trim())) } : handoff
   }
-  function save() {
-    checkpoint?.({ nodeId, status: 'running', handoff: snapshot() })
+  function save(attempt?: UsageAttempt) {
+    checkpoint?.({ nodeId, status: 'running', handoff: snapshot() }, attempt)
   }
   function result(status: Progress['status']): Progress {
     const turns = [handoff, ...handoff.steps]
@@ -116,10 +125,9 @@ export async function runTask({
   // The source thread is closed. Each step now owns this node's steering slot
   // in turn, sharing only confirmed user steering and live reference access.
   live.step = true
-  save()
   for (const [index, { focus, status }] of handoff.steps.entries()) {
     if (status === 'completed') continue
-    if (signal.aborted || blocked?.()) return result('stopped')
+    if (signal.aborted || blocked?.()) return publish(result('stopped'))
     const settings = settingsForStep(node, focus, preferences)
     const messages = steering()
     const input = JSON.stringify({
@@ -134,14 +142,16 @@ export async function runTask({
     onActivity?.({ ...activity, status: 'running' })
     handoff = { ...handoff, steps: handoff.steps.with(index, { focus, attemptId, status: 'running' }) }
     save()
-    const event = await turn(input, settings, usage)
+    const { event, attempt } = await turn(input, settings, usage)
     const { output, additions } = event
     handoff = { ...handoff, steps: handoff.steps.with(index, { focus, attemptId, status: event.status, output, additions }) }
     onActivity?.(event.status === 'stopped' ? { ...activity, text: 'Stopped ' + activity.text }
       : { ...activity, status: event.status })
     if (!chat && output) onActivity?.({ kind: 'commentary', id: randomUUID(), text: redact(output) })
-    if (event.status !== 'completed') return result(event.status)
-    save()
+    if (event.status !== 'completed' || handoff.steps.every(step => step.status === 'completed')) {
+      return publish(result(event.status), attempt)
+    }
+    save(attempt)
   }
-  return result('completed')
+  return publish(result('completed'))
 }

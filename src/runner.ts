@@ -15,6 +15,8 @@ type Options = {
   progress?: Progress[]
   preferences?: TaskPreference[]
   onUsage?: (event: UsageAttempt) => void
+  // Deliver terminal usage with its progress event so both can be committed together.
+  atomicCheckpoints?: boolean
   onActivity?: (event: Activity) => void
   mentionContext?: { projectId: string; canvases: CanvasDoc[]; live: (nodeId: string, mentions: Mention[]) => Live }
 }
@@ -33,11 +35,19 @@ function nodeReferences(node: Step, context: Options['mentionContext']) {
 export async function runGraph(
   graph: Graph,
   workspace: string,
-  emit: (event: Progress) => void,
+  emit: (event: Progress, attempt?: UsageAttempt) => void,
   signal: AbortSignal,
   respond: CodexResponder,
-  { mode = 'run', progress = [], onUsage, onActivity, mentionContext, resolveProvider, preferences }: Options = {},
+  {
+    mode = 'run', progress = [], onUsage, atomicCheckpoints, onActivity, mentionContext, resolveProvider, preferences,
+  }: Options = {},
 ): Promise<void> {
+  function checkpoint(event: Progress, attempt?: UsageAttempt) {
+    if (atomicCheckpoints) return emit(event, attempt)
+    if (attempt) onUsage?.(attempt)
+    emit(event)
+  }
+
   const { tasks, order, parents, pending, retained } = prepareRun(graph, progress, mode)
   const userNodes = tasks.map(({ id, title }) => {
     const inputs = parents.get(id)
@@ -108,7 +118,7 @@ export async function runGraph(
     const event = await runTask({
       node, workspace, prompt, signal, respond, live, onUsage, preferences, resume,
       onActivity: onActivity && (activity => onActivity({ ...activity, nodeId })),
-      checkpoint: emit, resolveProvider: boundProvider(resolveProvider), blocked: () => failed,
+      checkpoint, resolveProvider: boundProvider(resolveProvider), blocked: () => failed,
       stepContext() {
         // Keep large outputs and canvas snapshots out of every fresh prompt.
         // Steps can still look up completed parents and explicitly linked canvases.
@@ -118,7 +128,6 @@ export async function runGraph(
     })
     if (event.status !== 'completed') failed = true
     results.set(nodeId, event)
-    emit(event)
   }
 
   // Each task waits only for its own inputs. A failed node prevents new work

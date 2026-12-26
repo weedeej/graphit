@@ -51,6 +51,7 @@ type Turn = Prompt & {
 // Hold each Codex turn open until the test returns its result. This exercises
 // concurrent work and joins without wall-clock thresholds or a real CLI.
 function harness(t: TestContext, canvas = graph, options: {
+  checkpoint?: (event: Progress, attempt?: UsageAttempt) => void
   preferences?: TaskPreference[]
   resolveProvider?: ResolveProvider
   live?: (nodeId: string) => Live
@@ -134,9 +135,10 @@ function harness(t: TestContext, canvas = graph, options: {
   const usage: UsageAttempt[] = []
   const activity: Activity[] = []
   const run = (mode: RunMode = 'run', progress: Progress[] = [], signal = controller.signal) =>
-    runGraph(canvas, process.cwd(), event => events.push(event), signal,
+    runGraph(canvas, process.cwd(), options.checkpoint ?? (event => events.push(event)), signal,
       async () => assert.fail('Unexpected Codex request'), {
-        mode, progress, preferences: options.preferences, resolveProvider: options.resolveProvider,
+        mode, progress, atomicCheckpoints: !!options.checkpoint,
+        preferences: options.preferences, resolveProvider: options.resolveProvider,
         onUsage: event => usage.push(event), onActivity: event => activity.push(event),
         mentionContext: {
           projectId: 'project', live: options.live ?? (() => ({})),
@@ -269,6 +271,51 @@ test('handoff closes the source, runs fresh steps under the approved node and ho
   }
   const notes = activity.filter(item => item.nodeId === 'check' && item.text.startsWith('Checking '))
   assert.equal(new Set(notes.map(item => item.id)).size, handoff.steps.length)
+})
+
+test('resuming after a saved step keeps each finished attempt with its result and never replays it', async t => {
+  const saved: { event: Progress; attempt: UsageAttempt }[] = []
+  const { history, usage, run } = harness(t, review, {
+    checkpoint(event, attempt) {
+      if (!attempt) return assert.equal(event.status, 'running')
+      saved.push(structuredClone({ event, attempt }))
+      if (attempt.stepIndex === 0) throw new Error('Interrupted after saving the guide')
+    },
+  })
+  const interrupted = run()
+  await drain()
+  assert.ok((await history[0].handoff(handoff)).success)
+  history[0].finish('completed', 'Located files')
+  await drain()
+  history[1].finish('completed', 'Guide checked')
+  await assert.rejects(interrupted, /Interrupted after saving the guide/)
+  const [source, guide] = saved
+  assert.equal(source.event.handoff?.output, 'Located files')
+  assert.equal(guide.event.handoff?.steps[0].output, 'Guide checked')
+  assert.equal(guide.event.handoff?.steps[0].attemptId, guide.attempt.attemptId)
+
+  const resumed = run('resume', [guide.event])
+  await drain()
+  assert.equal(history[2].step?.focus, handoff.steps[1])
+  history[2].finish('completed', 'Script checked')
+  await drain()
+  assert.equal(history[3].upstream[0].output, 'Located files\n\nGuide checked\n\nScript checked')
+  history[3].finish('completed', 'Report ready')
+  await resumed
+
+  assert.ok(usage.every(attempt => attempt.status === 'running'))
+  assert.deepEqual(saved.map(({ event, attempt }) => [event.nodeId, event.status, attempt.stepIndex]), [
+    ['check', 'running', undefined], ['check', 'running', 0], ['check', 'completed', 1], ['report', 'completed', undefined],
+  ])
+  assert.equal(saved[2].event.handoff?.steps[1].attemptId, saved[2].attempt.attemptId)
+  assert.equal(saved[3].event.output, 'Report ready')
+  assert.equal(new Set(saved.map(({ attempt }) => attempt.attemptId)).size, history.length)
+  for (const { event, attempt } of saved) {
+    assert.equal(attempt.nodeId, event.nodeId)
+    assert.equal(attempt.status, 'completed')
+    assert.ok(usage.some(snapshot => snapshot.attemptId === attempt.attemptId &&
+      snapshot.inputTokens !== undefined && snapshot.inputTokens === attempt.inputTokens))
+  }
 })
 
 test('a changed managed provider cannot receive the handoff or start a worker', async t => {

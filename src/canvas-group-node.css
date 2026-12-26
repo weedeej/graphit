@@ -1,0 +1,50 @@
+.canvas-group {
+  height: 100%;
+  border: 1px solid color-mix(in srgb, var(--focus) 38%, var(--outline));
+  border-radius: var(--xy-node-border-radius);
+  background: color-mix(in srgb, var(--focus) 5%, transparent);
+}
+.canvas-group.collapsed {
+  background: color-mix(in srgb, var(--wash) 54%, var(--panel));
+  box-shadow: var(--shadow);
+}
+.canvas-group.selected {
+  border-color: var(--focus);
+  box-shadow: 0 0 0 1px var(--focus), 0 0 0 5px var(--halo), var(--shadow);
+}
+.canvas-group-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 6px;
+  color: var(--text);
+}
+.canvas-group-controls button {
+  pointer-events: auto;
+  height: 26px;
+  padding-inline: 6px;
+}
+.canvas-group-controls button:hover:not(:disabled) { background: var(--panel); color: var(--accent); }
+.canvas-group-controls .canvas-group-toggle {
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 6px;
+  background: transparent;
+  color: var(--ink);
+  font-weight: 620;
+}
+.canvas-group-toggle svg { color: var(--accent); }
+.canvas-group-toggle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-group.collapsed .canvas-group-controls { padding-inline: 12px; }
+.canvas-group.collapsed button { height: 32px; }
+.canvas-group.collapsed .canvas-group-toggle { flex: 1; font-size: 15px; }
+.canvas-group .react-flow__handle {
+  transform: none;
+  border: 2px solid var(--wire);
+  background: var(--panel);
+}
+.canvas-group .react-flow__handle.source { background: var(--wire); }
+
+@container (max-width: 435px) {
+  .toolbar:has(.group-selection) .add span { display: none; }
+}

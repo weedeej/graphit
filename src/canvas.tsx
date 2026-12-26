@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Background, Handle, Position, ReactFlow, SelectionMode,
   getNodesBounds, getViewportForBounds, useReactFlow, useStore, useViewport,
@@ -66,6 +66,26 @@ function taskTitle(step: Step, start: boolean) {
   return step.title.trim() || (start ? 'Start Node' : 'Untitled node')
 }
 
+// Dragging a card changes its position without changing the log.
+const TaskActivity = memo(function TaskActivity({ activity, active, title }: {
+  activity: readonly Activity[]; active: boolean; title: string
+}) {
+  return (
+    <ActivityFeed activity={activity} className="task-activity nowheel nodrag nopan nokey"
+      role="region" aria-label={title + ' activity'} tabIndex={0}
+      onClick={event => event.stopPropagation()}
+      onKeyDown={event => {
+        if (event.key === 'Escape') return
+        event.stopPropagation()
+        // Chromium can undo the last edited field even after focus moves to the log.
+        if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase())) event.preventDefault()
+      }}
+    >
+      {activity.map(item => <ActivityEntry key={item.id} item={item} active={active} />)}
+    </ActivityFeed>
+  )
+})
+
 function Task({ data: { projectId, step, start, number, blockedReason, event, waiting, dismiss, activity, questions, maxHeight, restart }, isConnectable }: NodeProps<TaskNode>) {
   const detail = useStore(selectCardDetail)
   const addition = !!step.additionOf
@@ -75,8 +95,9 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
   const state = addition ? 'addition' : step.pending ? 'pending' : step.rejected ? 'rejected' : waiting ? 'waiting' : event?.status
   const startTitle = start && title.toLowerCase() === 'start node'
   const Icon = addition ? Plus : start ? NotepadText : PanelTop
+  const needsRoom = nodeResultPreviewText(event) || (questions && activity?.length)
   const compact = maxHeight && (maxHeight <= stackSpacing ||
-    (detail === 'full' && nodeResultPreviewText(event) && maxHeight < rowSpacing - cardGap))
+    (detail === 'full' && needsRoom && maxHeight < rowSpacing - cardGap))
   const style = { minHeight: height, maxHeight, '--task-height': height + 'px' }
   return (
     <article
@@ -99,20 +120,10 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
         {!addition && !disconnected && !step.pending && <Status event={event} rejected={step.rejected} waiting={waiting} />}
       </div>
       {step.instruction && <p>{step.instruction}</p>}
-      <NodeResultPreview projectId={projectId} event={event} />
       {!!activity?.length && (
-        <ActivityFeed activity={activity} className="task-activity nowheel nodrag nopan"
-          role="region" aria-label={title + ' activity'} tabIndex={0}
-          onClick={event => event.stopPropagation()}
-          onKeyDown={event => {
-            // Keep native scrolling without activating React Flow's node and pan shortcuts.
-            if (event.key === ' ' || event.key.startsWith('Arrow') || event.key.startsWith('Page') ||
-              event.key === 'Home' || event.key === 'End') event.stopPropagation()
-          }}
-        >
-          {activity.map(item => <ActivityEntry key={item.id} item={item} active={!waiting} />)}
-        </ActivityFeed>
+        <TaskActivity key={activity[0].id} activity={activity} title={title} active={event?.status === 'running' && !waiting} />
       )}
+      <NodeResultPreview projectId={projectId} event={event} />
       {questions && (
         <div className="task-questions nowheel nodrag nopan nokey" tabIndex={0}
           onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>

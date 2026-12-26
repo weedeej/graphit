@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
 
-async function openLiveGraph(t) {
+async function openLiveGraph(t, options) {
   const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
   t.after(() => browser.close())
-  const page = await browser.newPage()
+  const page = await browser.newPage(options)
   await page.addInitScript(() => {
     const project = { id: 'project', folder: 'C:\\Projects\\Example' }
     const graph = {
@@ -51,7 +51,7 @@ async function openLiveGraph(t) {
       activity({ nodeId: 'review', id: 'live:steer', kind: 'steer', text: 'Check the examples too.' }, canvas.id)
     }
     window.commentary = entry => activity({ kind: 'commentary', ...entry }, canvas.id)
-    window.completeCheck = () => progress({ nodeId: 'check', status: 'completed' }, canvas.id)
+    window.finishCheck = status => progress({ nodeId: 'check', status }, canvas.id)
     window.failReview = () => {
       progress({ nodeId: 'review', status: 'failed' }, canvas.id)
       ended(canvas.id, run.dispatchId)
@@ -287,8 +287,11 @@ test('a secret question and a structured request keep their own fields and actio
   ])
 })
 
+// Fit the graph at full detail with both the sidebar and Activity open.
+const openCardGraph = t => openLiveGraph(t, { viewport: { width: 1920, height: 1080 } })
+
 test('a live card keeps its log usable and shares one pending reply with the inspector across retries', async t => {
-  const { page, button } = await openLiveGraph(t)
+  const { page, button } = await openCardGraph(t)
   const review = button('Review')
   const title = review.getByRole('heading', { name: 'Review' })
   const log = review.getByRole('region', { name: 'Review activity' })
@@ -360,7 +363,7 @@ test('a live card keeps its log usable and shares one pending reply with the ins
 })
 
 test('collapsing a live group preserves a pending answer and a paused log as activity arrives', async t => {
-  const { page, button } = await openLiveGraph(t)
+  const { page, button } = await openCardGraph(t)
   const review = button('Review')
   const check = button('Check')
   const log = review.getByRole('region', { name: 'Review activity' })
@@ -379,6 +382,8 @@ test('collapsing a live group preserves a pending answer and a paused log as act
   await button('Group selected nodes').click()
   await button('Collapse group').waitFor()
 
+  const checkLog = check.getByRole('region', { name: 'Check activity' })
+  await checkLog.getByLabel('Running').waitFor()
   await page.evaluate(() => {
     window.showPrompts([{
       id: 1, canvasId: 'canvas', nodeId: 'check', attemptId: 'links',
@@ -387,9 +392,11 @@ test('collapsing a live group preserves a pending answer and a paused log as act
         actions: [{ id: 'send', label: 'Send', primary: true }],
       },
     }])
-    window.updateEntries()
   })
   await check.getByRole('heading', { name: 'Which link?' }).waitFor()
+  assert.ok(await checkLog.getByText('npm test').isVisible())
+  assert.equal(await checkLog.getByLabel('Running').count(), 0)
+  await page.evaluate(() => window.updateEntries())
   await field.fill('Migration guide')
   await log.getByText('Check the examples too.').waitFor()
   const paused = await log.evaluate(element => new Promise(resolve => {
@@ -431,8 +438,8 @@ test('collapsing a live group preserves a pending answer and a paused log as act
   assert.deepEqual(await fit(), fitted, 'Repeated fits keep the same card bounds')
 })
 
-test('live node logs reconnect, update independently and start fresh on retry', async t => {
-  const { page, button } = await openLiveGraph(t)
+test('live node logs reconnect, update independently, persist on completion and start fresh on retry', async t => {
+  const { page, button } = await openCardGraph(t)
   const review = button('Review')
   const check = button('Check')
   const log = name => page.getByRole('complementary', { name }).getByRole('log')
@@ -491,15 +498,34 @@ test('live node logs reconnect, update independently and start fresh on retry', 
   await button('Fit graph').click()
   assert.deepEqual(await layout(), initial, 'Fitting ignores content outside the visible log')
 
-  await page.evaluate(() => window.completeCheck())
-  await check.getByText('npm test').waitFor({ state: 'hidden' })
+  await page.evaluate(() => window.finishCheck('completed'))
+  await check.getByTitle('Completed').waitFor()
+  const completed = check.getByRole('region', { name: 'Check activity' })
+  const command = completed.getByText('npm test', { exact: true })
+  assert.ok(await command.isVisible())
+  assert.ok(await completed.getByLabel('Completed').isVisible())
+  assert.doesNotMatch(await completed.innerText(), /Reading|Earlier draft|Check the examples too/)
   assert.ok(await revisions.isVisible())
   await page.evaluate(() => window.failReview())
   await revisions.waitFor({ state: 'hidden' })
   assert.equal(await activity.count(), 0)
   assert.equal((await review.boundingBox()).height, (await button('Draft').boundingBox()).height)
+  assert.ok(await command.isVisible())
 
+  await page.evaluate(() => { window.graphit.save = async () => {} })
+  const canvasTitle = page.getByRole('textbox', { name: 'Canvas title' })
+  await canvasTitle.fill('Release candidate')
+  assert.ok(await button('Undo').isEnabled())
   await review.click()
+  const selectedTitle = page.getByRole('complementary', { name: 'Node' }).getByRole('textbox', { name: 'Title', exact: true })
+  assert.equal(await selectedTitle.inputValue(), 'Review')
+  await completed.click()
+  await page.keyboard.press('ControlOrMeta+z')
+  assert.equal(await canvasTitle.inputValue(), 'Release candidate')
+  assert.ok(await completed.evaluate(element => document.activeElement === element))
+  await page.keyboard.press('Delete')
+  assert.ok(await completed.evaluate(element => document.activeElement === element))
+  assert.equal(await selectedTitle.inputValue(), 'Review')
   await button('Retry node').click()
   await review.getByLabel('In progress').waitFor()
   assert.doesNotMatch(await review.innerText(), /Earlier draft|Reading/)
@@ -517,7 +543,7 @@ test('live node logs reconnect, update independently and start fresh on retry', 
 })
 
 test('live logs follow new and growing entries independently, pausing until the reader returns to the bottom', async t => {
-  const { page, button } = await openLiveGraph(t)
+  const { page, button } = await openCardGraph(t)
   const review = button('Review').getByRole('region')
   const check = button('Check').getByRole('region')
   await review.getByText('Reading').waitFor()
@@ -574,4 +600,9 @@ test('live logs follow new and growing entries independently, pausing until the 
   assert.ok(await check.evaluate(element => element.scrollHeight === element.clientHeight))
   await publish('check', 'links', sections, 'Link report ready.')
   await atBottom(check)
+
+  await page.evaluate(() => window.finishCheck('stopped'))
+  await button('Check').getByLabel('Stopped').waitFor()
+  assert.equal(await check.count(), 0)
+  assert.ok(await review.getByText('Review complete.').isVisible())
 })

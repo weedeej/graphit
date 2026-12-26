@@ -6,6 +6,19 @@
   border-top: 1px solid var(--outline);
   pointer-events: none;
 }
+/* The feed already separates results from the instructions. Let it scroll
+   while the completed output and thumbnail stay visible. */
+.task > .task-activity + .node-result-preview {
+  flex: none;
+  margin-top: var(--feed-gap, 11px);
+  padding-top: 0;
+  border-top: 0;
+}
+.task.compact .task-activity + .node-result-preview .agent-reply {
+  -webkit-line-clamp: 2;
+  max-height: 2lh;
+}
+.task.compact .task-activity + .node-result-preview .result-thumbnail { height: 2lh; }
 .node-result-preview .agent-reply {
   flex: 1;
   min-width: 0;

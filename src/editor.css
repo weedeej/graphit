@@ -323,32 +323,36 @@ button.run svg { width: 15px; }
   cursor: auto;
 }
 .task-activity:focus-visible, .task-questions:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.task-activity {
-  margin-top: 12px;
-  padding-top: 10px;
+/* Keep the rule outside the scroller so the side gutters still drag the card. */
+.task[data-detail=full]:has(> .task-activity)::after {
+  content: '';
+  flex: none;
+  margin: var(--feed-gap, 12px) calc(-1 * var(--card-inset));
   border-top: 1px solid var(--line);
 }
+.task > :is(.task-activity, .task-questions, .node-result-preview) { order: 1; }
+.task-activity { font-size: var(--activity-action-size, 15px); }
 .task-activity > :first-child { margin-top: 0; }
 .task-activity > :last-child { margin-bottom: 0; }
-/* Reserve a readable log alongside the independently scrolling form. */
+/* Reserve space for the feed above the result or independently scrolling form. */
+.task[data-detail=full]:not(.compact):has(> .task-activity + :is(.task-questions, .node-result-preview)) > p {
+  -webkit-line-clamp: 2;
+}
 .task:has(> .task-activity + .task-questions) { padding-bottom: 4px; }
-.task:has(> .task-activity + .task-questions) > p { -webkit-line-clamp: 2; }
-.task-activity:has(+ .task-questions) { flex: none; max-height: 2lh; margin-top: 4px; padding-top: 0; }
+.task-activity:has(+ .task-questions) { flex: none; max-height: 2lh; }
 .task-questions {
-  margin-top: 4px;
-  background: var(--panel);
-  border: 1px solid var(--amber);
+  margin-top: var(--feed-gap, 8px);
+  background: var(--attention);
   border-radius: 10px;
   scroll-padding-block: 4px;
 }
-.task-questions .codex-prompt { gap: 4px; padding: 4px 8px; border: 0; border-radius: 0; }
-.task-questions .codex-prompt h3 { line-height: 1.25; }
-.task-questions .codex-prompt + .codex-prompt { margin-top: 0; border-top: 1px solid var(--outline); }
-.task.compact { padding-block: 12px 6px; }
-.task.compact > :is(.task-activity, .task-questions, .node-result-preview) { margin-top: 0; }
-.task.compact .task-activity { padding-top: 0; }
+.task-questions .codex-prompt { gap: 4px; padding: 4px 8px; border: 0; border-radius: 0; background: transparent; }
+.task-questions .codex-prompt h3 { color: var(--amber); line-height: 1.25; }
+.task-questions .codex-prompt + .codex-prompt { margin-top: 0; border-top: 1px solid var(--amber); }
+.task.compact { --feed-gap: 4px; padding-block: 12px 6px; }
+.task.compact > .node-result-preview { margin-top: 0; }
 .task.compact:has(> .task-questions, > .node-result-preview) > p { -webkit-line-clamp: 1; }
-.task.compact .task-activity:has(+ .task-questions) { max-height: calc(1lh + 10px); }
+.task.compact .task-activity:has(+ .task-questions) { max-height: 1lh; }
 .status { width: 18px; height: 18px; flex: none; display: inline-grid; place-items: center; color: var(--outline); }
 .status.completed { background: var(--green); color: var(--panel); border-radius: 50%; }
 .status.completed svg { width: 13px; stroke-width: 3; }

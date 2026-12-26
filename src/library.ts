@@ -564,7 +564,12 @@ export class LibraryStore {
     const canvas = this.canvas(id)
     if (!accepts(canvas, dispatchId)) return event
     const { activity, progress, run } = canvas
-    const item = { ...event, id: run ? run.dispatchId + ':' + event.id : event.id }
+    // Worker IDs already include their attempt and step markers use the attempt
+    // itself. Replies, steering and step summaries arrive with bare entry IDs.
+    const attempt = run && event.kind !== 'tool' && !event.id.includes(':')
+      ? canvas.usageAttempts?.findLast(a => a.nodeId === event.nodeId) : undefined
+    const entryId = attempt?.status === 'running' ? attempt.attemptId + ':' + event.id : event.id
+    const item = { ...event, id: run ? run.dispatchId + ':' + entryId : entryId }
     const index = activity.findLastIndex(a => a.nodeId === item.nodeId && a.id === item.id)
     if (index < 0) activity.push(item)
     else activity[index] = item

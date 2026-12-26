@@ -11,13 +11,14 @@ import './shell.css'
 import type { DesktopSession } from './background'
 import { Canvas, sameEdge, Status, waitingLabel, type Selection } from './canvas'
 import { CanvasCompletionAction } from './canvas-menu'
+import { cardActivity } from './card-activity'
 import { CodexPromptForm, promptInput } from './codex-dialog'
 import { projectName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { progressAfterEdit, restoreCheckpointModels, runOrder, startNodeId } from './plan'
 import { SelectionSteering } from './selection-steering'
 import {
-  canvasName, example, hasPending, type Activity as ActivityItem, type Graph, type Progress, type Project, type RunMode, type Step,
+  canvasName, example, hasPending, type Graph, type Progress, type Project, type RunMode, type Step,
 } from './shared'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
 
@@ -83,7 +84,7 @@ function HeaderProgress({ event, waiting, completed, total }: {
 function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const { folder } = project
   const { update, warn, error, choosing, changeGraph } = workspace
-  const { graph, id, busy, past, future, selection, progress, activity, activityScope, stopping } = doc
+  const { graph, id, busy, past, future, selection, progress, activity, activityScope, usageAttempts, stopping } = doc
   const pending = hasPending(graph)
   const locked = busy || doc.reviewing
   const structureLocked = locked || pending
@@ -94,19 +95,8 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const selected = graph.nodes.find(node => node.id === selection)
   const order = useMemo(() => runOrder(graph), [graph])
   const results = useMemo(() => new Map(progress.map(p => [p.nodeId, p])), [progress])
-  const liveActivity = useMemo(() => {
-    const byNode = new Map<string, ActivityItem[]>()
-    if (!activityScope) return byNode
-    for (const event of progress) {
-      if (event.status === 'running') byNode.set(event.nodeId, [])
-    }
-    const prefix = activityScope.dispatchId && activityScope.dispatchId + ':'
-    for (let i = activityScope.start; i < activity.length; i++) {
-      const item = activity[i]
-      if (!prefix || item.id.startsWith(prefix)) byNode.get(item.nodeId)?.push(item)
-    }
-    return byNode
-  }, [activity, activityScope, progress])
+  const liveActivity = useMemo(() => cardActivity({ activity, activityScope, progress, usageAttempts, run: doc.run }),
+    [activity, activityScope, progress, usageAttempts, doc.run])
   const completed = order.filter(node => results.get(node.id)?.status === 'completed').length
   const resumable = !!progress.length && completed < order.length
   const prompts = workspace.prompts.filter(request => request.canvasId === id)

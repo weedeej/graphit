@@ -1,0 +1,34 @@
+/* Mark the output side of inputs and the input side of dependents. */
+.react-flow__node.trace-upstream { --trace-inset: -4px; }
+.react-flow__node.trace-downstream { --trace-inset: 4px; }
+.react-flow__node:is(.trace-upstream, .trace-downstream):not(.selected, :hover) .task {
+  border-color: var(--state, color-mix(in srgb, var(--focus) 60%, var(--outline)));
+}
+.react-flow__node:is(.trace-upstream, .trace-downstream) .task::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  box-shadow: inset var(--trace-inset) 0 var(--state, var(--focus));
+  pointer-events: none;
+}
+
+.react-flow__node.trace-unrelated:not(.selected, .dragging, :hover, :focus-within) .task-title h2 {
+  color: var(--text);
+}
+.react-flow__node.trace-unrelated:not(.selected, .dragging, :hover, :focus-within) .task > p {
+  color: color-mix(in srgb, var(--text), var(--soft));
+}
+
+/* React Flow sets stroke width inline. Keep its status stroke and the separate wire marks intact. */
+.react-flow__edge:is(.trace-upstream, .trace-downstream) .react-flow__edge-path {
+  stroke-width: 3px !important;
+}
+.react-flow__edge.trace-unrelated:not(.animated, .selected, :hover, :focus-within) .react-flow__edge-path {
+  opacity: .55;
+}
+
+/* Keep crossing wires and their hit areas behind status marks without lifting marks above nodes. */
+.react-flow__edges > svg:has(> :is(.trace-upstream, .trace-downstream, .trace-unrelated)):not(:has(.wire-status)) {
+  z-index: -1 !important;
+}

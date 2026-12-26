@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, type MouseEventHandler, type ReactNode } from 'react'
+import type { MouseEventHandler, ReactNode } from 'react'
 import { Flag, RotateCcw, Trash2, X } from 'lucide-react'
-import { ActivityEntry } from './activity-entry'
+import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
@@ -35,13 +35,7 @@ type ActivityProps = {
 }
 
 export function ActivityPanel({ doc, title: canvasTitle, results, waiting, select, close }: ActivityProps) {
-  const feed = useRef<HTMLDivElement>(null)
-  const follow = useRef(true)
   const { activity, progress, graph } = doc
-  useLayoutEffect(() => {
-    const element = feed.current
-    if (element && follow.current) element.scrollTop = element.scrollHeight
-  }, [activity, progress])
 
   const logged = new Set(activity.map(item => item.nodeId))
   const nodes = new Map(graph.nodes.map(node => [node.id, node]))
@@ -62,12 +56,7 @@ export function ActivityPanel({ doc, title: canvasTitle, results, waiting, selec
   return (
     <aside className="activity-panel" aria-label="Activity">
       <div className="inspector-head"><h2>Activity</h2><Close onClick={close} /></div>
-      <div ref={feed} className="activity-feed" role="log"
-        onScroll={event => {
-          const element = event.currentTarget
-          follow.current = element.scrollTop + element.clientHeight >= element.scrollHeight - 1
-        }}
-      >
+      <ActivityFeed activity={activity} progress={progress} className="activity-feed" role="log">
         {activity.map((item, index) => (
           <div className="activity-item" key={JSON.stringify([item.nodeId, item.id])}>
             {item.nodeId !== activity[index - 1]?.nodeId && link(item.nodeId)}
@@ -76,7 +65,7 @@ export function ActivityPanel({ doc, title: canvasTitle, results, waiting, selec
           </div>
         ))}
         {progress.filter(event => !logged.has(event.nodeId)).map(event => link(event.nodeId))}
-      </div>
+      </ActivityFeed>
     </aside>
   )
 }

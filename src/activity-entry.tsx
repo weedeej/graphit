@@ -1,7 +1,31 @@
 import { Check, CircleAlert, LoaderCircle, SquareTerminal } from 'lucide-react'
+import { useLayoutEffect, useRef, type HTMLAttributes } from 'react'
 import { AgentReply } from './agent-reply'
 import { FailedCheckAction } from './result-actions'
-import type { Activity } from './shared'
+import type { Activity, Progress } from './shared'
+
+type ActivityFeedProps = HTMLAttributes<HTMLDivElement> & {
+  activity: readonly Activity[]
+  progress?: readonly Progress[]
+}
+
+function atBottom(element: HTMLDivElement) {
+  return element.scrollTop + element.clientHeight >= element.scrollHeight - 1
+}
+
+export function ActivityFeed({ activity, progress, ...props }: ActivityFeedProps) {
+  const feed = useRef<HTMLDivElement>(null)
+  const follow = useRef(true)
+  useLayoutEffect(() => {
+    const element = feed.current
+    if (!element) return
+    if (follow.current) element.scrollTop = element.scrollHeight
+    // A shorter entry can bring the bottom into view without firing a scroll event.
+    else follow.current = atBottom(element)
+  }, [activity, progress])
+
+  return <div {...props} ref={feed} onScroll={event => { follow.current = atBottom(event.currentTarget) }} />
+}
 
 type ActivityEntryProps = {
   item: Omit<Activity, 'nodeId'>

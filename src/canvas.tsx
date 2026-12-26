@@ -8,7 +8,7 @@ import {
   Check, Circle, CircleAlert, CircleQuestionMark, CircleStop, LoaderCircle, Maximize, Minus, Network, Play, Plus, Redo2, Undo2, Unlink2, X,
 } from 'lucide-react'
 import type { Activity, Edge, Graph, Progress, Step } from './shared'
-import { ActivityEntry } from './activity-entry'
+import { ActivityEntry, ActivityFeed } from './activity-entry'
 import type { BuildDecision } from './build-needs'
 import { connectionStatuses, ConnectionStatus, type WireStatus } from './connection-status'
 import { dependencyTrace } from './dependency-trace'
@@ -80,7 +80,8 @@ function Task({ data: { step, start, number, blockedReason, event, waiting, dism
       </div>
       {step.instruction && <p>{step.instruction}</p>}
       {!!activity?.length && (
-        <div className="task-activity nowheel nodrag nopan" role="region" aria-label={title + ' activity'} tabIndex={0}
+        <ActivityFeed activity={activity} className="task-activity nowheel nodrag nopan"
+          role="region" aria-label={title + ' activity'} tabIndex={0}
           onClick={event => event.stopPropagation()}
           onKeyDown={event => {
             // Keep native scrolling without activating React Flow's node and pan shortcuts.
@@ -89,7 +90,7 @@ function Task({ data: { step, start, number, blockedReason, event, waiting, dism
           }}
         >
           {activity.map(item => <ActivityEntry key={item.id} item={item} active={!waiting} />)}
-        </div>
+        </ActivityFeed>
       )}
       {!addition && <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />}
     </article>

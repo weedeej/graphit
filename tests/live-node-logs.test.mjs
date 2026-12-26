@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
 
-test('live node logs reconnect, update independently and start fresh on retry', async t => {
+async function openLiveGraph(t) {
   const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
   t.after(() => browser.close())
   const page = await browser.newPage()
@@ -48,6 +48,7 @@ test('live node logs reconnect, update independently and start fresh on retry', 
       activity({ ...tool, status: 'completed' }, canvas.id)
       activity({ nodeId: 'review', id: 'live:steer', kind: 'steer', text: 'Check the examples too.' }, canvas.id)
     }
+    window.commentary = entry => activity({ kind: 'commentary', ...entry }, canvas.id)
     window.completeCheck = () => progress({ nodeId: 'check', status: 'completed' }, canvas.id)
     window.failReview = () => {
       progress({ nodeId: 'review', status: 'failed' }, canvas.id)
@@ -57,6 +58,11 @@ test('live node logs reconnect, update independently and start fresh on retry', 
   })
   await page.goto(new URL('../dist/index.html', import.meta.url).href)
   const button = name => page.getByRole('button', { name, exact: true })
+  return { page, button }
+}
+
+test('live node logs reconnect, update independently and start fresh on retry', async t => {
+  const { page, button } = await openLiveGraph(t)
   const review = button('Review')
   const check = button('Check')
   const log = name => page.getByRole('complementary', { name }).getByRole('log')
@@ -138,4 +144,64 @@ test('live node logs reconnect, update independently and start fresh on retry', 
   assert.match(history, /You steered\s*Check the examples too\./)
   assert.doesNotMatch(history, /npm test/)
   await page.evaluate(() => window.finishRun())
+})
+
+test('live logs follow new and growing entries independently, pausing until the reader returns to the bottom', async t => {
+  const { page, button } = await openLiveGraph(t)
+  const review = button('Review').getByRole('region')
+  const check = button('Check').getByRole('region')
+  await review.getByText('Reading').waitFor()
+  await check.getByLabel('Running').waitFor()
+  async function publish(nodeId, id, ...paragraphs) {
+    await page.evaluate(entry => window.commentary(entry), {
+      nodeId, id: `live:${nodeId}:${id}`, text: paragraphs.join('\n\n'),
+    })
+    const log = nodeId === 'review' ? review : check
+    await log.getByText(paragraphs.at(-1), { exact: true }).waitFor()
+  }
+  const position = log => log.evaluate(element => element.scrollTop)
+  async function atBottom(log) {
+    const { top, bottom } = await log.evaluate(element => ({
+      top: element.scrollTop, bottom: element.scrollHeight - element.clientHeight,
+    }))
+    assert.ok(bottom > 0, 'The log overflows its card')
+    assert.equal(top, bottom)
+  }
+
+  const sections = '- Introduction\n- Release notes\n- Migration guide\n- Examples\n- Appendix'
+  await publish('review', 'sections', sections, 'Reviewing sections.')
+  await atBottom(review)
+  await publish('review', 'sections', sections, 'Reviewing sections.', 'Checking references.')
+  await atBottom(review)
+
+  const paused = await review.evaluate(element => new Promise(resolve => {
+    element.addEventListener('scroll', () => resolve(element.scrollTop), { once: true })
+    element.scrollTop /= 2
+  }))
+  assert.ok(paused > 0)
+  await publish('check', 'links', sections, 'Checking links.')
+  await atBottom(check)
+  assert.equal(await position(review), paused)
+  await publish('check', 'links', sections, 'Checking links.', 'Links verified.')
+  await atBottom(check)
+  assert.equal(await position(review), paused)
+  await publish('review', 'sections', sections, 'Reviewing sections.', 'Checking references.', 'References verified.')
+  assert.equal(await position(review), paused)
+  await publish('review', 'summary', 'Preparing summary.')
+  assert.equal(await position(review), paused)
+
+  await review.press('End')
+  await t.waitFor(() => atBottom(review))
+  await publish('review', 'summary', 'Preparing summary.', 'Summary ready.')
+  await atBottom(review)
+  await publish('review', 'result', 'Review complete.')
+  await atBottom(review)
+
+  // A shorter entry can bring the bottom into view without moving the scrollbar.
+  await check.press('Home')
+  await t.waitFor(async () => assert.equal(await position(check), 0))
+  await publish('check', 'links', 'Updating report.')
+  assert.ok(await check.evaluate(element => element.scrollHeight === element.clientHeight))
+  await publish('check', 'links', sections, 'Link report ready.')
+  await atBottom(check)
 })

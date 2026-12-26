@@ -1,3 +1,4 @@
+import type { ChildNeed } from './child-needs'
 import type { CodexAnswer, CodexPrompt } from './codex-request'
 import type { GitFileRequest, GitRepository, GitTarget } from './git-types'
 import type { TaskPreference } from './model-preferences'
@@ -65,6 +66,7 @@ export type Step = {
   id: string
   title: string
   instruction: string
+  needs?: ChildNeed[]
   resultEvidence?: ResultEvidence
   // Omitted means undeclared. An empty list declares no writes.
   writeScope?: string[]

@@ -112,6 +112,14 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
         ? !target.has(e.source) && !target.has(e.target)
         : !sameEdge(e, target)),
     }
+    const child = next.nodes.find(node => node.needs?.some(need => target instanceof Set
+      ? need.producerIds.some(id => target.has(id))
+      : node.id === target.target && need.producerIds.includes(target.source)))
+    if (child) {
+      select(child.id)
+      warn('Update this node’s needs before removing the producer or its connection.')
+      return
+    }
     if (next.startId && target instanceof Set && target.has(next.startId)) delete next.startId
     edit(next)
     select(null)
@@ -132,7 +140,8 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
         event.preventDefault()
         travel(event.key.toLowerCase() === 'z' && !event.shiftKey)
       }
-      if (event.key === 'Delete' || event.key === 'Backspace') remove()
+      // A blocked removal opens the dependent. Holding the key must not delete it.
+      if (!event.repeat && (event.key === 'Delete' || event.key === 'Backspace')) remove()
     }
     function outside(event: PointerEvent) {
       if (event.target instanceof Element && !event.target.closest('.menu')) setMenu(false)

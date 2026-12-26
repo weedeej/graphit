@@ -1,3 +1,4 @@
+import type { ChildNeed } from './child-needs'
 import {
   hasPending, type Activity, type Graph, type Mention, type ModelSettings, type Progress, type RunMode, type Step,
 } from './shared'
@@ -19,7 +20,7 @@ export function startNodeId(graph: Graph): string | undefined {
 }
 
 // A task is reachable when it is Start or has an already-reachable parent.
-// Incoming connections from outside this run are not prerequisites at a join.
+// A parent outside this run is only required when explicitly named as a producer.
 function reachable(graph: Graph) {
   const tasks = executionOrder(graph)
   const start = graph.startId ?? tasks[0]?.id
@@ -27,25 +28,29 @@ function reachable(graph: Graph) {
   for (const edge of graph.edges) incoming.get(edge.target)?.add(edge.source)
   const parents = new Map<string, Set<string>>()
   const blocked = new Set<string>()
-  const order = tasks.filter(({ id, rejected }) => {
+  const unavailableProducer = new Set<string>()
+  const order = tasks.filter(({ id, rejected, needs }) => {
     const inputs = incoming.get(id)!
     for (const parent of inputs) if (!parents.has(parent)) inputs.delete(parent)
     if (id !== start && !inputs.size) return false
-    // Keep the path through a rejected step visible to joins so they cannot
+    // Keep the path through a blocked step visible to joins so they cannot
     // run with a missing prerequisite just because another branch is ready.
     parents.set(id, inputs)
-    if (rejected || [...inputs].some(parent => blocked.has(parent))) {
-      blocked.add(id)
-      return false
+    const rejectedInput = [...inputs].some(parent => blocked.has(parent) && !unavailableProducer.has(parent))
+    if (!rejected && !rejectedInput) {
+      const missing = needs?.some(need => need.producerIds.some(producer => !inputs.has(producer)))
+      if (!missing && ![...inputs].some(parent => unavailableProducer.has(parent))) return true
+      unavailableProducer.add(id)
     }
-    return true
+    blocked.add(id)
+    return false
   })
-  return { tasks: tasks.filter(node => !node.rejected && !blocked.has(node.id)), order, parents, blocked }
+  return { tasks: tasks.filter(node => !node.rejected && !blocked.has(node.id)), order, parents, blocked, unavailableProducer }
 }
 
 export function runPath(graph: Graph) {
-  const { order, blocked } = reachable(graph)
-  return { order, blocked }
+  const { order, blocked, unavailableProducer } = reachable(graph)
+  return { order, blocked, unavailableProducer }
 }
 
 export function runOrder(graph: Graph): Step[] {
@@ -89,6 +94,16 @@ function sameResultEvidence(before: Step['resultEvidence'], after: Step['resultE
     before?.note === after?.note && before?.failed === after?.failed
 }
 
+function sameChildNeeds(before: ChildNeed[] = [], after: ChildNeed[] = []) {
+  if (before === after) return true
+  if (before.length !== after.length) return false
+  const keys = (needs: ChildNeed[]) => needs.map(need => JSON.stringify([
+    need.kind, need.kind === 'source' ? undefined : need.target, need.reason, need.producerIds.toSorted(),
+  ])).sort()
+  const next = keys(after)
+  return keys(before).every((key, i) => key === next[i])
+}
+
 function sameWriteScope(before?: string[], after?: string[]) {
   if (before === after) return true
   if (!before || !after) return false
@@ -121,6 +136,7 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
     const old = nodes.get(id)
     if (!old || old.title !== title || old.instruction !== instruction) continue
     if (!sameResultEvidence(old.resultEvidence, node.resultEvidence)) continue
+    if (!sameChildNeeds(old.needs, node.needs)) continue
     if (!sameWriteScope(old.writeScope, node.writeScope)) continue
     // Rematching a preference at dispatch must not erase the attempt being retried.
     if (!sameSelection(old, node)) continue
@@ -139,6 +155,7 @@ export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode) {
   if (hasPending(graph)) throw new Error('Review all pending nodes before running this canvas.')
   const plan = reachable(graph)
   if (!plan.order.length) {
+    if (plan.unavailableProducer.size) throw new Error('Choose a Start Node that reaches all its required producers.')
     if (graph.nodes.some(node => node.rejected)) throw new Error('Accept the Start Node or choose another before running.')
     throw new Error('Add a Start Node before running the graph.')
   }

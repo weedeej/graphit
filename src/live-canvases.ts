@@ -30,6 +30,34 @@ const referenceTools = [
   },
 ]
 
+const needFields = {
+  producerIds: {
+    type: 'array', items: { type: 'string' }, minItems: 1, uniqueItems: true,
+    description: 'Local IDs of the tasks producing this input. Each must connect directly to this task.',
+  },
+  reason: { type: 'string', description: 'Why this task needs that input.' },
+}
+
+const needs = {
+  type: 'array',
+  description: 'Proposed inputs for this task. A runtime need does not authorize a restart.',
+  items: {
+    anyOf: [
+      {
+        type: 'object', additionalProperties: false, required: ['kind', 'producerIds', 'reason'],
+        properties: { kind: { type: 'string', enum: ['source'] }, ...needFields },
+      },
+      {
+        type: 'object', additionalProperties: false, required: ['kind', 'producerIds', 'reason', 'target'],
+        properties: {
+          kind: { type: 'string', enum: ['artifact', 'runtime'] }, ...needFields,
+          target: { type: 'string', description: 'Name the built artifact or the capability needed in the running app.' },
+        },
+      },
+    ],
+  },
+}
+
 const proposalTool = {
   type: 'function' as const,
   name: 'graphit_propose_canvas',
@@ -44,7 +72,7 @@ const proposalTool = {
         type: 'array', description: 'Tasks with unique IDs local to this proposal and self-contained instructions.',
         items: {
           type: 'object', additionalProperties: false, required: ['id', 'title', 'instruction'],
-          properties: { id: { type: 'string' }, title: { type: 'string' }, instruction: { type: 'string' } },
+          properties: { id: { type: 'string' }, title: { type: 'string' }, instruction: { type: 'string' }, needs },
         },
       },
       edges: {

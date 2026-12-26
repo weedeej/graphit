@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { validMentions } from './canvas-mentions'
+import { checkChildNeeds } from './child-needs'
 import { graphOrder } from './plan'
 import { validResultEvidence } from './result-evidence'
 import { example, validModelSettings, validWriteScope, type Graph } from './shared'
@@ -27,6 +28,7 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
     !value.edges.every((edge) => typeof edge?.source === 'string' && typeof edge.target === 'string')
   ) throw new Error('Invalid Graphit graph.')
   graphOrder(value as Graph)
+  checkChildNeeds(value as Graph)
   if (value.startId !== undefined && !value.nodes.some(node =>
     node.id === value.startId && node.additionOf === undefined)) {
     throw new Error('Choose a valid Start Node.')

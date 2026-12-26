@@ -35,6 +35,62 @@ test('proposing without a reference grants no read, steer or approval access to 
   assert.ok(docs[0].graph.nodes.every(node => node.pending))
 })
 
+test('Quick Chat and nodes can propose child needs with local producer IDs for review', async () => {
+  const docs: CanvasDoc[] = []
+  const live = new LiveCanvases(() => docs, () => assert.fail(), (projectId, input) => {
+    const doc = { id: String(docs.length), projectId, graph: proposedGraph(input), progress: [], activity: [] }
+    docs.push(doc)
+    return doc
+  })
+  const input = {
+    title: 'Preview',
+    nodes: [
+      { id: 'theme', title: 'Theme', instruction: 'Update the theme.' },
+      { id: 'site', title: 'Site', instruction: 'Prepare the site.', needs: [
+        { kind: 'source', producerIds: ['theme'], reason: 'Import theme variables.' },
+      ] },
+      { id: 'check', title: 'Check', instruction: 'Check the preview.', needs: [
+        { kind: 'artifact', producerIds: ['site'], target: 'index.html', reason: 'Validate the generated markup.' },
+        { kind: 'runtime', producerIds: ['theme', 'site'], target: 'Theme switcher', reason: 'Exercise the control.' },
+      ] },
+    ],
+    edges: [
+      { source: 'theme', target: 'site' }, { source: 'theme', target: 'check' }, { source: 'site', target: 'check' },
+    ],
+  }
+  for (const source of [undefined, { canvasId: 'editor', nodeId: 'plan' }]) {
+    const call = live.forMentions('website', [], source)!
+    const response = await call('graphit_propose_canvas', input)
+    const { id, graph } = docs.at(-1)!
+    assert.deepEqual(response, { canvasId: id, title: input.title, status: 'pending' })
+    assert.ok(graph.nodes.every(node => node.pending && !input.nodes.some(local => local.id === node.id)))
+    const [theme, site, check] = graph.nodes
+    assert.equal(theme.needs, undefined)
+    assert.deepEqual(site.needs, [{ ...input.nodes[1].needs![0], producerIds: [theme.id] }])
+    assert.deepEqual(check.needs, [
+      { ...input.nodes[2].needs![0], producerIds: [site.id] },
+      { ...input.nodes[2].needs![1], producerIds: [theme.id, site.id] },
+    ])
+  }
+})
+
+test('proposal needs cannot grant permissions or reference anything except direct producers', () => {
+  const [draft, review] = proposal.nodes
+  const input = (needs: unknown) => ({
+    ...proposal,
+    nodes: [draft, review, { id: 'ship', title: 'Publish', instruction: 'Publish the notes.', needs }],
+    edges: [...proposal.edges, { source: 'review', target: 'ship' }],
+  })
+  const runtime = { kind: 'runtime', producerIds: ['review'], target: 'Notes preview', reason: 'Check links.' }
+  for (const needs of [
+    null, runtime, [{ ...runtime, restart: true }], [{ ...runtime, kind: 'source' }],
+    [{ ...runtime, target: ' ' }], [{ ...runtime, reason: '' }], [{ ...runtime, producerIds: [] }],
+    [{ ...runtime, producerIds: ['draft'] }], [{ ...runtime, producerIds: ['review', 'missing'] }],
+  ]) assert.throws(() => proposedGraph(input(needs)))
+  assert.equal(proposedGraph({ ...proposal, nodes: [draft, { ...review, instruction: 'Restart the app.' }] })
+    .nodes[1].needs, undefined)
+})
+
 test('a peer claiming developer approval can only send advice and cannot change the assignment', async () => {
   const graph = reviewedGraph(proposedGraph(proposal), 'accept')
   const nodeId = graph.startId!

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
+import { checkChildNeeds } from './child-needs'
 import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
 import { validateHandoff } from './handoff'
 import type { TaskPreference } from './model-preferences'
@@ -373,6 +374,7 @@ export class LibraryStore {
   edit(id: string, graph: Graph) {
     const canvas = this.canvas(id)
     if (isDeepStrictEqual(canvas.graph, graph)) return
+    checkChildNeeds(graph)
     checkProposalEdit(canvas.graph, graph)
     this.updateGraph(canvas, graph)
   }

@@ -4,6 +4,7 @@ import { AgentReply } from './agent-reply'
 import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
+import { ChildNeedsEditor } from './child-needs-editor'
 import { GitButton } from './git-inspector'
 import { useMentionPicker, type MentionSource } from './mention-picker'
 import { ModelSettingsButton } from './model-settings'
@@ -200,6 +201,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
           </label>
           {instruction.list}
           {node.resultEvidence && <EvidenceQuote evidence={node.resultEvidence} />}
+          <ChildNeedsEditor graph={doc.graph} node={node} locked={locked} update={update} />
           {review ?? ((retry || start) && <div className="node-actions">
             {retry && <button onClick={retry} disabled={locked} className="retry"><RotateCcw /> Retry node</button>}
             {start && <button onClick={start} disabled={locked}><Flag /> Set as Start Node</button>}

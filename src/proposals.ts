@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
+import { checkChildNeeds, validChildNeeds } from './child-needs'
 import { arrangeGraph } from './layout'
 import { graphOrder } from './plan'
 import { hasPending, type Graph, type ModelSettings, type Step } from './shared'
 
-function fields(value: unknown, ...keys: string[]) {
+function fields(value: unknown, required: string[], optional: string[] = []) {
   if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype ||
-    Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))) {
+    !required.every(key => Object.hasOwn(value, key)) ||
+    Object.keys(value).some(key => !required.includes(key) && !optional.includes(key))) {
     throw new Error('Invalid canvas proposal fields.')
   }
   return value as Record<string, unknown>
@@ -17,8 +19,16 @@ function text(value: unknown) {
   return value.trim()
 }
 
+function proposedNeeds(value: unknown) {
+  if (!validChildNeeds(value)) throw new Error('Invalid needs on a proposed node.')
+  return value.map(need => ({
+    ...need, producerIds: need.producerIds.map(text), reason: text(need.reason),
+    ...(need.kind !== 'source' && { target: text(need.target) }),
+  }))
+}
+
 export function proposedGraph(input: unknown): Graph {
-  const { title, nodes, edges } = fields(input, 'title', 'nodes', 'edges')
+  const { title, nodes, edges } = fields(input, ['title', 'nodes', 'edges'])
   if (!Array.isArray(nodes) || !nodes.length || !Array.isArray(edges)) {
     throw new Error('Provide the proposed nodes and connections.')
   }
@@ -26,25 +36,33 @@ export function proposedGraph(input: unknown): Graph {
   const graph: Graph = {
     title: text(title),
     nodes: nodes.map(value => {
-      const node = fields(value, 'id', 'title', 'instruction')
+      const node = fields(value, ['id', 'title', 'instruction'], ['needs'])
       return {
         id: text(node.id), title: text(node.title), instruction: text(node.instruction),
+        ...(Object.hasOwn(node, 'needs') && { needs: proposedNeeds(node.needs) }),
         x: 0, y: 0, pending: true,
       }
     }),
     edges: edges.map(value => {
-      const edge = fields(value, 'source', 'target')
+      const edge = fields(value, ['source', 'target'])
       return { source: text(edge.source), target: text(edge.target) }
     }),
   }
   graphOrder(graph)
+  checkChildNeeds(graph)
   const targets = new Set(graph.edges.map(edge => edge.target))
   const roots = graph.nodes.filter(node => !targets.has(node.id))
   if (roots.length !== 1) throw new Error('Connect all proposed nodes to a single Start Node.')
   const ids = new Map(graph.nodes.map(node => [node.id, randomUUID()]))
   return arrangeGraph({
     title: graph.title, startId: ids.get(roots[0].id),
-    nodes: graph.nodes.map(node => ({ ...node, id: ids.get(node.id)! })),
+    nodes: graph.nodes.map(node => {
+      const saved = { ...node, id: ids.get(node.id)! }
+      if (node.needs) saved.needs = node.needs.map(need => ({
+        ...need, producerIds: need.producerIds.map(id => ids.get(id)!),
+      }))
+      return saved
+    }),
     edges: graph.edges.map(edge => ({ source: ids.get(edge.source)!, target: ids.get(edge.target)! })),
   })
 }
@@ -70,7 +88,7 @@ export function reviewedGraph(graph: Graph, decision: unknown, nodeId?: unknown,
 function reviewStructure(graph: Graph) {
   const nodes = graph.nodes.map(node => {
     if (node.pending) return node
-    const { title, instruction, mentions, writeScope, modelSettings, inheritedModelSettings, ...fixed } = node
+    const { title, instruction, mentions, needs, writeScope, modelSettings, inheritedModelSettings, ...fixed } = node
     return fixed
   })
   return { ...graph, nodes }

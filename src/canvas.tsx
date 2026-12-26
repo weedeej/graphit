@@ -34,7 +34,7 @@ export function Status({ event, rejected, waiting }: { event?: Progress; rejecte
 }
 
 type TaskNode = Node<{
-  step: Step; start: boolean; number?: number; blocked: boolean; event?: Progress; waiting: boolean; dismiss?: () => void
+  step: Step; start: boolean; number?: number; blockedReason?: string; event?: Progress; waiting: boolean; dismiss?: () => void
 }, 'task'>
 type Wire = FlowEdge<{ remove: () => void }, 'wire'>
 
@@ -42,11 +42,11 @@ function taskTitle(step: Step, start: boolean) {
   return step.title.trim() || (start ? 'Start Node' : 'Untitled node')
 }
 
-function Task({ data: { step, start, number, blocked, event, waiting, dismiss }, isConnectable }: NodeProps<TaskNode>) {
+function Task({ data: { step, start, number, blockedReason, event, waiting, dismiss }, isConnectable }: NodeProps<TaskNode>) {
   const addition = !!step.additionOf
   const title = taskTitle(step, start)
   const disconnected = !addition && !step.rejected && number === undefined
-    ? blocked ? 'Blocked by a rejected node' : 'Outside the start path' : undefined
+    ? blockedReason ?? 'Outside the start path' : undefined
   const state = addition ? 'addition' : step.pending ? 'pending' : step.rejected ? 'rejected' : waiting ? 'waiting' : event?.status
   const startTitle = start && title.toLowerCase() === 'start node'
   return (
@@ -83,7 +83,12 @@ function Connection({ selected, data, ...props }: EdgeProps<Wire>) {
           <button
             className="disconnect nodrag nopan"
             style={{ transform: 'translate(-50%, -50%) translate(' + x + 'px,' + y + 'px)' }}
-            aria-label="Remove connection" title="Remove connection" onClick={data?.remove}
+            aria-label="Remove connection" title="Remove connection"
+            onClick={event => {
+              // The label portal bubbles to the edge, which would reselect it over the dependent.
+              event.stopPropagation()
+              data?.remove()
+            }}
           >
             <X size={16} />
           </button>
@@ -161,13 +166,13 @@ export function Canvas({ projectId, graph, events, waiting, unread, dismissAddit
   const previousView = useRef<Viewport | null>(null)
   const flow = useReactFlow()
   const [drag, setDrag] = useState<Map<string, XYPosition>>()
-  const { startId, tasks, numbers, blocked } = useMemo(() => {
-    const { order, blocked } = runPath(graph)
+  const { startId, tasks, numbers, blocked, unavailableProducer } = useMemo(() => {
+    const { order, blocked, unavailableProducer } = runPath(graph)
     return {
       startId: startNodeId(graph),
       tasks: new Set(graph.nodes.filter(step => !step.additionOf).map(step => step.id)),
       numbers: new Map(order.map(({ id }, i) => [id, i + 1])),
-      blocked,
+      blocked, unavailableProducer,
     }
   }, [graph])
   const additionCount = graph.nodes.length - tasks.size
@@ -182,7 +187,9 @@ export function Canvas({ projectId, graph, events, waiting, unread, dismissAddit
     position: drag?.get(step.id) ?? { x: step.x, y: step.y },
     connectable: step.additionOf ? false : undefined,
     data: {
-      step, start: step.id === startId, number: numbers.get(step.id), blocked: blocked.has(step.id), event: events.get(step.id),
+      step, start: step.id === startId, number: numbers.get(step.id), event: events.get(step.id),
+      blockedReason: unavailableProducer.has(step.id) ? 'Blocked by a required producer outside the start path'
+        : blocked.has(step.id) ? 'Blocked by a rejected node' : undefined,
       waiting: waiting(step.id), dismiss: unread.has(step.id) ? () => dismissAddition(step.id) : undefined,
     },
     ariaLabel: taskTitle(step, step.id === startId),

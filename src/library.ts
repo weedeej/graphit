@@ -7,6 +7,7 @@ import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
 import { validateHandoff } from './handoff'
 import type { TaskPreference } from './model-preferences'
 import { activityAfterEdit, interruptProgress, settledActivity } from './plan'
+import { checkPinDraft, checkProjectPins, validPinSource, type PinSource, type ProjectPin } from './project-pins'
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
 import { validResultEvidence, validResultNotes, type ResultEvidence } from './result-evidence'
 import {
@@ -14,7 +15,7 @@ import {
 } from './run-state'
 import {
   example, hasPending, interruptedUsage, updateUsage, type UsageAttempt, type Activity, type CanvasDoc, type Graph, type Library, type ModelSettings,
-  type Progress, type RunMode, type Step,
+  type Progress, type Project, type RunMode, type Step,
 } from './shared'
 
 function readOptional(path: string): unknown {
@@ -176,6 +177,7 @@ export class LibraryStore {
       if (!Number.isFinite(doc.lastInteractedAt)) doc.lastInteractedAt = statSync(path).mtime.getTime()
       return doc
     })
+    for (const project of projects) checkProjectPins(project, canvases)
     this.data = { projects, canvases, tabs, activeId }
     const restored = this.recover(canvases.map(restoredCanvas), true)
     restored.forEach((doc, i) => {
@@ -230,6 +232,46 @@ export class LibraryStore {
     const project = this.data.projects.find(item => item.id === id)
     if (!project) throw new Error('Unknown project.')
     return project
+  }
+
+  private savePins(project: Project, pins: ProjectPin[]) {
+    const updated = { ...project, pins }
+    checkProjectPins(updated, this.data.canvases)
+    const projects = this.data.projects.map(item => item === project ? updated : item)
+    this.saveIndex({ ...this.data, projects })
+    return pins
+  }
+
+  createPin(projectId: unknown, source: PinSource, draft: unknown): ProjectPin[] {
+    return this.createPins(projectId, [{ source, draft }])
+  }
+
+  createPins(projectId: unknown, entries: { source: PinSource; draft: unknown }[]): ProjectPin[] {
+    const project = this.project(projectId)
+    const pins = entries.map(({ source, draft }) => {
+      if (!validPinSource(source)) throw new Error('Invalid project pin source.')
+      if ('canvasId' in source) {
+        const canvas = this.canvas(source.canvasId)
+        const node = canvas.graph.nodes.find(item => item.id === source.nodeId)
+        if (canvas.projectId !== project.id || !node || node.pending || node.rejected || node.additionOf !== undefined) {
+          throw new Error('Invalid project pin source.')
+        }
+      }
+      checkPinDraft(draft, source)
+      return { ...draft, id: randomUUID(), source: { ...source }, revision: 1 }
+    })
+    return this.savePins(project, [...(project.pins ?? []), ...pins])
+  }
+
+  changePin(projectId: unknown, id: unknown, revision: unknown, draft: unknown): ProjectPin[] {
+    const project = this.project(projectId)
+    const pins = project.pins ?? []
+    const index = pins.findIndex(pin => pin.id === id)
+    const pin = pins[index]
+    if (!pin || pin.retired || pin.revision !== revision) throw new Error('This pin has changed or was retired.')
+    if (draft !== null) checkPinDraft(draft, pin.source)
+    const updated = { ...pin, ...(draft ?? { retired: true as const }), revision: revision + 1 }
+    return this.savePins(project, pins.with(index, updated))
   }
 
   workspace(canvasId: string) {

@@ -1,14 +1,44 @@
 import { createResponder, type CodexAnswer, type CodexResponder } from './codex-request'
+import { canPinField, copiesSensitiveValue, looksSensitive } from './project-pins'
 import type { PromptRequest } from './shared'
 
 type Source = { canvasId: string } | { chatId: string }
-type Pending = { request: PromptRequest; finish: (answer: CodexAnswer | null) => void }
+type Pending = { request: PromptRequest; input: boolean; finish: (answer: CodexAnswer | null) => void }
+type SaveChoices = (request: PromptRequest, entries: { fieldIndex: number; draft: unknown }[]) => void
+
+function choiceEntry(request: PromptRequest, answer: CodexAnswer, pin: unknown) {
+  if (!pin || typeof pin !== 'object' || Object.keys(pin).length !== 3 ||
+      !('kind' in pin) || !('scope' in pin) || !('fieldIndex' in pin) ||
+      typeof pin.fieldIndex !== 'number' || !Number.isSafeInteger(pin.fieldIndex)) {
+    throw new Error('Invalid choice pin.')
+  }
+  const { fieldIndex, kind, scope } = pin
+  const fields = request.prompt.fields ?? []
+  const field = fields[fieldIndex]
+  if (!field || !canPinField(field) || fields.some(other => other !== field && other.id === field.id) ||
+      !Object.hasOwn(answer.values, field.id)) throw new Error('This answer cannot be pinned.')
+  const value = answer.values[field.id]
+  if (!value.trim() || (field.type === 'select' && !field.allowOther &&
+      !field.options?.some(option => option.value === value && option.label === value))) {
+    throw new Error('Choose an answer to pin.')
+  }
+  // Use only the visible question and its submitted answer. Never copy the form,
+  // option descriptions, or values supplied separately as part of the pin.
+  const text = field.label.trim() + '\n' + value.trim()
+  if (looksSensitive(value) || fields.some(other => {
+    const answerValue = Object.hasOwn(answer.values, other.id) && answer.values[other.id].trim()
+    return copiesSensitiveValue(other.label, text) || (answerValue && (
+      (!canPinField(other) && text.includes(answerValue)) || copiesSensitiveValue(answerValue, text)
+    ))
+  })) throw new Error('Sensitive answers cannot be pinned.')
+  return { fieldIndex, draft: { kind, scope, text } }
+}
 
 export class PromptRegistry {
   private nextId = 0
   private readonly pending = new Map<number, Pending>()
 
-  constructor(private readonly publish: (requests: PromptRequest[]) => void) {}
+  constructor(private readonly publish: (requests: PromptRequest[]) => void, private readonly saveChoices?: SaveChoices) {}
 
   private update() {
     this.publish(Array.from(this.pending.values(), entry => entry.request))
@@ -24,12 +54,13 @@ export class PromptRegistry {
       const target = 'chatId' in source ? source : { canvasId: source.canvasId, nodeId }
       const respond = createResponder(prompt => this.wait(
         { id: ++this.nextId, ...target, attemptId, prompt }, AbortSignal.any([signal, owner]),
+        method === 'item/tool/requestUserInput',
       ))
       return respond(method, params, signal)
     }
   }
 
-  private wait(request: PromptRequest, ended: AbortSignal) {
+  private wait(request: PromptRequest, ended: AbortSignal, input: boolean) {
     return new Promise<CodexAnswer | null>(resolve => {
       if (ended.aborted) return resolve(null)
       const cancel = () => finish(null)
@@ -40,21 +71,33 @@ export class PromptRegistry {
         resolve(answer)
       }
       ended.addEventListener('abort', cancel)
-      this.pending.set(request.id, { request, finish })
+      this.pending.set(request.id, { request, input, finish })
       this.update()
     })
   }
 
-  answer(id: unknown, attemptId: unknown, answer: unknown) {
-    if (typeof id !== 'number') return
-    const current = this.pending.get(id)
-    if (!current || current.request.attemptId !== attemptId) return
+  answer(id: unknown, attemptId: unknown, answer: unknown, pins?: unknown) {
+    const current = typeof id === 'number' && this.pending.get(id)
+    if (!current || current.request.attemptId !== attemptId) {
+      if (pins !== undefined) throw new Error('This question is no longer active.')
+      return
+    }
     if (answer !== null && (
       typeof answer !== 'object' || !('action' in answer) || !('values' in answer) ||
       !current.request.prompt.actions.some(action => action.id === answer.action) ||
       !answer.values || typeof answer.values !== 'object' || Object.getPrototypeOf(answer.values) !== Object.prototype ||
       !Object.values(answer.values).every(value => typeof value === 'string')
     )) throw new Error('Invalid Codex response.')
-    current.finish(answer as CodexAnswer | null)
+    const response = answer as CodexAnswer | null
+    if (pins !== undefined) {
+      if (!current.input || response?.action !== 'send' || !this.saveChoices || !Array.isArray(pins) || !pins.length) {
+        throw new Error('This answer cannot be pinned.')
+      }
+      const entries = Array.from(pins, pin => choiceEntry(current.request, response, pin))
+      if (new Set(entries.map(entry => entry.fieldIndex)).size !== entries.length) throw new Error('Duplicate choice pin.')
+      // A failed validation or disk write leaves the prompt open for correction.
+      this.saveChoices(current.request, entries)
+    }
+    current.finish(response)
   }
 }

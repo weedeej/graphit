@@ -13,6 +13,7 @@ import { interactionTime, minute } from './interaction-time'
 import { lastModelSettings, matchPreference, taskPreferences } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { ActivityEntry } from './panels'
+import { PinResultButton, ProjectPinsButton } from './pin-editor'
 import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
 import type { ResultNote } from './result-evidence'
@@ -210,6 +211,8 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
               ))}
               {reply && (status === 'waiting' ? <div className="output agent"><AgentReply text={reply} /></div> : (
                 <ResultOutput projectId={project.id} source={source} text={reply} failed={status === 'error'}
+                  extraAction={result => status === 'completed' && <PinResultButton {...result}
+                    origin={{ chatId: id, turn: index + 1, attemptId: turns[index].usageAttempts?.at(-1)?.attemptId }} />}
                   className={status === 'error' ? 'error' : 'agent'} notes={resultNotes} saveNotes={async notes => {
                     setTurns(prev => prev.with(index, { ...prev[index], resultNotes: notes }))
                   }} />
@@ -301,6 +304,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
                     {expanded ? <FolderOpen /> : hiddenQuestion ? <Status waiting /> : <Folder />}
                     <span>{label}</span>
                   </button>
+                  <ProjectPinsButton projectId={id} title={'Project pins for ' + label} canvases={canvases} />
                   <button title="Quick Chat" aria-label={'Quick Chat for ' + label}
                     aria-description={chatWaiting ? waitingLabel : undefined}
                     aria-pressed={!!chat}

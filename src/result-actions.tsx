@@ -8,6 +8,7 @@ import './result-actions.css'
 
 type ResultProps = { projectId: string; source: string; text: string; draftKey?: object }
 type OutputProps = ResultProps & {
+  extraAction?: (result: ResultProps & { passage: () => string; disabled: boolean }) => ReactNode
   failed?: boolean
   plain?: boolean
   notes?: ResultNote[]
@@ -264,6 +265,7 @@ export function ResultOutput(props: OutputProps) {
         <Action label="Annotate passage" disabled={editing}
           onClick={() => change({ passage: passage(), value: '' })}><MessageSquarePlus /></Action>
         <Action label="Open source" disabled={opening} onClick={chooseSource}><FileSearch /></Action>
+        {props.extraAction?.({ projectId, source, text, passage: () => passage().quote, disabled: editing })}
         <Action label="Follow up" disabled={editing} onClick={() => followUp(passage())}><Reply /> Follow up</Action>
       </div>
       {targets.length > 0 && <div className="result-targets">

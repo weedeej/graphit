@@ -7,6 +7,7 @@ import { ChatComposer, type ComposerState } from './chat-composer'
 import { GitButton } from './git-inspector'
 import { useMentionPicker, type MentionSource } from './mention-picker'
 import { ModelSettingsButton } from './model-settings'
+import { PinResultButton } from './pin-editor'
 import { startNodeId } from './plan'
 import { EvidenceQuote, FailedCheckAction, ResultOutput } from './result-actions'
 import type { ResultNote } from './result-evidence'
@@ -218,6 +219,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
           )}
           {event.output && (event.status === 'running' ? <div className="output">{event.output}</div> : (
             <ResultOutput key={attemptId ?? event.output} draftKey={event} projectId={doc.projectId} source={origin}
+              extraAction={result => <PinResultButton {...result} origin={{ canvasId: doc.id, nodeId: node.id, attemptId }} />}
               text={event.output} failed={event.status === 'failed'} plain={event.status === 'stopped'}
               notes={event.resultNotes} saveNotes={saveNotes} />
           ))}

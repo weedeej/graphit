@@ -16,6 +16,9 @@ const graphit: Graphit = {
   newCanvas: (projectId, settings) => invoke('new-canvas', projectId, settings),
   gitChanges: target => invoke('git-changes', target),
   gitFile: (target, request) => invoke('git-file', target, request),
+  listPins: projectId => invoke('list-pins', projectId),
+  pinResult: (...args) => invoke('pin-result', ...args),
+  changePin: (...args) => invoke('change-pin', ...args),
   saveResultNotes: (...args) => invoke('save-result-notes', ...args),
   proposeFollowUp: (...args) => invoke('propose-follow-up', ...args),
   openResultSource: (...args) => invoke('open-result-source', ...args),
@@ -55,7 +58,7 @@ const graphit: Graphit = {
     ipcRenderer.on('steer-ready', receive)
     return () => ipcRenderer.removeListener('steer-ready', receive)
   },
-  answerPrompt: (id, attemptId, answer) => invoke('answer-prompt', id, attemptId, answer),
+  answerPrompt: (...args) => invoke('answer-prompt', ...args),
   onPrompt(callback) {
     const receive = (_event: IpcRendererEvent, requests: PromptRequest[]) => callback(requests)
     ipcRenderer.on('prompt', receive)

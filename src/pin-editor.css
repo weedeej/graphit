@@ -1,0 +1,41 @@
+.pin-dialog { font-size: 13px; line-height: 1.45; }
+.pin-dialog h2 { margin-right: 56px; }
+.pin-close {
+  position: absolute;
+  top: 15px;
+  right: 14px;
+  color: var(--text);
+}
+.pin-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--outline) transparent;
+  padding: 14px 22px 20px;
+}
+.pin-body fieldset { min-width: 0; border: 0; padding: 0; margin: 12px 0 0; }
+.pin-body textarea {
+  field-sizing: content;
+  min-height: 7em;
+  max-height: 40vh;
+  resize: vertical;
+}
+.pin-dialog footer .stop { margin-right: 0; }
+.pin-body [role=alert], .pin-body > .output { margin-top: 10px; }
+.pin-source, .pin-body [role=status] { color: var(--text); }
+.pin-body ul { margin: 0; padding: 0; list-style: none; }
+.pin-body li + li { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+.pin-body li .pin-source { margin-top: 6px; font-size: 12px; }
+.pin-actions { display: flex; align-items: center; gap: 4px; color: var(--text); margin: 0 -6px 4px 0; }
+.pin-actions strong { color: var(--ink); font-weight: 620; }
+.pin-actions span {
+  color: var(--accent);
+  background: var(--wash);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 12px;
+  margin: 0 auto 0 4px;
+}
+.pin-actions button { height: 28px; padding-inline: 6px; }
+.pin-actions .lucide { width: 15px; height: 15px; }
+.pin-actions button:last-child:hover { color: var(--red); background: var(--fail); }

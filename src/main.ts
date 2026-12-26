@@ -13,6 +13,8 @@ import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
 import { validTaskPreference, type TaskPreference } from './model-preferences'
+import { PinSources } from './pin-sources'
+import { pinsFor } from './project-pins'
 import { PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore, type ResolveProvider } from './providers'
 import { openResultSource } from './result-source'
@@ -133,6 +135,12 @@ function openCanvas() {
     if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
     return store.newCanvas(projectId, settings)
   })
+  const pinSources = new PinSources()
+  handle('list-pins', projectId => store.project(projectId).pins?.filter(pin => !pin.retired) ?? [])
+  handle('pin-result', (projectId, origin, output, draft) => pinSources.pinResult(store, projectId, origin, output, draft))
+  handle('change-pin', (projectId, id, revision, draft) => {
+    store.changePin(projectId, id, revision, draft)
+  })
   handle('save-result-notes', (id, nodeId, output, notes, attemptId) =>
     store.saveResultNotes(id, nodeId, output, notes, attemptId))
   handle('propose-follow-up', (projectId, instruction, evidence) => {
@@ -159,8 +167,9 @@ function openCanvas() {
     }
     store.edit(canvas.id, graph)
   })
-  const prompts = new PromptRegistry(requests => send('prompt', requests))
-  handle('answer-prompt', (id, attemptId, answer) => prompts.answer(id, attemptId, answer))
+  const prompts = new PromptRegistry(requests => send('prompt', requests),
+    (request, entries) => pinSources.pinChoices(store, request, entries))
+  handle('answer-prompt', (id, attemptId, answer, pins) => prompts.answer(id, attemptId, answer, pins))
   function recordActivity(canvasId: string, event: Activity, dispatchId = runs.get(canvasId)?.dispatchId) {
     if (!dispatchId || !store.isActive(canvasId, dispatchId)) return
     const item = store.activity(canvasId, event, dispatchId)
@@ -176,6 +185,7 @@ function openCanvas() {
     const source = 'canvasId' in target ? target : undefined
     const turn: Live = {
       call: live.forMentions(projectId, mentions, source),
+      projectPins: () => pinsFor(store.project(projectId), source?.canvasId, source?.nodeId),
       onSteer(steer) {
         const unregister = source && live.register(source.canvasId, source.nodeId, steer)
         const steerId = randomUUID()
@@ -235,7 +245,7 @@ function openCanvas() {
     }
     const onActivity = (event: Activity) => recordActivity(canvasId, event, dispatchId)
     const ask = prompts.responder({ canvasId }, controller.signal)
-    // Decision IDs are scoped to this dispatch. Prompts and answers stay in the live session.
+    // Decision IDs are scoped to this dispatch. Only explicitly pinned answers leave the live session.
     let nextDecision = 0
     const respond: CodexResponder = async (method, params, signal, attempt) => {
       if (!attempt || !active()) throw new Error('This attempt is no longer running.')
@@ -347,11 +357,13 @@ function openCanvas() {
   function closeChats() {
     for (const chat of chats.values()) chat.active?.controller.abort()
     chats.clear()
+    pinSources.closeChat()
   }
   handle('close-chat', id => {
     checkChatId(id)
     chats.get(id)?.active?.controller.abort()
     chats.delete(id)
+    pinSources.closeChat(id)
   })
   // Invoke replies can overtake webContents.send. Mark the end of the turn on
   // the same ordered event stream as its activity, steering and usage.
@@ -376,6 +388,7 @@ function openCanvas() {
     const state: Chat = chatFor(chatId, projectId) ?? { projectId, editedPaths: new Set() }
     let chat = state.active
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
+    const turn = pinSources.beginTurn(chatId, store.project(projectId).id)
     const controller = chat?.controller ?? new AbortController()
     try {
       const folder = store.projectFolder(projectId)
@@ -412,11 +425,15 @@ function openCanvas() {
         live: liveTurn(projectId, { chatId }, draft.mentions), resolveProvider: chat.resolveProvider,
         stepContext: () => ({ references: stepReferences(input.references) }),
         onActivity,
-        onUsage: attempt => send('chat-progress', { kind: 'usage', attempt }, chatId),
+        onUsage: attempt => {
+          turn.usage(attempt)
+          send('chat-progress', { kind: 'usage', attempt }, chatId)
+        },
       })
       controller.signal.throwIfAborted()
       if (event.status !== 'completed' || !event.output) throw new Error(event.output || 'Codex returned no reply.')
       const reply = event.output
+      turn.complete(reply)
       if (event.handoff) {
         // The source thread ended. Seed only the next developer-initiated turn.
         chat.session = undefined

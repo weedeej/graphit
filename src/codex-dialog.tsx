@@ -1,7 +1,9 @@
-import { useId, useRef, useState } from 'react'
-import { Square } from 'lucide-react'
+import { useId, useRef, useState, type ChangeEventHandler } from 'react'
+import { Pin, Square } from 'lucide-react'
 import type { CodexField } from './codex-request'
-import type { PromptRequest } from './shared'
+import { PinOptions } from './pin-options'
+import { canPinField, looksSensitive } from './project-pins'
+import type { ChoicePin, PromptRequest } from './shared'
 
 function selectedOptions(value?: string) {
   if (value) {
@@ -13,7 +15,11 @@ function selectedOptions(value?: string) {
   return []
 }
 
-function Field({ field, name }: { field: CodexField; name: string }) {
+function Field({ field, name, onChange }: {
+  field: CodexField
+  name: string
+  onChange?: ChangeEventHandler<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
+}) {
   const list = useId()
   const { label, value, type, options, required, minLength, maxLength } = field
   const choices = options?.map(option => (
@@ -31,7 +37,7 @@ function Field({ field, name }: { field: CodexField; name: string }) {
       <select multiple name={name} defaultValue={selectedOptions(value)}>{choices}</select>
     </label>
   )
-  const attrs = { name, required, defaultValue: value ?? '' }
+  const attrs = { name, required, defaultValue: value ?? '', onChange }
   return (
     <label>{label}
       {type === 'json' ? <textarea {...attrs} spellCheck={false} />
@@ -47,6 +53,32 @@ function Field({ field, name }: { field: CodexField; name: string }) {
             step={field.integer ? 1 : 'any'} minLength={minLength} maxLength={maxLength} />
         )}
     </label>
+  )
+}
+
+function ChoiceField({ field, index, pin, change, chat, disabled }: {
+  field: CodexField
+  index: number
+  pin?: ChoicePin
+  change: (pin?: ChoicePin) => void
+  chat: boolean
+  disabled: boolean
+}) {
+  const [eligible, setEligible] = useState(false)
+  return (
+    <div className="pin-answer">
+      <Field field={field} name={String(index)} onChange={event => {
+        const answer = event.target.value.trim()
+        setEligible(!!answer && !looksSensitive(answer) && !looksSensitive(field.label.trim() + '\n' + answer))
+        if (pin) change()
+      }} />
+      <button type="button" aria-pressed={!!pin} aria-description={field.label} disabled={disabled || !eligible}
+        onClick={() => change(pin ? undefined : { fieldIndex: index, kind: 'decision', scope: 'project' })}>
+        <Pin /> Pin question and answer
+      </button>
+      {pin && <PinOptions kind={pin.kind} scope={pin.scope} chat={chat}
+        onChange={options => change({ fieldIndex: index, ...options })} />}
+    </div>
   )
 }
 
@@ -80,6 +112,8 @@ export function CodexPromptForm({ request, stop, stopping }: PromptProps) {
   const form = useRef<HTMLFormElement>(null)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const [pins, setPins] = useState<(ChoicePin | undefined)[]>(() => Array(fields.length))
+  const userInput = actions.some(action => action.id === 'send')
 
   async function reply(action?: string, submit = false) {
     if (sending || stopping) return
@@ -87,7 +121,13 @@ export function CodexPromptForm({ request, stop, stopping }: PromptProps) {
     if (submit && !form.current!.reportValidity()) return
     setSending(true)
     try {
-      await window.graphit.answerPrompt(request.id, request.attemptId, action ? { action, values } : null)
+      const answer = action ? { action, values } : null
+      const selected = pins.filter(pin => pin !== undefined)
+      if (submit && action === 'send' && selected.length) {
+        await window.graphit.answerPrompt(request.id, request.attemptId, answer, selected)
+      } else {
+        await window.graphit.answerPrompt(request.id, request.attemptId, answer)
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       setSending(false)
@@ -107,7 +147,13 @@ export function CodexPromptForm({ request, stop, stopping }: PromptProps) {
     >
       <h3 id={titleId}>{title}</h3>
       {detail && <div className="output">{detail}</div>}
-      {fields.map((field, index) => <Field key={field.id} field={field} name={String(index)} />)}
+      {fields.map((field, index) => {
+        if (!userInput || !canPinField(field) || fields.some((other, i) => i !== index && other.id === field.id)) {
+          return <Field key={index} field={field} name={String(index)} />
+        }
+        return <ChoiceField key={index} field={field} index={index} pin={pins[index]} chat={request.chatId !== undefined}
+          change={pin => setPins(current => current.with(index, pin))} disabled={sending || stopping} />
+      })}
       {error && <div role="alert">{error}</div>}
       <footer>
         <button type="button" className="stop" disabled={stopping || sending} onClick={stop}>

@@ -10,6 +10,7 @@ import type { Live } from '../src/codex'
 import type { CodexResponder } from '../src/codex-request'
 import type { TaskPreference } from '../src/model-preferences'
 import { progressAfterEdit, progressForRun, runOrder, runPath, startNodeId } from '../src/plan'
+import { pinsFor, type ProjectPin } from '../src/project-pins'
 import type { ResolveProvider } from '../src/providers'
 import type { ResultEvidence } from '../src/result-evidence'
 import { runGraph } from '../src/runner'
@@ -46,6 +47,7 @@ type Prompt = {
 type ToolReply = { success: boolean; contentItems: { text: string }[] }
 const change = (path: string, move_path?: string) => ({ path, kind: { type: 'update', move_path }, diff: '+edit' })
 type Turn = Prompt & {
+  input: string[]
   model?: string
   tools: string[]
   finish: (status?: string, output?: string) => void
@@ -114,6 +116,7 @@ function harness(t: TestContext, canvas = graph, options: {
       }
       const turn: Turn = {
         ...prompt, model: params.model, tools,
+        input: params.input.map(({ text }: { text: string }) => text),
         lookup(nodeId) {
           assert.ok(tools.includes('graphit_ancestor_output'))
           return call('graphit_ancestor_output', { nodeId })
@@ -186,6 +189,44 @@ const review: Graph = {
   ],
   edges: [{ source: 'check', target: 'report' }],
 }
+
+test('nodes and fresh handoff steps see only current pins as context', async t => {
+  const pin: ProjectPin = {
+    id: 'pin', kind: 'reference', scope: 'node', text: 'Publish @Guide.', revision: 1,
+    source: { canvasId: 'canvas', nodeId: 'check', attemptId: 'private-attempt' },
+  }
+  const project = { id: 'project', folder: process.cwd(), pins: [pin] }
+  const { history, run } = harness(t, review, {
+    live: nodeId => ({ projectPins: () => pinsFor(project, 'canvas', nodeId) }),
+  })
+  const done = run()
+  await drain()
+  const [source] = history
+  assert.equal(source.currentNode.instruction, review.nodes[0].instruction)
+  assert.equal(source.references, undefined)
+  assert.ok(source.input.some(text => text.includes('Publish @Guide.') && text.includes('context only')))
+  assert.doesNotMatch(source.input.join('\n'), /private-attempt/)
+  assert.equal((await source.handoff({ ...handoff, steps: [handoff.steps[0], pin.text] })).success, false)
+  assert.ok((await source.handoff(handoff)).success)
+  project.pins = [{ ...pin, text: 'Check the local guide.', revision: 2 }]
+  source.finish()
+  await drain()
+  const guide = history[1]
+  assert.match(guide.input.join('\n'), /Check the local guide/)
+  assert.doesNotMatch(guide.input.join('\n'), /Publish @Guide|private-attempt/)
+  project.pins = [{ ...project.pins[0], retired: true }]
+  guide.finish()
+  await drain()
+  const script = history[2]
+  assert.doesNotMatch(script.input.join('\n'), /projectPins|Check the local guide|Publish @Guide/)
+  project.pins = [pin]
+  script.finish()
+  await drain()
+  const report = history[3]
+  assert.doesNotMatch(report.input.join('\n'), /projectPins|Publish @Guide/)
+  report.finish()
+  await done
+})
 
 test('follow-up evidence stays separate from the assignment and private to its own turns', async t => {
   const canvas = structuredClone(review)

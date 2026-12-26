@@ -1,6 +1,7 @@
 import type { CodexAnswer, CodexPrompt } from './codex-request'
 import type { GitFileRequest, GitRepository, GitTarget } from './git-types'
 import type { TaskPreference } from './model-preferences'
+import type { PinDraft, PinKind, PinOrigin, PinScope, ProjectPin } from './project-pins'
 import type { ResultEvidence, ResultNote } from './result-evidence'
 
 export type Addition = { title: string; description: string }
@@ -107,6 +108,7 @@ export const example: Graph = {
 }
 
 export type SteerTarget = { chatId: string } | { canvasId: string; nodeId: string }
+export type ChoicePin = { fieldIndex: number; kind: PinKind; scope: PinScope }
 export type PromptRequest = { id: number; attemptId: string; prompt: CodexPrompt } & (
   { canvasId: string; nodeId: string; chatId?: never } | { chatId: string; canvasId?: never; nodeId?: never }
 )
@@ -170,7 +172,7 @@ export type Activity = {
 export type ChatProgress = Omit<Activity, 'nodeId'> | { kind: 'answer'; text: string }
   | { kind: 'usage'; attempt: UsageAttempt }
 export type RunMode = 'run' | 'resume' | { retry: string }
-export type Project = { id: string; folder: string }
+export type Project = { id: string; folder: string; pins?: ProjectPin[] }
 export type CanvasDoc = {
   id: string
   projectId: string
@@ -201,6 +203,9 @@ export interface Graphit {
   newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
   gitChanges(target: GitTarget): Promise<GitRepository[]>
   gitFile(target: GitTarget, request: GitFileRequest): Promise<string>
+  listPins(projectId: string): Promise<ProjectPin[]>
+  pinResult(projectId: string, origin: PinOrigin, output: string, draft: PinDraft): Promise<void>
+  changePin(projectId: string, id: string, revision: number, draft: PinDraft | null): Promise<void>
   saveResultNotes(canvasId: string, nodeId: string, output: string, notes: ResultNote[], attemptId?: string): Promise<void>
   proposeFollowUp(projectId: string, instruction: string, evidence: ResultEvidence): Promise<void>
   openResultSource(projectId: string, target: string): Promise<import('./result-source').ResultSource | null>
@@ -221,7 +226,7 @@ export interface Graphit {
   closeChat(chatId: string): Promise<void>
   steer(steerId: string, message: string, mentions?: Mention[]): Promise<void>
   onSteerReady(callback: (target: SteerTarget, steerId: string) => void): () => void
-  answerPrompt(id: number, attemptId: string, answer: CodexAnswer | null): Promise<void>
+  answerPrompt(id: number, attemptId: string, answer: CodexAnswer | null, pins?: ChoicePin[]): Promise<void>
   onPrompt(callback: (requests: PromptRequest[]) => void): () => void
   onUsage(callback: (event: UsageAttempt, canvasId: string) => void): () => void
   onProgress(callback: (event: Progress, canvasId: string, graph?: Graph) => void): () => void

@@ -1,8 +1,8 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { Pencil, Plug, Plus, SquareTerminal, Trash2, X } from 'lucide-react'
+import { Pencil, Plug, Plus, SquareTerminal, Trash2, Workflow, X } from 'lucide-react'
 import { forgetProvider } from './model-preferences'
 import type { CodexStatus, Provider } from './shared'
-import { message } from './workspace'
+import { message, type Workspace } from './workspace'
 import './provider-settings.css'
 
 function CliStatus({ status }: { status?: CodexStatus | null }) {
@@ -18,9 +18,11 @@ function CliStatus({ status }: { status?: CodexStatus | null }) {
 }
 
 type Header = { id: string; savedName?: string }
+type SettingsProps = Pick<Workspace, 'autoCompleteDays' | 'setAutoCompleteDays'> & { close: () => void }
 
-export function ProviderSettings({ close }: { close: () => void }) {
+export function ProviderSettings({ close, autoCompleteDays, setAutoCompleteDays }: SettingsProps) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const [category, setCategory] = useState<'providers' | 'canvases'>('providers')
   const [status, setStatus] = useState<CodexStatus | null>()
   const [providers, setProviders] = useState<Provider[]>()
   const [editing, setEditing] = useState<Provider | 'new'>()
@@ -28,6 +30,7 @@ export function ProviderSettings({ close }: { close: () => void }) {
   const [clearKey, setClearKey] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [canvasError, setCanvasError] = useState('')
   const current = editing === 'new' ? undefined : editing
 
   useLayoutEffect(() => {
@@ -39,8 +42,8 @@ export function ProviderSettings({ close }: { close: () => void }) {
   }, [])
 
   useLayoutEffect(() => {
-    if (error) dialog.current?.querySelector('[role=alert]')?.scrollIntoView({ block: 'nearest' })
-  }, [error])
+    dialog.current?.querySelector('section:not([hidden]) [role=alert]')?.scrollIntoView({ block: 'nearest' })
+  }, [error, canvasError, category])
 
   function edit(next?: Provider | 'new') {
     setError('')
@@ -75,6 +78,22 @@ export function ProviderSettings({ close }: { close: () => void }) {
     }))
   }
 
+  async function saveCanvases(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    const days = new FormData(event.currentTarget).get('days')
+    setBusy(true)
+    setCanvasError('')
+    try {
+      await setAutoCompleteDays(days ? Number(days) : undefined)
+      close()
+    } catch (e) {
+      setCanvasError(message(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <dialog ref={dialog} className="codex-dialog provider-settings" aria-labelledby="settings-title"
       onKeyDown={event => event.stopPropagation()}
@@ -85,11 +104,16 @@ export function ProviderSettings({ close }: { close: () => void }) {
       </div>
       <div className="settings-layout">
         <nav aria-label="Settings categories">
-          <button aria-current="page" aria-controls="providers" disabled={busy} onClick={() => edit()}>
+          <button aria-current={category === 'providers' ? 'page' : undefined} aria-controls="providers"
+            disabled={busy} onClick={() => category === 'providers' ? edit() : setCategory('providers')}>
             <Plug />Providers
           </button>
+          <button aria-current={category === 'canvases' ? 'page' : undefined} aria-controls="canvases"
+            disabled={busy} onClick={() => setCategory('canvases')}>
+            <Workflow />Canvases
+          </button>
         </nav>
-        <section id="providers" aria-labelledby="providers-title">
+        <section id="providers" aria-labelledby="providers-title" hidden={category !== 'providers'}>
           {editing ? <>
             <form id="provider-form" autoComplete="off" onSubmit={save}>
               <h3 id="providers-title">{current ? 'Edit provider' : 'Add provider'}</h3>
@@ -140,6 +164,20 @@ export function ProviderSettings({ close }: { close: () => void }) {
             ))}
             <button className="provider-add" disabled={!providers} onClick={() => edit('new')}><Plus />Add provider</button>
           </div>}
+        </section>
+        <section id="canvases" aria-labelledby="canvases-title" hidden={category !== 'canvases'}>
+          <form id="canvas-settings-form" autoComplete="off" onSubmit={saveCanvases}>
+            <h3 id="canvases-title">Canvases</h3>
+            <label>Days of inactivity before marking canvases done
+              <input name="days" type="number" min={1} step={1} placeholder="Off"
+                defaultValue={autoCompleteDays} disabled={busy} />
+            </label>
+            {canvasError && <div role="alert">{canvasError}</div>}
+          </form>
+          <footer>
+            <button disabled={busy} onClick={close}>Cancel</button>
+            <button className="run" form="canvas-settings-form" disabled={busy}>Save</button>
+          </footer>
         </section>
       </div>
     </dialog>

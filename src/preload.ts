@@ -41,6 +41,14 @@ const graphit: Graphit = {
     ipcRenderer.on('canvas-proposed', receive)
     return () => ipcRenderer.removeListener('canvas-proposed', receive)
   },
+  setCanvasCompleted: (id, completed) => invoke('set-canvas-completed', id, completed),
+  setAutoCompleteDays: days => invoke('set-auto-complete-days', days),
+  onCanvasCompletion(callback) {
+    const receive = (_event: IpcRendererEvent, ids: string[], completed: boolean, lastInteractedAt?: number) =>
+      callback(ids, completed, lastInteractedAt)
+    ipcRenderer.on('canvas-completion', receive)
+    return () => ipcRenderer.removeListener('canvas-completion', receive)
+  },
   reviewCanvas: (id, decision, nodeId, settings) => invoke('review-canvas', id, decision, nodeId, settings),
   setTabs: (tabs, activeId) => invoke('set-tabs', tabs, activeId),
   interact: canvasId => invoke('interact', canvasId),

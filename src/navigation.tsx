@@ -1,12 +1,13 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
-  ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, GitBranch, LoaderCircle, MessageCircleMore, Minus,
+  ChevronDown, ChevronRight, CircleCheck, Folder, FolderOpen, FolderPlus, GitBranch, LoaderCircle, MessageCircleMore, Minus,
   PanelLeft, Plus, Settings, Workflow, X,
 } from 'lucide-react'
 import { ActivityEntry } from './activity-entry'
 import { AgentReply } from './agent-reply'
 import { applyChatProgress, type ChatTurn, type DesktopSession, type LiveChat } from './background'
 import { Status, waitingLabel } from './canvas'
+import { useCanvasMenu } from './canvas-menu'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
 import { CodexPromptForm } from './codex-dialog'
@@ -274,6 +275,9 @@ type SidebarProps = NavigationProps & { chats: ReturnType<typeof useChats>; hide
 export function Sidebar({ workspace, visible, toggle, activate, choose, chats, hideOverlay }: SidebarProps) {
   const { documents, projects, activeId, choosing, prompts } = workspace
   const [collapsed, setCollapsed] = useState(new Set<string>())
+  const [showCompleted, setShowCompleted] = useState(false)
+  const completed = documents.filter(doc => doc.completed)
+  const { trigger, menu } = useCanvasMenu(workspace)
   const [now, setNow] = useState(() => new Date())
   const chatInput = useRef<HTMLTextAreaElement>(null)
   const chatEntry = useRef<HTMLButtonElement>(null)
@@ -289,7 +293,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
     if (visible) chatEntry.current?.scrollIntoView({ block: 'nearest' })
   }, [chats.expandedId, visible])
 
-  const projectId = documents.find(doc => doc.id === activeId)?.projectId
+  const projectId = documents.find(doc => doc.id === activeId && !doc.completed)?.projectId
   useEffect(() => {
     if (projectId) setCollapsed(prev => {
       if (!prev.has(projectId)) return prev
@@ -298,6 +302,27 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
       return next
     })
   }, [projectId, activeId])
+
+  const waiting = (doc: Document) => prompts.some(request => request.canvasId === doc.id)
+  const hiddenCompletedQuestion = !showCompleted && completed.some(waiting)
+
+  function canvasRow(doc: Document) {
+    const name = canvasName(doc, documents)
+    const folder = doc.completed && projects.find(project => project.id === doc.projectId)?.folder
+    const pending = hasPending(doc.graph)
+    const question = waiting(doc)
+    const time = visible ? interactionTime(doc.lastInteractedAt, now) : undefined
+    return (
+      <button key={doc.id} title={folder ? name + '\n' + folder : name} aria-current={doc.id === activeId ? 'page' : undefined}
+        aria-description={pending ? 'Pending' : question ? waitingLabel : time?.description}
+        {...trigger(doc.id)} onClick={() => activate(doc.id)}>
+        <CanvasIcon doc={doc} waiting={question} /><span>{name}</span>
+        {pending ? <span className="pending-badge" aria-hidden="true">Pending</span>
+          : time && <time dateTime={time.dateTime} aria-hidden="true">{time.label}</time>}
+      </button>
+    )
+  }
+
   return (
     <>
       {visible && <div className="sidebar-scrim" onClick={toggle} />}
@@ -319,8 +344,8 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
             const chat = chats.list.find(item => item.project.id === id)
             const chatWaiting = chat && prompts.some(request => request.chatId === chat.id)
             const canvases = documents.filter(doc => doc.projectId === id)
-            const waiting = (doc: Document) => prompts.some(request => request.canvasId === doc.id)
-            const hiddenQuestion = !expanded && canvases.some(waiting)
+            const active = canvases.filter(doc => !doc.completed)
+            const hiddenQuestion = !expanded && active.some(waiting)
             return (
               <div key={id} className="project-group">
                 <div className="project-row">
@@ -352,25 +377,24 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
                     <Plus />
                   </button>
                 </div>
-                {expanded && <div className="project-canvases">
-                  {canvases.map(doc => {
-                    const name = canvasName(doc, documents)
-                    const pending = hasPending(doc.graph)
-                    const time = visible ? interactionTime(doc.lastInteractedAt, now) : undefined
-                    return (
-                      <button key={doc.id} title={name} aria-current={doc.id === activeId ? 'page' : undefined}
-                        aria-description={pending ? 'Pending' : waiting(doc) ? waitingLabel : time?.description} onClick={() => activate(doc.id)}>
-                        <CanvasIcon doc={doc} waiting={waiting(doc)} /><span>{name}</span>
-                        {pending ? <span className="pending-badge" aria-hidden="true">Pending</span>
-                          : time && <time dateTime={time.dateTime} aria-hidden="true">{time.label}</time>}
-                      </button>
-                    )
-                  })}
-                </div>}
+                {expanded && <div className="project-canvases">{active.map(canvasRow)}</div>}
               </div>
             )
           })}
+          <div className="project-group" role="group" aria-label="Completed">
+            <div className="project-row">
+              <button className="project-folder" aria-expanded={showCompleted}
+                aria-description={hiddenCompletedQuestion ? waitingLabel : undefined}
+                onClick={() => setShowCompleted(!showCompleted)}>
+                {showCompleted ? <ChevronDown /> : <ChevronRight />}
+                {hiddenCompletedQuestion ? <Status waiting /> : <CircleCheck />}
+                <span>Completed</span>
+              </button>
+            </div>
+            {showCompleted && <div className="project-canvases">{completed.map(canvasRow)}</div>}
+          </div>
         </div>
+        {menu}
         {chats.list.length > 0 && (
           <div className="chat-entry">
             {chats.list.map(({ id, project }) => {
@@ -406,6 +430,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
 
 export function Tabs({ workspace, visible, toggle, activate, choose }: NavigationProps) {
   const [settings, setSettings] = useState(false)
+  const { trigger, menu } = useCanvasMenu(workspace)
   const { tabs, documents, activeId, choosing, close } = workspace
   const current = documents.find(doc => doc.id === activeId)
   const list = useRef<HTMLDivElement>(null)
@@ -431,6 +456,7 @@ export function Tabs({ workspace, visible, toggle, activate, choose }: Navigatio
                 role="tab" aria-selected={id === activeId} aria-label={name} title={name + '\n' + folder}
                 aria-description={pending ? 'Pending' : waiting ? waitingLabel : undefined}
                 tabIndex={id === activeId ? 0 : -1}
+                {...trigger(id)}
                 onClick={() => activate(id)}
                 onKeyDown={event => {
                   const key = event.key
@@ -463,7 +489,9 @@ export function Tabs({ workspace, visible, toggle, activate, choose }: Navigatio
       <button title="Settings" aria-label="Settings" aria-haspopup="dialog" onClick={() => setSettings(true)}>
         <Settings />
       </button>
-      {settings && <ProviderSettings close={() => setSettings(false)} />}
+      {menu}
+      {settings && <ProviderSettings close={() => setSettings(false)}
+        autoCompleteDays={workspace.autoCompleteDays} setAutoCompleteDays={workspace.setAutoCompleteDays} />}
     </div>
   )
 }

@@ -10,6 +10,7 @@ import './editor.css'
 import './shell.css'
 import type { DesktopSession } from './background'
 import { Canvas, sameEdge, Status, type Selection } from './canvas'
+import { CanvasCompletionAction } from './canvas-menu'
 import { CodexPromptForm } from './codex-dialog'
 import { projectName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
@@ -262,6 +263,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
             <Ellipsis />
           </button>
           {menu && <div className="dropdown">
+            <CanvasCompletionAction doc={doc} workspace={workspace} close={() => setMenu(false)} />
             <button onClick={restore}><RotateCcw />Restore example</button>
           </div>}
         </div>}

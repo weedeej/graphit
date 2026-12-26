@@ -19,6 +19,7 @@ import { gitStage } from './git-stage'
 import { gitReviewKey, type GitReviewAction, type GitReviewFile, type GitStageAction } from './git-types'
 import { resultRevisions } from './git-worktree'
 import { checkGraph, validModelSettings } from './graph-store'
+import { minute } from './interaction-time'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
 import { chatSelection, validTaskPreference, type TaskPreference } from './model-preferences'
@@ -173,8 +174,16 @@ function startDesktop() {
       }
     })
   }
+  function completeInactiveCanvases() {
+    const ids = store.completeInactiveCanvases()
+    if (ids.length) send('canvas-completion', ids, true)
+  }
   function load() {
-    store ??= new LibraryStore(userData, GRAPHIT_SOURCE_ROOT)
+    if (!store) {
+      store = new LibraryStore(userData, GRAPHIT_SOURCE_ROOT)
+      setInterval(completeInactiveCanvases, minute).unref()
+    }
+    completeInactiveCanvases()
     return store.data
   }
   handle('load', load)
@@ -252,6 +261,14 @@ function startDesktop() {
     return store.reviewCanvas(canvas.id, decision, nodeId, settings)
   })
   handle('set-tabs', (tabs, activeId) => store.setTabs(tabs, activeId))
+  handle('set-canvas-completed', (id, completed) => {
+    const canvas = store.setCanvasCompleted(id, completed)
+    if (canvas) send('canvas-completion', [canvas.id], completed, completed ? undefined : canvas.lastInteractedAt)
+  })
+  handle('set-auto-complete-days', days => {
+    store.setAutoCompleteDays(days)
+    completeInactiveCanvases()
+  })
   handle('interact', id => store.interact(id))
   handle('save', (graph, id) => {
     checkGraph(graph)

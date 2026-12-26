@@ -22,19 +22,24 @@
   grid-template-rows: minmax(0, 1fr);
 }
 .settings-layout nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   border-right: 1px solid var(--line);
   background: var(--rail);
   padding: 16px 12px;
 }
-.settings-layout nav button[aria-current] {
+.provider-settings .settings-layout nav button {
   justify-content: flex-start;
-  width: 100%;
   min-height: 36px;
   padding-inline: 10px;
+  color: var(--text);
+}
+.provider-settings .settings-layout nav button[aria-current] {
   background: var(--wash);
   color: var(--accent);
 }
-.settings-layout section { display: flex; flex-direction: column; }
+.settings-layout section:not([hidden]) { display: flex; flex-direction: column; }
 .settings-layout :is(form, .providers-list) {
   flex: 1;
   overflow-y: auto;
@@ -81,6 +86,7 @@
 .providers-list .provider-add:hover:enabled { border-color: var(--accent); }
 .settings-layout form label { margin-bottom: 14px; }
 .settings-layout form input:not([type=checkbox]) { margin-top: 6px; padding: 8px 10px; font-size: 13px; }
+.provider-settings .settings-layout input[type=number] { width: auto; }
 .settings-layout input::placeholder { color: var(--soft); }
 .settings-layout .check { font-weight: 470; }
 .headers-title { display: flex; align-items: center; justify-content: space-between; }

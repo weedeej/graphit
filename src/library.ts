@@ -10,6 +10,7 @@ import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
 import type { GitReviewState } from './git-review'
 import { gitReviewKey, type GitReviewFile } from './git-types'
 import { validateHandoff } from './handoff'
+import { interactionDays } from './interaction-time'
 import { inheritedSelection, type TaskPreference } from './model-preferences'
 import { referenceTargets } from './node-context'
 import { activityAfterEdit, interruptProgress, runOrder, settledActivity } from './plan'
@@ -75,6 +76,10 @@ function validExperiment(experiment: Experiment) {
 function validTabs(ids: string[], tabs: unknown, activeId: unknown) {
   return Array.isArray(tabs) && new Set(tabs).size === tabs.length &&
     tabs.every(id => ids.includes(id)) && (tabs.length ? tabs.includes(activeId) : activeId === '')
+}
+
+function validAutoCompleteDays(days: unknown): days is number | undefined {
+  return days === undefined || (typeof days === 'number' && Number.isSafeInteger(days) && days > 0)
 }
 
 function validProgress(event: Progress, node: Step | undefined, activity: Activity[]) {
@@ -176,19 +181,21 @@ export class LibraryStore {
       this.saveIndex(this.data)
       return
     }
-    const { projects, canvases: ids, tabs, activeId } = manifest as Omit<Library, 'canvases'> & { canvases: string[] }
+    const { projects, canvases: ids, tabs, activeId, autoCompleteDays } =
+      manifest as Omit<Library, 'canvases'> & { canvases: string[] }
     if (!Array.isArray(projects) || !projects.every(p =>
       typeof p?.id === 'string' && typeof p.folder === 'string' && isAbsolute(p.folder) &&
       (p.experiment === undefined || validExperiment(p.experiment))) ||
       new Set(projects.map(p => p.id)).size !== projects.length ||
       !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
-      new Set(ids).size !== ids.length || !validTabs(ids, tabs, activeId)) {
+      new Set(ids).size !== ids.length || !validTabs(ids, tabs, activeId) || !validAutoCompleteDays(autoCompleteDays)) {
       throw new Error('Invalid project library at ' + this.index)
     }
     const canvases = ids.map(id => {
       const path = join(this.folder(id), 'canvas.json')
       const doc = readOptional(path) as CanvasDoc | undefined
       if (!doc || doc.id !== id || !projects.some(p => p.id === doc.projectId) ||
+        (doc.completed !== undefined && typeof doc.completed !== 'boolean') ||
         !Array.isArray(doc.progress) || !Array.isArray(doc.activity)) throw new Error('Invalid canvas at ' + path)
       checkGraph(doc.graph)
       if ((hasPending(doc.graph) && (doc.progress.length || doc.activity.length)) ||
@@ -210,7 +217,7 @@ export class LibraryStore {
       return doc
     })
     for (const project of projects) checkProjectPins(project, canvases)
-    this.data = { projects, canvases, tabs, activeId }
+    this.data = { projects, canvases, tabs, activeId, ...(autoCompleteDays !== undefined && { autoCompleteDays }) }
     const restored = this.recover(canvases.map(restoredCanvas), true)
     restored.forEach((doc, i) => {
       if (!isDeepStrictEqual(doc, canvases[i])) this.write(doc, canvases[i])
@@ -329,6 +336,7 @@ export class LibraryStore {
     if (existing) this.interact(canvas.id)
     else this.write(canvas)
     this.saveIndex({
+      ...this.data,
       projects: known ? projects : [...projects, project],
       canvases: existing ? canvases : [...canvases, canvas],
       tabs: tabs.includes(canvas.id) ? tabs : [...tabs, canvas.id],
@@ -386,6 +394,39 @@ export class LibraryStore {
   setTabs(tabs: unknown, activeId: unknown) {
     if (!validTabs(this.data.canvases.map(c => c.id), tabs, activeId)) throw new Error('Invalid canvas tabs.')
     this.saveIndex({ ...this.data, tabs: tabs as string[], activeId: activeId as string })
+  }
+
+  setCanvasCompleted(id: unknown, completed: unknown) {
+    if (typeof completed !== 'boolean') throw new Error('Invalid canvas completion state.')
+    const canvas = this.canvas(id)
+    if (!!canvas.completed === completed) return
+    // Restoring a canvas gives it a fresh inactivity period.
+    this.write({ ...canvas, completed, ...(!completed && { lastInteractedAt: Date.now() }) }, canvas)
+    return canvas
+  }
+
+  setAutoCompleteDays(days?: unknown) {
+    if (!validAutoCompleteDays(days)) throw new Error('Enter a positive whole number of days.')
+    this.saveIndex({ ...this.data, autoCompleteDays: days })
+  }
+
+  completeInactiveCanvases(now = new Date()) {
+    const { autoCompleteDays, canvases } = this.data
+    const ids: string[] = []
+    if (autoCompleteDays === undefined) return ids
+    for (const canvas of canvases) {
+      if (canvas.completed || canvas.run?.status === 'running' || canvas.lastInteractedAt === undefined) continue
+      if (interactionDays(new Date(canvas.lastInteractedAt), now) >= autoCompleteDays) {
+        try {
+          this.write({ ...canvas, completed: true }, canvas)
+          ids.push(canvas.id)
+        } catch (error) {
+          // Keep the rest of the library usable and retry this canvas on the next check.
+          console.error(error)
+        }
+      }
+    }
+    return ids
   }
 
   interact(id: unknown) {

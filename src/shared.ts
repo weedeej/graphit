@@ -212,6 +212,7 @@ export type CanvasDoc = {
   id: string
   projectId: string
   lastInteractedAt?: number
+  completed?: boolean
   graph: Graph
   run?: RunState
   progress: Progress[]
@@ -224,6 +225,7 @@ export type Library = {
   canvases: CanvasDoc[]
   tabs: string[]
   activeId: string
+  autoCompleteDays?: number
 }
 
 // The first update establishes the local dispatch. Later ones need only its decisions.
@@ -265,6 +267,9 @@ export interface Graphit {
   openResultSource(projectId: string, target: string): Promise<import('./result-source').ResultSource | null>
   openResultPreview(projectId: string, target: string): Promise<import('./result-source').PreviewContent>
   onCanvasProposed(callback: (canvas: CanvasDoc, project?: Project) => void): () => void
+  setCanvasCompleted(id: string, completed: boolean): Promise<void>
+  setAutoCompleteDays(days?: number): Promise<void>
+  onCanvasCompletion(callback: (ids: string[], completed: boolean, lastInteractedAt?: number) => void): () => void
   reviewCanvas(id: string, decision: 'accept' | 'reject', nodeId?: string, settings?: ModelSettings): Promise<CanvasDoc>
   setTabs(tabs: string[], activeId: string): Promise<void>
   interact?(canvasId: string): Promise<void>

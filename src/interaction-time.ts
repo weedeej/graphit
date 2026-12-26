@@ -2,6 +2,12 @@ export const minute = 60_000
 const suffix = { minute: 'm', hour: 'h', day: 'd', week: 'w', month: 'mo', year: 'y' }
 const spoken = new Intl.RelativeTimeFormat('en')
 
+// Count local days even when a daylight saving change adds or removes an hour.
+export function interactionDays(then: Date, now: Date) {
+  const minutes = (now.getTime() - then.getTime()) / minute
+  return Math.floor((minutes + then.getTimezoneOffset() - now.getTimezoneOffset()) / (24 * 60))
+}
+
 export function interactionTime(timestamp: number | undefined, now: Date) {
   if (typeof timestamp !== 'number') return
   const then = new Date(timestamp)
@@ -15,8 +21,7 @@ export function interactionTime(timestamp: number | undefined, now: Date) {
   if (minutes < 1) return { dateTime, label: 'now', description: 'now' }
   if (minutes < 60) return age(minutes, 'minute')
 
-  // Count local days even when a daylight saving change adds or removes an hour.
-  const days = Math.floor((minutes + then.getTimezoneOffset() - now.getTimezoneOffset()) / (24 * 60))
+  const days = interactionDays(then, now)
   if (days < 1) return age(Math.floor(minutes / 60), 'hour')
   if (days < 7) return age(days, 'day')
 

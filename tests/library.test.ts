@@ -1,6 +1,6 @@
 // node_modules/.bin/esbuild tests/library.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -66,6 +66,93 @@ test('open tabs survive restart and closed canvases keep their project and run f
   assert.equal(closed.data.canvases.length, 3)
   assert.equal(closed.openProject(b).canvas.id, other.id)
   assert.throws(() => closed.workspace('../outside'))
+})
+
+test('manual canvas completion keeps tabs, live work and linked results across restart', t => {
+  const { open } = setup(t)
+  const store = open()
+  const source = store.canvas(store.data.activeId)
+  const consumer = store.newCanvas(source.projectId)
+  const graph = structuredClone(example)
+  graph.nodes[0].context = { references: [{ id: source.id, nodeId: 'files' }] }
+  store.edit(consumer.id, graph)
+  store.begin(source.id, 'run')
+  store.checkpoint(source.id, { nodeId: 'files', status: 'running' })
+  const before = structuredClone(source)
+  store.setCanvasCompleted(source.id, true)
+  assert.deepEqual(source, { ...before, completed: true })
+  store.checkpoint(source.id, { nodeId: 'files', status: 'completed', output: 'Source' })
+  store.interrupt(source.id)
+  store.begin(consumer.id, 'run')
+  store.checkpoint(consumer.id, { nodeId: 'files', status: 'completed', output: 'Linked' })
+  store.interrupt(consumer.id)
+  store.interact(source.id)
+  const restored = open()
+  assert.equal(restored.canvas(source.id).completed, true)
+  assert.equal(restored.canvas(source.id).projectId, source.projectId)
+  assert.equal(restored.canvas(source.id).progress[0].output, 'Source')
+  assert.equal(restored.canvas(consumer.id).progress[0].output, 'Linked')
+  assert.deepEqual(restored.data.tabs, [source.id, consumer.id])
+  assert.equal(restored.data.activeId, consumer.id)
+})
+
+test('automatic canvas completion uses full local days and restores legacy canvases with a fresh clock', t => {
+  const { open, profile } = setup(t)
+  const store = open()
+  const canvas = store.canvas(store.data.activeId)
+  const path = join(profile, 'canvases', canvas.id, 'canvas.json')
+  const saved = new Date(2025, 2, 8, 12)
+  const due = new Date(2025, 2, 9, 12)
+  writeFileSync(path, JSON.stringify({ ...canvas, lastInteractedAt: undefined }))
+  utimesSync(path, saved, saved)
+  const legacy = open()
+  assert.deepEqual(legacy.completeInactiveCanvases(due), [])
+  legacy.setAutoCompleteDays(1)
+  assert.deepEqual(legacy.completeInactiveCanvases(new Date(due.getTime() - 1)), [])
+  assert.deepEqual(legacy.completeInactiveCanvases(due), [canvas.id])
+  assert.deepEqual(legacy.completeInactiveCanvases(due), [])
+
+  const restored = open()
+  assert.equal(restored.canvas(canvas.id).completed, true)
+  restored.setCanvasCompleted(canvas.id, false)
+  const active = open()
+  assert.equal(active.canvas(canvas.id).completed, false)
+  assert.deepEqual(active.completeInactiveCanvases(), [])
+})
+
+test('automatic canvas completion skips live runs and preserves the setting across project and tab changes', t => {
+  const { open, b } = setup(t)
+  const store = open()
+  const { activeId } = store.data
+  store.setAutoCompleteDays(1)
+  const other = store.openProject(b).canvas
+  store.setTabs([activeId], activeId)
+  const restored = open()
+  assert.equal(restored.data.autoCompleteDays, 1)
+  restored.begin(activeId, 'run')
+  const due = new Date()
+  due.setDate(due.getDate() + 2)
+  assert.deepEqual(restored.completeInactiveCanvases(due), [other.id])
+  restored.interrupt(activeId)
+  assert.deepEqual(restored.completeInactiveCanvases(due), [activeId])
+  restored.setAutoCompleteDays()
+  const disabled = open()
+  assert.equal(disabled.data.autoCompleteDays, undefined)
+  assert.equal(disabled.canvas(other.id).completed, true)
+  disabled.setCanvasCompleted(activeId, false)
+  assert.deepEqual(disabled.completeInactiveCanvases(due), [])
+})
+
+test('canvas completion rejects invalid settings and manual changes without modifying the library', t => {
+  const { open } = setup(t)
+  const store = open()
+  const before = structuredClone(store.data)
+  for (const days of [null, -1, 0, 1.5, '1', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => store.setAutoCompleteDays(days))
+  }
+  assert.throws(() => store.setCanvasCompleted('missing', true))
+  assert.throws(() => store.setCanvasCompleted(store.data.activeId, 'false'))
+  assert.deepEqual(open().data, before)
 })
 
 test('usage snapshots survive interruption and resume without duplicating an attempt', t => {

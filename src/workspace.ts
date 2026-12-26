@@ -79,6 +79,7 @@ async function saveGraph(graph: Graph, id: string) {
 export function useWorkspace(initial: DesktopSession) {
   const [projects, setProjects] = useState(initial.projects)
   const [documents, setDocuments] = useState(() => initial.canvases.map(canvas => openDocument(canvas, initial.live)))
+  const [autoCompleteDays, setSavedDays] = useState(initial.autoCompleteDays)
   const [navigation, navigate] = useState({ tabs: initial.tabs, activeId: initial.activeId })
   const [choosing, setChoosing] = useState(false)
   const [prompts, setPrompts] = useState<PendingPrompt[]>(initial.live?.prompts ?? [])
@@ -99,6 +100,26 @@ export function useWorkspace(initial: DesktopSession) {
     update(id, doc => ({ ...doc, lastInteractedAt }))
     window.graphit.interact?.(id).catch(e => warn(message(e)))
   }
+
+  async function setAutoCompleteDays(days?: number) {
+    await window.graphit.setAutoCompleteDays(days)
+    setSavedDays(days)
+  }
+
+  async function setCanvasCompleted(id: string, completed: boolean) {
+    try {
+      await window.graphit.setCanvasCompleted(id, completed)
+    } catch (e) {
+      warn(message(e))
+    }
+  }
+
+  useEffect(() => window.graphit.onCanvasCompletion?.((ids, completed, lastInteractedAt) => {
+    const changed = new Set(ids)
+    setDocuments(docs => docs.map(doc => changed.has(doc.id)
+      ? { ...doc, completed, lastInteractedAt: lastInteractedAt ?? doc.lastInteractedAt }
+      : doc))
+  }), [])
 
   const open = useCallback((id: string) => {
     navigate(previous => previous.activeId === id ? previous : {
@@ -382,6 +403,7 @@ export function useWorkspace(initial: DesktopSession) {
 
   return {
     projects, documents, tabs, activeId, open, close, choose, choosing,
+    autoCompleteDays, setAutoCompleteDays, setCanvasCompleted,
     prompts: livePrompts, answerPrompt, error, warn, update, interact, changeGraph, changeComposer, review, run, stop,
   }
 }

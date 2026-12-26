@@ -115,6 +115,12 @@
   font-variant-numeric: tabular-nums;
 }
 .workbench .project-canvases .lucide { width: 15px; height: 15px; }
+.dropdown.canvas-context-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  color: var(--ink);
+}
 .sidebar button span, .tab span, .activity-node span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-entry {
   max-height: 50vh;

@@ -2,10 +2,12 @@
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { setImmediate as drain } from 'node:timers/promises'
 import type { Live } from '../src/codex'
+import type { CodexResponder } from '../src/codex-request'
 import type { TaskPreference } from '../src/model-preferences'
 import { progressAfterEdit, progressForRun, runOrder, runPath, startNodeId } from '../src/plan'
 import type { ResolveProvider } from '../src/providers'
@@ -40,12 +42,15 @@ type Prompt = {
 }
 
 type ToolReply = { success: boolean; contentItems: { text: string }[] }
+const change = (path: string, move_path?: string) => ({ path, kind: { type: 'update', move_path }, diff: '+edit' })
 type Turn = Prompt & {
   model?: string
   tools: string[]
   finish: (status?: string, output?: string) => void
   lookup: (nodeId: string) => Promise<ToolReply>
   handoff: (args: unknown) => Promise<ToolReply>
+  patch: (file: ReturnType<typeof change>, options?: { status?: string; worker?: boolean }) => void
+  requestPatch: (file: ReturnType<typeof change>) => Promise<unknown>
 }
 
 // Hold each Codex turn open until the test returns its result. This exercises
@@ -55,6 +60,7 @@ function harness(t: TestContext, canvas = graph, options: {
   preferences?: TaskPreference[]
   resolveProvider?: ResolveProvider
   live?: (nodeId: string) => Live
+  respond?: CodexResponder
 } = {}) {
   const turns = new Map<string, Turn>()
   const history: Turn[] = []
@@ -72,8 +78,9 @@ function harness(t: TestContext, canvas = graph, options: {
     const send = (packet: object) => stdout.write(JSON.stringify(packet) + '\n')
     const threadId = 'test-' + ++nextThread
     const turnId = 'turn'
+    let nextPatch = 0
     let tools: string[] = []
-    const replies = new Map<string, ToolReply>()
+    const replies = new Map<string, unknown>()
     stdin.on('data', chunk => {
       const { id, method, params, result } = JSON.parse(chunk.toString())
       if (id === undefined) return
@@ -92,15 +99,16 @@ function harness(t: TestContext, canvas = graph, options: {
       send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
       const prompt: Prompt = JSON.parse(params.input[0].text)
       const name = prompt.currentNode.title
-      async function call(tool: string, args: unknown) {
+      async function request(method: string, fields: object) {
         const callId = 'call-' + replies.size
-        send({ id: callId, method: 'item/tool/call', params: {
-          threadId, turnId, callId, tool, arguments: args,
-        } })
+        send({ id: callId, method, params: { threadId, turnId, callId, ...fields } })
         await drain()
         const reply = replies.get(callId)
         assert.ok(reply)
         return reply
+      }
+      function call(tool: string, args: unknown) {
+        return request('item/tool/call', { tool, arguments: args }) as Promise<ToolReply>
       }
       const turn: Turn = {
         ...prompt, model: params.model, tools,
@@ -109,6 +117,17 @@ function harness(t: TestContext, canvas = graph, options: {
           return call('graphit_ancestor_output', { nodeId })
         },
         handoff: args => call('graphit_handoff', args),
+        patch(file, { status = 'completed', worker } = {}) {
+          send({ method: 'item/completed', params: {
+            threadId: worker ? 'worker' : threadId, turnId,
+            item: { id: 'patch-' + ++nextPatch, type: 'fileChange', status, changes: [file] },
+          } })
+        },
+        requestPatch(file) {
+          const itemId = 'patch-' + ++nextPatch
+          send({ method: 'item/fileChange/patchUpdated', params: { threadId, turnId, itemId, changes: [file] } })
+          return request('item/fileChange/requestApproval', { itemId })
+        },
         finish(status = 'completed', output = 'Result ' + name) {
           const text = JSON.stringify({ status, output, additions: [] })
           send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', text } } })
@@ -136,7 +155,7 @@ function harness(t: TestContext, canvas = graph, options: {
   const activity: Activity[] = []
   const run = (mode: RunMode = 'run', progress: Progress[] = [], signal = controller.signal) =>
     runGraph(canvas, process.cwd(), options.checkpoint ?? (event => events.push(event)), signal,
-      async () => assert.fail('Unexpected Codex request'), {
+      options.respond ?? (async () => assert.fail('Unexpected Codex request')), {
         mode, progress, atomicCheckpoints: !!options.checkpoint,
         preferences: options.preferences, resolveProvider: options.resolveProvider,
         onUsage: event => usage.push(event), onActivity: event => activity.push(event),
@@ -481,6 +500,188 @@ test('only reachable tasks run, split peers see each other and the join waits fo
   turns.get('join')!.finish()
   await done
   assert.equal(turns.has('outside'), false)
+})
+
+function scopedSplit(scopes: Record<string, string[]>) {
+  const canvas = structuredClone(graph)
+  for (const [id, paths] of Object.entries(scopes)) canvas.nodes.find(node => node.id === id)!.writeScope = paths
+  return canvas
+}
+
+test('overlapping writers wait while a later independent branch runs, and all still feed the join', async t => {
+  const canvas = scopedSplit({ left: ['src'], right: [resolve('src/app.ts')], deeper: [] })
+  canvas.nodes.push({ id: 'docs', title: 'Docs', instruction: 'Update docs.', writeScope: ['src-docs'], x: 0, y: 0 })
+  canvas.edges.push({ source: 'start', target: 'docs' }, { source: 'docs', target: 'join' })
+  const { run, turns, events } = harness(t, canvas)
+  const done = run('resume', [checkpoints[0]])
+  await drain()
+  assert.deepEqual(new Set(turns.keys()), new Set(['left', 'docs']))
+  assert.equal(turns.get('left')!.parallelTasks.find(peer => peer.id === 'right')?.status, 'waiting')
+  assert.ok(!events.some(event => event.nodeId === 'right' && event.status === 'running'))
+  turns.get('left')!.finish()
+  await drain()
+  turns.get('right')!.finish()
+  turns.get('deeper')!.finish()
+  await drain()
+  assert.ok(!turns.has('join'))
+  turns.get('docs')!.finish()
+  await drain()
+  const join = turns.get('join')!
+  assert.deepEqual(join.upstream.map(input => input.id).sort(), ['deeper', 'docs', 'right'])
+  join.finish()
+  await done
+  assert.equal(events.at(-1)?.status, 'completed')
+})
+
+test('Stop cannot dispatch a queued writer when the active writer releases its scope', async t => {
+  const { run, turns, controller } = harness(t, scopedSplit({ left: ['docs'], right: ['docs'] }))
+  const done = run('resume', [checkpoints[0]])
+  await drain()
+  assert.deepEqual([...turns.keys()], ['left'])
+  controller.abort()
+  await done
+  assert.deepEqual([...turns.keys()], ['left'])
+})
+
+test('a failed completion checkpoint prevents dispatch of a queued overlapping writer', async t => {
+  const { run, turns, usage } = harness(t, scopedSplit({ left: ['docs'], right: ['docs'] }), {
+    checkpoint(event) {
+      if (event.nodeId === 'left' && event.status === 'completed') throw new Error('Could not save progress')
+    },
+  })
+  const rejected = assert.rejects(run('resume', [checkpoints[0]]), /Could not save progress/)
+  await drain()
+  turns.get('left')!.finish()
+  await drain()
+  turns.get('right')?.finish()
+  await rejected
+  assert.deepEqual([...turns.keys()], ['left'])
+  assert.ok(!usage.some(attempt => attempt.nodeId === 'right'))
+})
+
+test('identical file names and instructions do not create implicit write scopes', async t => {
+  const canvas = structuredClone(graph)
+  for (const node of canvas.nodes.filter(node => ['left', 'right'].includes(node.id))) {
+    node.title = 'guide.md'
+    node.instruction = 'Update docs/guide.md.'
+  }
+  const { run, turns, events } = harness(t, canvas)
+  const done = run('resume', [checkpoints[0]])
+  await drain()
+  assert.deepEqual(new Set(turns.keys()), new Set(['left', 'right']))
+  turns.get('right')!.patch(change('README.md'))
+  turns.get('right')!.finish()
+  turns.get('left')!.finish()
+  await drain()
+  turns.get('deeper')!.finish()
+  await drain()
+  turns.get('join')!.finish()
+  await done
+  assert.equal(events.at(-1)?.status, 'completed')
+})
+
+test('an invalid write scope fails before dispatch and leaves independent branches runnable', async t => {
+  const { run, turns, events, usage } = harness(t, scopedSplit({ left: ['../escape.ts'] }))
+  const done = run('resume', [checkpoints[0]])
+  await drain()
+  assert.deepEqual([...turns.keys()], ['right'])
+  turns.get('right')!.finish()
+  await done
+  assert.match(events.find(event => event.nodeId === 'left' && event.status === 'failed')!.output!, /write scope/i)
+  assert.ok(!usage.some(attempt => attempt.nodeId === 'left'))
+  assert.ok(events.some(event => event.nodeId === 'right' && event.status === 'completed'))
+  assert.ok(!turns.has('deeper') && !turns.has('join'))
+})
+
+test('a completed move outside scope fails its branch and Resume reuses independent progress', async t => {
+  const canvas = scopedSplit({ left: ['src'], right: ['docs'] })
+  canvas.nodes.find(node => node.id === 'right')!.instruction = 'Move docs/guide.md to archive/guide.md.'
+  const { run, turns, events, usage } = harness(t, canvas)
+  const done = run('resume', [checkpoints[0]])
+  await drain()
+  const right = turns.get('right')!
+  right.patch(change('docs/guide.md', 'archive/guide.md'))
+  right.finish()
+  await drain()
+  assert.equal(events.at(-1)?.status, 'failed')
+  assert.match(events.at(-1)!.output!, /guide\.md/)
+  assert.equal(usage.filter(attempt => attempt.nodeId === 'right').at(-1)?.status, 'failed')
+  turns.get('left')!.finish()
+  await drain()
+  turns.get('deeper')!.finish()
+  await done
+  assert.ok(!turns.has('join'))
+
+  turns.clear()
+  const resumed = run('resume', [checkpoints[0], ...events])
+  await drain()
+  assert.deepEqual([...turns.keys()], ['right'])
+  const retry = turns.get('right')!
+  retry.patch(change('archive/guide.md'), { status: 'declined' })
+  retry.patch(change('archive/guide.md'), { status: 'failed' })
+  retry.patch(change(resolve('docs/guide.md')))
+  retry.finish('completed', 'Updated in place')
+  await drain()
+  const join = turns.get('join')!
+  assert.deepEqual(join.upstream.map(input => input.output), ['Updated in place', 'Result deeper'])
+  join.finish()
+  await resumed
+  assert.equal(events.at(-1)?.status, 'completed')
+})
+
+test('only in-scope patch approvals reach the user, and a denied move fails the task', async t => {
+  const approvals: unknown[] = []
+  const { run, turns, events } = harness(t, scopedSplit({ right: ['docs'] }), {
+    respond: async (_method, params) => {
+      approvals.push(params.changes)
+      return { decision: 'accept' }
+    },
+  })
+  const done = run({ retry: 'right' }, checkpoints)
+  await drain()
+  const right = turns.get('right')!
+  const allowed = change('docs/guide.md', 'docs/start.md')
+  assert.deepEqual(await right.requestPatch(allowed), { decision: 'accept' })
+  assert.deepEqual(await right.requestPatch(change('docs/guide.md', 'archive/guide.md')), { decision: 'decline' })
+  assert.deepEqual(approvals, [[allowed]])
+  right.finish()
+  await done
+  assert.equal(events.at(-1)?.status, 'failed')
+  assert.match(events.at(-1)!.output!, /write scope/i)
+})
+
+test('no-write handoff steps check worker edits and Resume skips the completed step', async t => {
+  const canvas = structuredClone(review)
+  canvas.nodes[0].writeScope = []
+  const { history, events, run } = harness(t, canvas)
+  const done = run()
+  await drain()
+  assert.ok((await history[0].handoff(handoff)).success)
+  history[0].finish()
+  await drain()
+  history[1].finish('completed', 'Guide checked')
+  await drain()
+  history[2].patch(change('setup.sh'), { worker: true })
+  history[2].finish()
+  await drain()
+  assert.equal(history.length, 3)
+  await done
+  const saved = events.at(-1)!
+  assert.equal(saved.status, 'failed')
+  assert.deepEqual(saved.handoff?.steps.map(step => step.status), ['completed', 'failed'])
+  assert.match(saved.handoff!.steps[1].output!, /write scope/i)
+
+  const resumed = run('resume', [saved])
+  await drain()
+  assert.equal(history[3].step?.focus, handoff.steps[1])
+  history[3].finish('completed', 'Script checked')
+  await drain()
+  const report = history[4]
+  assert.equal(report.currentNode.id, 'report')
+  assert.match(report.upstream[0].output, /Guide checked/)
+  assert.match(report.upstream[0].output, /Script checked/)
+  report.finish()
+  await resumed
 })
 
 test('a retry preserves explicit mentions and limits lookup to completed ancestors', async t => {

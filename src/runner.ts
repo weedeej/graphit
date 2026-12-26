@@ -42,7 +42,9 @@ export async function runGraph(
     mode = 'run', progress = [], onUsage, atomicCheckpoints, onActivity, mentionContext, resolveProvider, preferences,
   }: Options = {},
 ): Promise<void> {
+  const dispatch = new AbortController()
   function checkpoint(event: Progress, attempt?: UsageAttempt) {
+    results.set(event.nodeId, event)
     if (atomicCheckpoints) return emit(event, attempt)
     if (attempt) onUsage?.(attempt)
     emit(event)
@@ -74,15 +76,15 @@ export async function runGraph(
     const event = results.get(id)
     if (event) return event.status
     if (typeof mode === 'object') return 'idle'
-    return [...parents.get(id)!].every(p => results.get(p)?.status === 'completed') ? 'running' : 'waiting'
+    return 'waiting'
   }
 
-  let failed = false
   async function execute(node: Step) {
-    if (signal.aborted || failed) return
     const nodeId = node.id
     const upstream = ancestors.get(nodeId)!
     const inputs = parents.get(nodeId)!
+    if (signal.aborted || dispatch.signal.aborted) return
+    if ([...inputs].some(id => results.get(id)?.status !== 'completed')) return
     const otherUserNodes = userNodes.filter(step => step.id !== nodeId)
     const siblings: string[] = []
     const children: string[] = []
@@ -97,7 +99,7 @@ export async function runGraph(
     const references = nodeReferences(node, mentionContext)
     const parallelTasks = () => order.filter(({ id }) => id !== nodeId && !upstream.has(id) && !ancestors.get(id)!.has(nodeId))
       .map(({ id }) => ({ id, status: peerStatus(id) }))
-    const prompt = JSON.stringify({
+    const prompt = () => JSON.stringify({
       graph: graph.title,
       currentNode: { id: nodeId, title: node.title, instruction: node.instruction },
       graphPosition, references,
@@ -114,11 +116,10 @@ export async function runGraph(
     }
     if (upstream.size > inputs.size) live.ancestorOutput = ancestorOutput
     const resume = resumable.get(nodeId)
-    if (!resume) emit({ nodeId, status: 'running' })
-    const event = await runTask({
+    await runTask({
       node, workspace, prompt, signal, respond, live, onUsage, preferences, resume,
       onActivity: onActivity && (activity => onActivity({ ...activity, nodeId })),
-      checkpoint, resolveProvider: boundProvider(resolveProvider), blocked: () => failed,
+      checkpoint, resolveProvider: boundProvider(resolveProvider), dispatch,
       stepContext() {
         // Keep large outputs and canvas snapshots out of every fresh prompt.
         // Steps can still look up completed parents and explicitly linked canvases.
@@ -126,17 +127,15 @@ export async function runGraph(
         return { graphPosition, parallelTasks: parallelTasks(), references: stepReferences(references) }
       },
     })
-    if (event.status !== 'completed') failed = true
-    results.set(nodeId, event)
   }
 
-  // Each task waits only for its own inputs. A failed node prevents new work
+  // Scope checks block dependent paths only. Other failures stop new dispatch
   // without abandoning any in-flight sibling or its checkpoint.
   const jobs = new Map<string, Promise<void>>()
   for (const node of pending) {
     const inputs = [...parents.get(node.id)!].map(parent => jobs.get(parent))
     jobs.set(node.id, Promise.all(inputs).then(() => execute(node)).catch(error => {
-      failed = true
+      dispatch.abort()
       throw error
     }))
   }

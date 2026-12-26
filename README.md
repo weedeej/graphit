@@ -29,7 +29,9 @@ To steer a running agent, type a message in Quick Chat or the running node’s i
 
 Tasks along a single path run in order. If **Plan** connects to both **Write code** and **Write docs**, the two branches can run together. If both connect to **Review**, it waits until both finish. A second arrow from **Plan** to **Write code** would duplicate an existing connection, so Graphit ignores it.
 
-Parallel tasks share a project folder. Codex receives context about peer tasks, but simultaneous edits to the same files can conflict. Connect tasks in sequence if one depends on the other's changes.
+Open **Write scope** in a node or Quick Chat. Enter one literal file or folder path per line and click **Apply**. Folders include all their contents. Use paths relative to the project folder or absolute paths for locations outside it. Choose **No writes** for a task that should make no edits or **Reset** to leave the scope unspecified. Quick Chat's scope lasts until you close the chat.
+
+Before starting a task, Graphit checks for overlapping declared paths across active runs and Quick Chat in the same app. A task with a conflict waits while independent work continues. Tasks with unspecified scopes can still run in parallel and edit the same files. Connect tasks in sequence if one depends on the other's changes.
 
 Simple tasks and closely related work stay in one thread. When a short summary can prevent repeated exploration, Codex can hand off independent remaining steps quoted from your instructions. The original thread ends before Graphit starts each step in a fresh thread with the node's permissions. An explicit model choice applies to every step. Otherwise Graphit matches your project preferences to each step. Inspect activity and results under the same node. The canvas and its connections stay unchanged.
 
@@ -37,17 +39,19 @@ Quick Chat uses the same handoff process in a temporary chat. After a handoff, y
 
 ## Stop, retry and resume
 
-**Stop** interrupts active tasks. Closing Graphit also interrupts them. Completed results survive reopening, and neither action undoes file changes. If a task fails, Graphit stops starting new tasks while branches already in progress can finish.
+**Stop** interrupts active tasks. Closing Graphit also interrupts them. Completed results survive reopening, and neither action undoes file changes. If a write scope check fails, dependent tasks stay blocked while independent branches can continue. For other task failures, Graphit stops starting new tasks while branches already in progress can finish.
 
 - **Resume** reuses completed tasks and completed steps within a handoff. Unfinished steps restart from the beginning, as do interrupted tasks without a handoff. Check partial edits before resuming.
 - **Retry node** reruns the entire selected task using its upstream results. Graphit clears results that depended on the previous attempt. Use **Resume** to continue downstream.
 - **Run** starts a fresh execution from Start.
 
-Editing a task's title, instructions, model settings or reachable inputs clears its checkpoint and affected downstream results. Moving cards or renaming the canvas preserves checkpoints. Each node keeps its activity log when you edit or rerun it.
+Editing a task's title, instructions, write scope, model settings or reachable inputs clears its checkpoint and affected downstream results. Moving cards or renaming the canvas preserves checkpoints. Each node keeps its activity log when you edit or rerun it.
 
 ## Starting folder and permissions
 
 Each attempt starts a fresh temporary Codex CLI thread in the canvas's project folder. It inherits your Codex settings for that folder, including file permissions, network access, tools and approvals. If Codex can edit files without asking, a node can do so as soon as you click **Run**.
+
+Codex receives context about peer tasks. Parallel tasks share the project folder without isolation. Graphit never infers permissions from file names or grants access through a write scope. It checks the paths Codex reports in patch approval requests and completed file changes against the declared scope. Graphit can miss edits made through shell commands or other tools and does not undo changes.
 
 The node's task and applicable `AGENTS.md` instructions can direct Codex to another folder if your permissions allow it. For example, when a node starts in `graphit`, the shared Graphit rules direct Codex to make desktop app changes in `graphit-prototype`, where the local prototype instructions also apply.
 

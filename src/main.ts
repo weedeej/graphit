@@ -14,7 +14,7 @@ import { validTaskPreference, type TaskPreference } from './model-preferences'
 import { PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore, type ResolveProvider } from './providers'
 import { runGraph, runTask } from './runner'
-import { isManagedProvider, type Activity, type Mention, type Progress, type RunMode,
+import { isManagedProvider, validWriteScope, type Activity, type Mention, type Progress, type RunMode,
   type SteerTarget, type UsageAttempt } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
@@ -263,7 +263,7 @@ function openCanvas() {
       }
     })
   }
-  handleChat(async (chatId, projectId, message, settings, mentions, preferences, defaults) => {
+  handleChat(async (chatId, projectId, message, settings, mentions, preferences, defaults, writeScope) => {
     checkChatId(chatId)
     checkProjectId(projectId)
     if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a chat message.')
@@ -271,6 +271,7 @@ function openCanvas() {
     if (!validModelSettings(settings) || !validModelSettings(defaults) ||
         (preferences && defaults?.provider !== settings?.provider)) throw new Error('Invalid model settings.')
     if (!validRanges(message, mentions)) throw new Error('Invalid chat mentions.')
+    if (!validWriteScope(writeScope)) throw new Error('Invalid write scope.')
     let chat = chats.get(chatId)
     if (chat ? chat.projectId !== projectId : [...chats.values()].some(open => open.projectId === projectId)) {
       throw new Error('This message does not belong to the open chat.')
@@ -288,9 +289,8 @@ function openCanvas() {
       }
       if (settings?.provider !== chat.provider) throw new Error('Start a new Quick Chat to change model providers.')
       chat.busy = true
+      const currentChat = chat
       const respond = prompts.responder({ chatId }, controller.signal)
-      chat.session ??= createChat(folder, controller.signal, respond,
-        event => send('chat-progress', event, chatId), chat.resolveProvider)
       const draft = { text: message, mentions: mentions ?? [] }
       const input = chatInput(draft, store.data.canvases, projectId)
       let prompt = input.prompt
@@ -300,9 +300,11 @@ function openCanvas() {
         chat.context = undefined
       }
       const event = await runTask({
-        node: { id: chatId, title: '', instruction: message, x: 0, y: 0, modelSettings: settings,
+        node: { id: chatId, title: '', instruction: message, x: 0, y: 0, writeScope, modelSettings: settings,
           inheritedModelSettings: preferences ? defaults ?? null : undefined },
-        workspace: folder, prompt, signal: controller.signal, respond, chat: chat.session, preferences,
+        workspace: folder, prompt, signal: controller.signal, respond, preferences,
+        chat: () => currentChat.session ??= createChat(folder, controller.signal, respond,
+          event => send('chat-progress', event, chatId), currentChat.resolveProvider),
         live: liveTurn(projectId, { chatId }, draft.mentions), resolveProvider: chat.resolveProvider,
         stepContext: () => ({ references: stepReferences(input.references) }),
         onActivity: activity => send('chat-progress', activity, chatId),

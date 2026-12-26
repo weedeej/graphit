@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { validMentions } from './canvas-mentions'
 import { graphOrder } from './plan'
-import { example, validModelSettings, type Graph } from './shared'
+import { example, validModelSettings, validWriteScope, type Graph } from './shared'
 
 export { validModelSettings }
 
@@ -19,7 +19,7 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
       (node.pending === undefined || (node.pending === true && node.additionOf === undefined && !node.rejected)) &&
       (node.rejected === undefined || (node.rejected === true && node.additionOf === undefined)) &&
       typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y) &&
-      validModelSettings(node.modelSettings) && validMentions(node) &&
+      validWriteScope(node.writeScope) && validModelSettings(node.modelSettings) && validMentions(node) &&
       (node.inheritedModelSettings === null || validModelSettings(node.inheritedModelSettings))
     ) ||
     !value.edges.every((edge) => typeof edge?.source === 'string' && typeof edge.target === 'string')

@@ -7,6 +7,7 @@ import { version } from '../package.json'
 import { activityFeed, chatFeed } from './codex-activity'
 import type { CodexResponder } from './codex-request'
 import { canvasTools, type CanvasCall, type Steer } from './live-canvases'
+import { PatchScope } from './patch-scope'
 import type { ResolveProvider } from './providers'
 import { additionKey, cyberAccessPrograms, isManagedProvider, type Activity, type Addition, type ChatProgress,
   type CodexStatus, type ModelCatalog, type ModelOption, type ModelSettings, type UsageSnapshot } from './shared'
@@ -90,6 +91,8 @@ const instructions = [
 
 type RequestId = number | string
 export type Live = {
+  writeScope?: string[]
+  checkWrite?: (path: string) => void
   respond?: CodexResponder
   call?: CanvasCall
   onSteer?: (steer: Steer) => () => void
@@ -378,7 +381,8 @@ function openSession(
   // Workers have their own turn IDs. Remember which ones ended with an earlier chat message.
   const retired = new Set<string>()
   const requestTurns = new Set<string>()
-  const patches = new Map<string, unknown>()
+  const patches = new PatchScope(path => turn?.live?.checkWrite?.(path))
+  let previousScoped = false
   let threadId: string | undefined
   let initial: Session
   let effortPage: ReturnType<typeof modelPages> | undefined
@@ -592,10 +596,18 @@ function openSession(
           }
           if (key) requestTurns.add(key)
         }
-        const changes = method === 'item/fileChange/requestApproval'
-          ? patches.get(JSON.stringify([params.threadId, params.itemId])) : undefined
+        let requestParams = params
+        if (method === 'item/fileChange/requestApproval' || method === 'applyPatchApproval') {
+          const { changes, error } = patches.approval(params)
+          if (error) {
+            const decision = method === 'applyPatchApproval' ? { denied: { rejection: error.message } } : 'decline'
+            send({ id, result: { decision } })
+            continue
+          }
+          if (changes) requestParams = { ...params, changes }
+        }
         // Continue reading while the user decides. Codex can resolve a question on its own.
-        void reply(id, method, changes ? { ...params, changes } : params)
+        void reply(id, method, requestParams)
         continue
       }
       if (method === 'serverRequest/resolved') {
@@ -606,13 +618,16 @@ function openSession(
         }
         continue
       }
-      if (method === 'item/fileChange/patchUpdated') {
-        patches.set(JSON.stringify([params.threadId, params.itemId]), params.changes)
-      }
-      if (params?.item?.type === 'fileChange') {
-        const key = JSON.stringify([params.threadId, params.item.id])
-        if (method === 'item/started') patches.set(key, params.item.changes)
-        if (method === 'item/completed') patches.delete(key)
+      // Check worker patches before retiring their turn, even without an activity feed.
+      if (turn && threadId && params && (params.item?.type === 'fileChange' ||
+          method === 'item/fileChange/patchUpdated' || method === 'turn/completed')) {
+        const key = turnId && JSON.stringify([params.threadId, turnId])
+        const current = params.threadId === threadId && turn.id
+          ? !turnId || turnId === turn.id : !key || !retired.has(key)
+        if (current) {
+          if (key) requestTurns.add(key)
+          patches.observe(method, params)
+        }
       }
       if (params?.threadId !== threadId && (method === 'turn/started' || method === 'turn/completed')) {
         const key = turnId && JSON.stringify([params.threadId, turnId])
@@ -658,6 +673,8 @@ function openSession(
         turn.answer = params.item.text
       }
       if (method === 'turn/completed') {
+        // Wait for the final usage updates even if we already rejected a patch.
+        if (patches.error) throw patches.error
         const { status, error } = params.turn
         if (status !== 'completed') throw new Error(error?.message || 'Codex turn ' + status)
         if (kind === 'chat' && !turn.answer?.trim()) throw new Error('Codex returned no reply.')
@@ -704,6 +721,17 @@ function openSession(
         input.push('If graphit_handoff succeeds, your part is complete. Immediately return a successful final response ' +
           'with a brief report of results already obtained. Omit coordination details and do not wait for the steps.')
       }
+      const scope = live?.writeScope
+      if (scope !== undefined) {
+        const rule = scope.length
+          ? 'Write only to these literal files or folders and their descendants (absolute or relative to the selected folder) ' + JSON.stringify(scope)
+          : 'Do not write any files.'
+        input.push('Graphit write scope for this turn and all delegated work. ' + rule +
+          '\nThis grants no new permissions. The folder is shared. Preserve other work.')
+      } else if (previousScoped) {
+        input.push('The previous Graphit write scope has ended. This turn has no specified write scope and grants no new permissions.')
+      }
+      previousScoped = scope !== undefined
       turn = { input, notify, settings, live, onUsage, respond: live?.respond ?? respond,
         usage: {}, totals: {}, answer: '', resolve, reject }
       if (threadId) startTurn()

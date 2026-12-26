@@ -10,6 +10,7 @@ import { startNodeId } from './plan'
 import type { Activity, Progress, Step } from './shared'
 import { UsageButton } from './usage-inspector'
 import type { Document, NodeProgress } from './workspace'
+import { WriteScopeEditor } from './write-scope-editor'
 
 function Close({ onClick }: { onClick: () => void }) {
   return <button onClick={onClick} title="Close" aria-label="Close"><X /></button>
@@ -129,6 +130,12 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       <div className="inspector-head">
         {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
         {!node.additionOf && !node.pending && <UsageButton doc={doc} nodeId={node.id} />}
+        {!node.additionOf && !node.pending && <WriteScopeEditor value={node.writeScope} disabled={locked}
+          onChange={writeScope => {
+            const updated = { ...node, writeScope }
+            if (!writeScope) delete updated.writeScope
+            update(updated)
+          }} />}
         {!node.additionOf && !node.pending && <ModelSettingsButton projectId={source.projectId} value={node.modelSettings}
           disabled={locked} onChange={modelSettings => {
             const updated = { ...node, modelSettings }

@@ -6,12 +6,15 @@ import { canHandoff, parseHandoff, validateHandoff } from './handoff'
 import { settingsForStep, type TaskPreference } from './model-preferences'
 import type { ResolveProvider } from './providers'
 import type { Activity, ModelSettings, Progress, Step, UsageAttempt, UsageSnapshot, WorkHandoff } from './shared'
+import { reserveWrites } from './write-coordinator'
 
 type Task = {
   node: Step
   workspace: string
-  prompt: string
+  prompt: string | (() => string)
   signal: AbortSignal
+  // Stop queued work on a run failure without cancelling active siblings.
+  dispatch?: AbortController
   respond: CodexResponder
   live?: Live
   resolveProvider?: ResolveProvider
@@ -20,9 +23,8 @@ type Task = {
   checkpoint?: (event: Progress, attempt?: UsageAttempt) => void
   preferences?: TaskPreference[]
   resume?: WorkHandoff
-  chat?: ReturnType<typeof createChat>
+  chat?: () => ReturnType<typeof createChat>
   stepContext?: () => object
-  blocked?: () => boolean
 }
 
 function startUsage(nodeId: string, settings?: ModelSettings, emit?: Task['onUsage'], stepIndex?: number) {
@@ -45,13 +47,49 @@ function startUsage(nodeId: string, settings?: ModelSettings, emit?: Task['onUsa
   }
 }
 
-export async function runTask({
+type Reservation = Awaited<ReturnType<typeof reserveWrites>>
+
+export async function runTask(task: Task): Promise<Progress> {
+  const { workspace, node, dispatch, signal, resume, checkpoint } = task
+  const nodeId = node.id
+  const queued = dispatch ? AbortSignal.any([signal, dispatch.signal]) : signal
+  let writes: Reservation | undefined
+  try {
+    try {
+      writes = await reserveWrites(workspace, node.writeScope, queued)
+      queued.throwIfAborted()
+      writes.check()
+    } catch (error) {
+      // A cancelled waiter never started. Leave its previous checkpoint alone.
+      if (queued.aborted) return { nodeId, status: 'stopped' }
+      const event: Progress = { nodeId, status: 'failed', ...(resume && { handoff: resume }),
+        output: error instanceof Error ? error.message : String(error) }
+      checkpoint?.(event)
+      return event
+    }
+    return await executeTask(task, writes)
+  } catch (error) {
+    // A checkpoint write may throw. Cancel waiters before releasing their paths.
+    dispatch?.abort()
+    throw error
+  } finally {
+    writes?.release()
+  }
+}
+
+async function executeTask({
   node, workspace, prompt, signal, respond, live = {}, resolveProvider, onActivity, onUsage, checkpoint,
-  preferences, resume, chat, stepContext, blocked,
-}: Task): Promise<Progress> {
+  preferences, resume, chat: openChat, stepContext, dispatch,
+}: Task, writes: Reservation): Promise<Progress> {
   const { id: nodeId, title, instruction } = node
+  if (writes.paths) {
+    live.writeScope = writes.paths
+    live.checkWrite = writes.check
+  }
+  let chat: ReturnType<typeof createChat> | undefined
   const steering = () => [...(resume?.developerSteering ?? []), ...(live.developerSteering ?? [])]
   function publish(event: Progress, attempt?: UsageAttempt) {
+    if (event.status === 'failed' && !writes.failed) dispatch?.abort()
     checkpoint?.(event, attempt)
     return event
   }
@@ -60,10 +98,18 @@ export async function runTask({
       : { nodeId, status: 'failed', output: error instanceof Error ? error.message : String(error) }
   }
 
-  async function turn(input: string, settings: ModelSettings | undefined, usage: ReturnType<typeof startUsage>) {
+  async function turn(input: Task['prompt'], settings: ModelSettings | undefined, usage: ReturnType<typeof startUsage>) {
     let event: Progress
     try {
+      // Let other admitted peers register their running checkpoints before
+      // taking the prompt's snapshot. Conflicting waiters remain waiting.
+      if (typeof input === 'function') {
+        await Promise.resolve()
+        input = input()
+      }
       signal.throwIfAborted()
+      writes.check()
+      if (!live.step) chat = openChat?.()
       // A retained Quick Chat session can serve a different attempt on every message.
       const scope = { nodeId, attemptId: usage.attemptId }
       live.respond = (method, params, requestSignal) => respond(method, params, requestSignal, scope)
@@ -74,6 +120,7 @@ export async function runTask({
         ? { nodeId, status: 'completed', output: await chat.send(input, settings, live, usage.update) }
         : { nodeId, ...await runNode(workspace, input, signal, respond, activity, settings, live, resolveProvider, usage.update) }
       signal.throwIfAborted()
+      writes.check()
     } catch (error) {
       event = failed(error)
     }
@@ -94,6 +141,7 @@ export async function runTask({
       step.status === 'completed' ? step : { focus: step.focus, status: 'pending' }) }
     save()
   } else {
+    publish({ nodeId, status: 'running' })
     let staged: WorkHandoff | undefined
     if (canHandoff(instruction)) {
       live.handoff = args => {
@@ -130,10 +178,15 @@ export async function runTask({
   live.step = true
   for (const [index, { focus, status }] of handoff.steps.entries()) {
     if (status === 'completed') continue
-    if (signal.aborted || blocked?.()) return publish(result('stopped'))
+    if (signal.aborted || dispatch?.signal.aborted) return publish(result('stopped'))
+    try {
+      writes.check()
+    } catch (error) {
+      return publish({ ...failed(error), handoff: snapshot() })
+    }
     const settings = settingsForStep(node, focus, preferences)
     const messages = steering()
-    const input = JSON.stringify({
+    const input = () => JSON.stringify({
       ...stepContext?.(),
       currentNode: { id: nodeId, title, instruction },
       step: { focus, summary: handoff.summary },

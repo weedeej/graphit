@@ -16,6 +16,7 @@ import { ProviderSettings } from './provider-settings'
 import { canvasName, hasPending, updateUsage, type Activity, type Project, type UsageAttempt } from './shared'
 import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
+import { WriteScopeEditor } from './write-scope-editor'
 
 export function folderName(folder: string) {
   return folder.split(/[\\/]/).pop() || folder || 'Choose folder'
@@ -93,6 +94,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
   const [turns, setTurns] = useState<ChatTurn[]>([])
   const [composer, setComposer] = useState<ComposerState>()
   const [modelSettings, setModelSettings] = useState(() => lastModelSettings(project.id))
+  const [writeScope, setWriteScope] = useState<string[]>()
   const defaults = useRef(modelSettings)
   const [manual, setManual] = useState(false)
   const current = turns.at(-1)
@@ -158,7 +160,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
       const matched = !index && preferences ? matchPreference(preferences, text, modelSettings) : undefined
       if (matched) setModelSettings(matched)
       const reply = await window.graphit.sendChat(id, project.id, draft.text, matched ?? modelSettings, draft.mentions,
-        preferences, defaults.current)
+        preferences, defaults.current, ...(writeScope ? [writeScope] : []))
       update(turn => ({ ...turn, reply, status: 'completed' }))
     } catch (e) {
       const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)
@@ -175,6 +177,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
         {prompts.length ? <Status waiting /> : <MessageCircleMore />}
         <h2 title={project.folder}>{label}</h2>
         {visible && <UsageButton turns={turns} />}
+        {visible && <WriteScopeEditor value={writeScope} onChange={setWriteScope} disabled={waiting} />}
         {visible && <ModelSettingsButton projectId={project.id} value={modelSettings}
           onChange={value => {
             setManual(!!value)

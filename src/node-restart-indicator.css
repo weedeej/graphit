@@ -1,0 +1,67 @@
+.task:has(> .node-restart-indicator) { anchor-scope: --node-restart; }
+.node-restart-indicator {
+  anchor-name: --node-restart;
+  position: absolute;
+  top: -16px;
+  right: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 26px;
+  padding-inline: 8px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--panel);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+.node-restart-indicator svg { width: 17px; height: 17px; }
+.node-restart-indicator[data-state=possible] {
+  background: var(--attention);
+  color: var(--amber);
+  border: 1px dashed currentColor;
+}
+.node-restart-indicator[data-state=consumed] {
+  background: var(--success);
+  color: var(--green);
+  border: 1px solid currentColor;
+}
+
+/* Reserve a column for the monitor at small scales without covering the
+   start label, the task status, or a neighbouring row. */
+.task[data-detail=title] { --restart-size: 48px; }
+.task[data-detail=overview] { --restart-size: 100px; }
+.task[data-detail=overview]:has(> .task-questions) { --restart-size: calc(var(--task-height) / 2); }
+.task:is([data-detail=title], [data-detail=overview]):has(> .node-restart-indicator) > :is(.task-title, p) {
+  margin-inline-end: calc(var(--restart-size) + var(--title-gap, 12px));
+}
+.task:is([data-detail=title], [data-detail=overview]) > .node-restart-indicator {
+  right: var(--card-inset, 17px);
+  width: var(--restart-size);
+  height: var(--restart-size);
+  border-radius: 22%;
+  padding: 0;
+  border-width: calc(var(--restart-size) / 24);
+}
+/* A short title can put the question form above the card midpoint.
+   Keep the badge on the top border in that case. */
+.task:is([data-detail=title], [data-detail=overview]):not(:has(> .task-questions)) > .node-restart-indicator {
+  top: calc((var(--task-height) - var(--restart-size)) / 2);
+}
+.task:is([data-detail=title], [data-detail=overview]):has(> p) > .node-restart-indicator { right: 12px; }
+.task:is([data-detail=title], [data-detail=overview]) > .node-restart-indicator svg { width: 82%; height: 82%; }
+.task:is([data-detail=title], [data-detail=overview]) > .node-restart-indicator span { display: none; }
+
+/* The top layer keeps the tooltip in screen pixels even at minimum zoom. */
+.node-restart-tooltip[popover] {
+  position-anchor: --node-restart;
+  position-area: top;
+  position-try-fallbacks: flip-block, top span-left, bottom span-left;
+  position-visibility: anchors-visible;
+  inset: auto;
+  margin: 6px 0;
+  color: var(--ink);
+}

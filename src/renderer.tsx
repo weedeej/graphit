@@ -247,7 +247,11 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   return (
     <div className="canvas-page" onBlur={() => { lastField.current = undefined }}
       onPointerDownCapture={interact} onWheelCapture={interact}
-      onClickCapture={event => { if (event.detail === 0) interact(event) }}>
+      onClickCapture={event => {
+        // Saving the restart choice records this interaction. A capture-phase
+        // render here would reset the keyboard toggle before React's onChange.
+        if (event.detail === 0 && !(event.target instanceof Element && event.target.closest('.app-restart-control'))) interact(event)
+      }}>
       <header>
         <button className="workspace" title={folder || 'Choose folder'} disabled={choosing} onClick={choose}
           aria-label={folder ? 'Choose workspace folder, currently ' + folder : 'Choose folder'}>
@@ -298,7 +302,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
         )}
       </header>
       <div className="workspace-body">
-        <Canvas projectId={doc.projectId} graph={graph} locked={structureLocked} events={results} selection={selection}
+        <Canvas projectId={doc.projectId} graph={graph} run={doc.run} locked={structureLocked} events={results} selection={selection}
           buildDecisions={doc.run?.buildDecisions} unread={doc.unread} dismissAddition={dismissAddition} waiting={waiting} questions={questions}
           liveActivity={liveActivity} initialViewport={viewports.get(id)} fitRequest={fitRequest}
           onViewportChange={viewport => viewport ? viewports.set(id, viewport) : viewports.delete(id)}

@@ -5,7 +5,9 @@ import {
 } from 'lucide-react'
 import { ActivityEntry } from './activity-entry'
 import { AgentReply } from './agent-reply'
-import { applyChatProgress, type ChatTurn, type DesktopSession, type LiveChat } from './background'
+import { appRestartAfterEdit, setAppRestart } from './app-restart'
+import { AppRestartControl } from './app-restart-control'
+import { applyChatProgress, chatInstruction, type ChatTurn, type DesktopSession, type LiveChat } from './background'
 import { Status, waitingLabel } from './canvas'
 import { useCanvasMenu } from './canvas-menu'
 import type { Draft } from './canvas-mentions'
@@ -19,7 +21,6 @@ import {
   chatSelection, chooseModel, inheritedSelection, isAutomaticSelection, lastModelSettings, settingsForStep, taskPreferences,
 } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
-import type { ContextLinks } from './node-context'
 import { PinResultButton, ProjectPinsButton } from './pin-editor'
 import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
@@ -122,7 +123,8 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
   const { warn } = workspace
   const label = projectName(project)
   const [turns, setTurns] = useState<ChatTurn[]>(restored?.turns ?? [])
-  const [composer, setComposer] = useState<ComposerState>()
+  const [composer, setComposer] = useState<ComposerState>({ text: '', mentions: [] })
+  const [restartApp, setRestartApp] = useState<boolean>()
   const [selection, setSelection] = useState(() =>
     restored ? chatSelection(restored) : inheritedSelection(lastModelSettings(project.id)))
   const [writeScope, setWriteScope] = useState(restored?.writeScope)
@@ -130,6 +132,9 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
   const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
+  const restartStep = waiting && submitted
+    ? chatInstruction(submitted.draft, submitted.restartApp)
+    : chatInstruction(composer, restartApp)
   const prompts = workspace.prompts.filter(request => request.chatId === id)
   const running = waiting && !prompts.length
   useChatSteeringTarget(project.id, id, running ? current.steerId : undefined, submitted?.context)
@@ -203,7 +208,8 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
     follow.current = true
     const index = turns.length
     const text = draft.text.trim()
-    setSubmitted({ draft, context })
+    setSubmitted({ draft, context, restartApp })
+    setRestartApp(undefined)
     setTurns(prev => [...prev, { text, activity: [], reply: '', status: 'waiting' }])
     try {
       const preferences = isAutomaticSelection(selection) ? taskPreferences(project.id) : undefined
@@ -212,9 +218,8 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
       const continuing = index && selection.inheritedModelSettings !== undefined
       const settings = continuing ? selection.modelSettings : settingsForStep(selection, text, preferences)
       if (preferences && !continuing) setSelection(chatSelection({ settings, defaults, manual: false }))
-      const options: [string[]?, ContextLinks?] = context ? [writeScope, context] : writeScope ? [writeScope] : []
       const reply = await window.graphit.sendChat(id, project.id, draft.text, settings, draft.mentions,
-        preferences, defaults, ...options)
+        preferences, defaults, writeScope, context, restartApp)
       finish(index, 'completed', reply)
     } catch (e) {
       const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)
@@ -283,10 +288,13 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
         <ChatComposer input={visible ? input : undefined} workspace={workspace} projectId={project.id}
           canvasName={canvasName} state={composer} change={draft => {
             setComposer(draft)
+            setRestartApp(value => appRestartAfterEdit(chatInstruction(composer, value), chatInstruction(draft)).restartApp)
             if (context?.detachedMentions) setContext(contextForMentions(context, draft.mentions))
           }}
           send={waiting ? undefined : send} steerId={waiting ? current.steerId : undefined} />
       )}
+      <AppRestartControl step={restartStep} disabled={waiting}
+        onChange={checked => setRestartApp(setAppRestart(restartStep, checked).restartApp)} />
     </section>
   )
 }

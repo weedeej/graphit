@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { restartRunAfterEdit } from './app-restart-view'
 import type { DesktopSession } from './background'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
@@ -319,7 +320,7 @@ export function useWorkspace(initial: DesktopSession) {
   function changeGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>) {
     if (doc.busy || doc.reviewing) return
     const progress = progressAfterEdit(doc.graph, graph, doc.progress)
-    let { run } = doc
+    let run = restartRunAfterEdit(doc.run, graph)
     if (run?.buildDecisions?.length) {
       // A blocked child can have a decision without a worker checkpoint.
       const children = run.buildDecisions.map(d => ({ nodeId: d.childId, status: 'running' as const }))

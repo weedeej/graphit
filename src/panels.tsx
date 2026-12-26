@@ -1,6 +1,8 @@
 import type { MouseEventHandler, ReactNode } from 'react'
 import { Flag, RotateCcw, Trash2, X } from 'lucide-react'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
+import { appRestartAfterEdit, setAppRestart } from './app-restart'
+import { AppRestartControl } from './app-restart-control'
 import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
@@ -122,7 +124,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       updated.context = contextForMentions(node.context, [...(mentions.title ?? []), ...(mentions.instruction ?? [])])
       if (!updated.context) delete updated.context
     }
-    update(updated, field)
+    update(field === 'instruction' ? appRestartAfterEdit(node, updated) : updated, field)
   }
 
   const options = { source, readOnly: locked, excludeNodeId: node.id }
@@ -171,6 +173,8 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
             <textarea aria-label="Instructions" placeholder="What should Codex do?" {...instruction.field} />
           </label>
           {instruction.list}
+          {!node.pending && !node.rejected && <AppRestartControl step={node} run={doc.run} disabled={locked}
+            onChange={checked => update(setAppRestart(node, checked))} />}
           {node.resultEvidence && !node.context?.excludeEvidence && <EvidenceQuote evidence={node.resultEvidence} />}
           <ChildNeedsEditor graph={doc.graph} node={node} locked={locked} update={update} />
           {review ?? ((retry || start) && <div className="node-actions">

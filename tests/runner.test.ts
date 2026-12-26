@@ -69,8 +69,8 @@ test('extra work belongs to the reporting task and stays out of downstream resul
     startId: 'first', parents: [], siblings: [], children: ['next'],
   })
   assert.deepEqual(prompts[0].otherUserNodes, [
-    { id: 'separate', title: 'separate', instruction: 'Do separate', parents: null },
-    { id: 'next', title: 'next', instruction: 'Do next', parents: ['first'] },
+    { id: 'separate', title: 'separate', parents: null },
+    { id: 'next', title: 'next', parents: ['first'] },
   ])
   assert.deepEqual(prompts[0].upstream, [])
   assert.deepEqual(prompts[1].graphPosition, {

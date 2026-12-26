@@ -30,13 +30,19 @@ type Prompt = {
   graphPosition: { startId: string; parents: string[]; siblings: string[]; children: string[] }
   otherUserNodes: { id: string; parents: string[] | null }[]
   upstream: { id: string; title: string; direct: boolean; output: string }[]
-  parallelTasks: { id: string; title: string; instruction: string; status: string }[]
+  parallelTasks: { id: string; status: string }[]
+  references?: { field: string; node: unknown }[]
 }
+
+type ToolReply = { success: boolean; contentItems: { text: string }[] }
 
 // Hold each Codex turn open until the test returns its result. This exercises
 // concurrent work and joins without wall-clock thresholds or a real CLI.
 function harness(t: TestContext, canvas = graph) {
-  const turns = new Map<string, Prompt & { finish: (status?: string) => void }>()
+  const turns = new Map<string, Prompt & {
+    finish: (status?: string) => void
+    lookup: (nodeId: string) => Promise<ToolReply>
+  }>()
   const previous = process.env.GRAPHIT_CODEX
   process.env.GRAPHIT_CODEX = process.execPath
   t.after(() => {
@@ -48,14 +54,34 @@ function harness(t: TestContext, canvas = graph) {
     const stdout = new PassThrough()
     const send = (packet: object) => stdout.write(JSON.stringify(packet) + '\n')
     const threadId = 'test'
+    const turnId = 'turn'
+    const tool = 'graphit_ancestor_output'
+    let available = false
+    const replies = new Map<string, ToolReply>()
     stdin.on('data', chunk => {
-      const { id, method, params } = JSON.parse(chunk.toString())
+      const { id, method, params, result } = JSON.parse(chunk.toString())
       if (id === undefined) return
-      send({ id, result: method === 'thread/start' ? { cwd: process.cwd(), thread: { id: threadId } } : {} })
-      if (method !== 'turn/start') return
+      if (!method) return replies.set(id, result)
+      if (method === 'thread/start') {
+        available = params.dynamicTools?.some(({ name }: { name: string }) => name === tool)
+        return send({ id, result: { cwd: process.cwd(), thread: { id: threadId } } })
+      }
+      if (method !== 'turn/start') return send({ id, result: {} })
+      send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
       const prompt: Prompt = JSON.parse(params.input[0].text)
       const name = prompt.currentNode.title
-      turns.set(prompt.currentNode.id, { ...prompt, finish(status = 'completed') {
+      async function lookup(nodeId: string) {
+        assert.ok(available)
+        const callId = 'lookup-' + replies.size
+        send({ id: callId, method: 'item/tool/call', params: {
+          threadId, turnId, callId, tool, arguments: { nodeId },
+        } })
+        await drain()
+        const reply = replies.get(callId)
+        assert.ok(reply)
+        return reply
+      }
+      turns.set(prompt.currentNode.id, { ...prompt, lookup, finish(status = 'completed') {
         const text = JSON.stringify({ status, output: 'Result ' + name, additions: [] })
         send({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text } } })
         send({ method: 'turn/completed', params: { threadId, turn: { status: 'completed' } } })
@@ -70,7 +96,10 @@ function harness(t: TestContext, canvas = graph) {
   const events: Progress[] = []
   const run = (mode: RunMode = 'run', progress: Progress[] = []) =>
     runGraph(canvas, process.cwd(), event => events.push(event), controller.signal,
-      async () => assert.fail('Unexpected Codex request'), { mode, progress })
+      async () => assert.fail('Unexpected Codex request'), { mode, progress, mentionContext: {
+        projectId: 'project', live: () => ({}),
+        canvases: [{ id: 'canvas', projectId: 'project', graph: canvas, activity: [], progress }],
+      } })
   return { turns, events, run, controller }
 }
 
@@ -142,7 +171,7 @@ test('only reachable tasks run, split peers see each other and the join waits fo
   await drain()
   assert.deepEqual(new Set(turns.keys()), new Set(['start', 'left', 'right']))
   assert.deepEqual(turns.get('left')!.parallelTasks, [
-    { id: 'right', title: 'right', instruction: 'Do right', status: 'running' },
+    { id: 'right', status: 'running' },
   ])
   const right = turns.get('right')!
   assert.deepEqual(right.graphPosition, {
@@ -153,12 +182,12 @@ test('only reachable tasks run, split peers see each other and the join waits fo
     outside: null, start: [], left: ['start'], deeper: ['left'], join: ['deeper', 'right'],
   })
   assert.deepEqual(right.parallelTasks, [
-    { id: 'left', title: 'left', instruction: 'Do left', status: 'running' },
-    { id: 'deeper', title: 'deeper', instruction: 'Do deeper', status: 'waiting' },
+    { id: 'left', status: 'running' },
+    { id: 'deeper', status: 'waiting' },
   ])
   turns.get('left')!.finish()
   await drain()
-  assert.equal(turns.get('deeper')!.parallelTasks[0].title, 'right')
+  assert.equal(turns.get('deeper')!.parallelTasks[0].id, 'right')
   turns.get('deeper')!.finish()
   await drain()
   assert.equal(turns.has('join'), false)
@@ -169,14 +198,37 @@ test('only reachable tasks run, split peers see each other and the join waits fo
   assert.deepEqual(siblings, [])
   assert.deepEqual(children, [])
   assert.deepEqual(turns.get('join')!.upstream, [
-    { id: 'start', title: 'start', direct: false, output: 'Result start' },
-    { id: 'left', title: 'left', direct: false, output: 'Result left' },
     { id: 'right', title: 'right', direct: true, output: 'Result right' },
     { id: 'deeper', title: 'deeper', direct: true, output: 'Result deeper' },
   ])
+  const ancestor = await turns.get('join')!.lookup('start')
+  assert.equal(ancestor.success, true)
+  assert.deepEqual(JSON.parse(ancestor.contentItems[0].text),
+    { id: 'start', title: 'start', direct: false, output: 'Result start' })
   turns.get('join')!.finish()
   await done
   assert.equal(turns.has('outside'), false)
+})
+
+test('a retry preserves explicit mentions and limits lookup to completed ancestors', async t => {
+  const canvas = structuredClone(graph)
+  const deeper = canvas.nodes.find(node => node.id === 'deeper')!
+  deeper.instruction = 'See @start'
+  deeper.mentions = { instruction: [{ id: 'canvas', nodeId: 'start', start: 4, end: 10 }] }
+  const { turns, run } = harness(t, canvas)
+  const done = run({ retry: 'deeper' }, checkpoints)
+  await drain()
+  const turn = turns.get('deeper')!
+  assert.deepEqual(turn.references?.map(({ field, node }) => ({ field, node })), [{
+    field: 'instruction', node: {
+      id: 'start', title: 'start', instruction: 'Do start', status: 'completed', output: 'Saved start',
+    },
+  }])
+  const peer = await turn.lookup('right')
+  assert.equal(peer.success, false)
+  assert.doesNotMatch(peer.contentItems[0].text, /Saved right/)
+  turn.finish()
+  await done
 })
 
 test('a retry identifies same-titled siblings from either parent exactly once', async t => {
@@ -245,7 +297,13 @@ test('individual retry runs just the selected task and Resume uses only fresh or
   turns.get('deeper')!.finish()
   await drain()
   assert.deepEqual(turns.get('join')!.upstream.map(e => e.output),
-    ['Saved start', 'Result left', 'Saved right', 'Result deeper'])
+    ['Saved right', 'Result deeper'])
+  const join = turns.get('join')!
+  for (const [id, output] of [['start', 'Saved start'], ['left', 'Result left']]) {
+    const reply = await join.lookup(id)
+    assert.equal(reply.success, true)
+    assert.equal(JSON.parse(reply.contentItems[0].text).output, output)
+  }
   turns.get('join')!.finish()
   await resumed
   assert.deepEqual([...turns.keys()], ['deeper', 'join'])

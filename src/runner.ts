@@ -33,9 +33,9 @@ export async function runGraph(
   { mode = 'run', progress = [], onActivity, mentionContext, resolveProvider }: Options = {},
 ): Promise<void> {
   const { tasks, order, parents, pending, retained } = prepareRun(graph, progress, mode)
-  const userNodes = tasks.map(({ id, title, instruction }) => {
+  const userNodes = tasks.map(({ id, title }) => {
     const inputs = parents.get(id)
-    return { id, title, instruction, parents: inputs ? [...inputs] : null }
+    return { id, title, parents: inputs ? [...inputs] : null }
   })
   const results = new Map(retained.map(event => [event.nodeId, event]))
   const ancestors = new Map<string, Set<string>>()
@@ -69,6 +69,9 @@ export async function runGraph(
       if (other.parents?.some(parent => inputs.has(parent))) siblings.push(other.id)
       if (other.parents?.includes(nodeId)) children.push(other.id)
     }
+    function handoff({ id, title }: Step) {
+      return { id, title, direct: inputs.has(id), output: results.get(id)!.output }
+    }
     const prompt = JSON.stringify({
       graph: graph.title,
       currentNode: { id: nodeId, title: node.title, instruction: node.instruction },
@@ -76,15 +79,21 @@ export async function runGraph(
       references: nodeReferences(node, mentionContext),
       otherUserNodes,
       parallelTasks: order.filter(({ id }) => id !== nodeId && !upstream.has(id) && !ancestors.get(id)!.has(nodeId))
-        .map(({ id, title, instruction }) => ({ id, title, instruction, status: peerStatus(id) })),
-      upstream: order.filter(step => upstream.has(step.id)).map(({ id, title }) => ({
-        id, title, direct: inputs.has(id), output: results.get(id)!.output,
-      })),
+        .map(({ id }) => ({ id, status: peerStatus(id) })),
+      upstream: order.filter(step => inputs.has(step.id)).map(handoff),
     })
     emit({ nodeId, status: 'running' })
     let event: Progress
     try {
-      const live = mentionContext?.live(nodeId, [...(node.mentions?.title ?? []), ...(node.mentions?.instruction ?? [])])
+      const live: Live = {
+        ...mentionContext?.live(nodeId, [...(node.mentions?.title ?? []), ...(node.mentions?.instruction ?? [])]),
+        ancestorOutput: upstream.size > inputs.size ? id => {
+          if (!upstream.has(id) || results.get(id)?.status !== 'completed') {
+            throw new Error('Only completed ancestors of this task are available.')
+          }
+          return handoff(order.find(step => step.id === id)!)
+        } : undefined,
+      }
       const result = await runNode(workspace, prompt, signal, respond,
         onActivity && (activity => onActivity({ ...activity, nodeId })), node.modelSettings, live, resolveProvider)
       signal.throwIfAborted()

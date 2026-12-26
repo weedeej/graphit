@@ -159,6 +159,7 @@ export type CanvasDoc = {
   projectId: string
   lastInteractedAt?: number
   graph: Graph
+  run?: import('./run-state').RunState
   progress: Progress[]
   usageAttempts?: UsageAttempt[]
   activity: Activity[]

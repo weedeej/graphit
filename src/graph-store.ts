@@ -45,8 +45,11 @@ export function loadGraph(profile: string): Graph | null {
 
 export function saveJson(path: string, value: unknown) {
   const temp = path + '.tmp'
+  // Only the main process writes here. Discard interrupted writes without
+  // ever truncating a leftover link to a committed file.
+  rmSync(temp, { force: true })
   try {
-    writeFileSync(temp, JSON.stringify(value))
+    writeFileSync(temp, JSON.stringify(value), { flag: 'wx', flush: true })
     renameSync(temp, path)
   } catch (error) {
     rmSync(temp, { force: true })

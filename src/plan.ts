@@ -63,6 +63,16 @@ export function settledActivity(activity: Activity[]): Activity[] {
   return activity.map(item => item.status === 'running' ? { ...item, status: undefined } : item)
 }
 
+export function interruptProgress(event: Progress): Progress {
+  if (event.status !== 'running') return event
+  const stopped: Progress = { ...event, status: 'stopped' }
+  if (event.handoff) stopped.handoff = {
+    ...event.handoff,
+    steps: event.handoff.steps.map(step => step.status === 'running' ? { ...step, status: 'stopped' } : step),
+  }
+  return stopped
+}
+
 function sameMentions(before: Mention[] = [], after: Mention[] = []) {
   return before.length === after.length && before.every(({ id, nodeId, start, end }, i) =>
     id === after[i].id && nodeId === after[i].nodeId && start === after[i].start && end === after[i].end)

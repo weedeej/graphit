@@ -5,8 +5,12 @@ import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
 import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
 import { validateHandoff } from './handoff'
-import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
+import type { TaskPreference } from './model-preferences'
+import { activityAfterEdit, interruptProgress, settledActivity } from './plan'
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
+import {
+  advanceRun, beginRun, recoverInputs, settleRun, validDecision, validRun, type PendingDecision,
+} from './run-state'
 import {
   example, hasPending, interruptedUsage, updateUsage, type UsageAttempt, type Activity, type CanvasDoc, type Graph, type Library, type ModelSettings,
   type Progress, type RunMode, type Step,
@@ -61,14 +65,52 @@ function validProgress(event: Progress, node: Step | undefined, activity: Activi
     item.nodeId === event.nodeId && item.kind === 'steer' && !item.sender && item.text === text)) ?? true
 }
 
-function interruptProgress(event: Progress): Progress {
-  if (event.status !== 'running') return event
-  const stopped: Progress = { ...event, status: 'stopped' }
-  if (event.handoff) stopped.handoff = {
-    ...event.handoff,
-    steps: event.handoff.steps.map(step => step.status === 'running' ? { ...step, status: 'stopped' } : step),
+function settled(canvas: CanvasDoc, stop = false): CanvasDoc {
+  if (canvas.run?.status !== 'running' && !canvas.progress.some(p => p.status === 'running') &&
+    !canvas.activity.some(a => a.status === 'running') && !canvas.usageAttempts?.some(a => a.status === 'running')) {
+    return canvas
   }
-  return stopped
+  return {
+    ...canvas,
+    ...(canvas.run?.status === 'running' && { run: settleRun(canvas.run, stop) }),
+    ...(canvas.usageAttempts && { usageAttempts: interruptedUsage(canvas.usageAttempts) }),
+    progress: canvas.progress.map(interruptProgress),
+    activity: settledActivity(canvas.activity),
+  }
+}
+
+function restoredCanvas(doc: CanvasDoc) {
+  if (!doc.usageAttempts) return settled(doc)
+  // Old records may contain repeated cumulative snapshots. Never add their
+  // counts together or let a late running snapshot revive a finished attempt.
+  const attempts = new Map<string, UsageAttempt>()
+  for (const attempt of doc.usageAttempts) {
+    const previous = attempts.get(attempt.attemptId)
+    if (previous && (previous.nodeId !== attempt.nodeId || previous.stepIndex !== attempt.stepIndex)) {
+      throw new Error('Invalid checkpoint. Conflicting usage attempts.')
+    }
+    if (!previous || previous.status === 'running') attempts.set(attempt.attemptId, { ...previous, ...attempt })
+  }
+  return settled({ ...doc, usageAttempts: [...attempts.values()] })
+}
+
+function accepts(canvas: CanvasDoc, dispatchId?: string, nodeId?: string, attempt?: UsageAttempt) {
+  const { run } = canvas
+  if (dispatchId !== undefined && run?.dispatchId !== dispatchId) return false
+  if (run) {
+    if (run.status !== 'running') return false
+    if (nodeId !== undefined) {
+      if (typeof run.mode === 'object' && nodeId !== run.mode.retry) return false
+      const node = run.nodes.find(n => n.nodeId === nodeId)
+      if (node?.status !== 'ready' && node?.status !== 'running') return false
+    }
+  }
+  if (attempt) {
+    const previous = canvas.usageAttempts?.find(a => a.attemptId === attempt.attemptId)
+    if (attempt.nodeId !== nodeId || (previous && (previous.status !== 'running' ||
+      previous.nodeId !== nodeId || previous.stepIndex !== attempt.stepIndex))) return false
+  }
+  return true
 }
 
 // Keep all disk writes in the main process. A node's result and any generated cards
@@ -76,7 +118,6 @@ function interruptProgress(event: Progress): Progress {
 export class LibraryStore {
   readonly data: Library
   private readonly index: string
-  private readonly activityPrefixes = new Map<string, string>()
 
   constructor(private readonly profile: string, initialFolder: string) {
     this.index = join(profile, 'library.json')
@@ -108,13 +149,15 @@ export class LibraryStore {
       if (!doc || doc.id !== id || !projects.some(p => p.id === doc.projectId) ||
         !Array.isArray(doc.progress) || !Array.isArray(doc.activity)) throw new Error('Invalid canvas at ' + path)
       checkGraph(doc.graph)
-      const tasks = new Map(doc.graph.nodes.filter(n => !n.additionOf && !n.rejected).map(n => [n.id, n]))
       if ((hasPending(doc.graph) && (doc.progress.length || doc.activity.length)) ||
         (doc.usageAttempts !== undefined && (!Array.isArray(doc.usageAttempts) ||
-          !doc.usageAttempts.every(a => typeof a?.attemptId === 'string' && typeof a.nodeId === 'string' &&
+          !doc.usageAttempts.every(a => typeof a?.attemptId === 'string' && a.attemptId.trim() && typeof a.nodeId === 'string' &&
             (a.stepIndex === undefined || (Number.isSafeInteger(a.stepIndex) && a.stepIndex >= 0)) &&
             ['running', 'stopped', 'failed', 'completed'].includes(a.status)))) ||
-        !doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string') ||
+        !validRun(doc)) throw new Error('Invalid checkpoint at ' + path)
+      const tasks = new Map((doc.run?.graph ?? doc.graph).nodes.filter(n => !n.additionOf && !n.rejected).map(n => [n.id, n]))
+      if (!doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string') ||
+        new Set(doc.progress.map(p => p?.nodeId)).size !== doc.progress.length ||
         !doc.progress.every(p => validProgress(p, tasks.get(p?.nodeId), doc.activity))) {
         throw new Error('Invalid checkpoint at ' + path)
       }
@@ -123,7 +166,29 @@ export class LibraryStore {
       return doc
     })
     this.data = { projects, canvases, tabs, activeId }
-    for (const canvas of canvases) this.interrupt(canvas.id)
+    const restored = this.recover(canvases.map(restoredCanvas), true)
+    restored.forEach((doc, i) => {
+      if (!isDeepStrictEqual(doc, canvases[i])) this.write(doc, canvases[i])
+    })
+  }
+
+  private recover(restored: CanvasDoc[], verifyCheckpoints = false) {
+    // Settle every canvas first. Pruning a referenced result can in turn
+    // invalidate its consumers, regardless of their order in the library.
+    let removed
+    do {
+      removed = false
+      restored = restored.map(doc => {
+        if (doc.run?.status === 'running') return doc
+        const next = recoverInputs(doc, doc.graph, this.project(doc.projectId).folder, restored, verifyCheckpoints)
+        if (next.progress.length < doc.progress.length) removed = true
+        next.activity = activityAfterEdit(doc.graph, doc.activity)
+        return next
+      })
+      // Checkpoint contents need verifying only when first read from disk.
+      verifyCheckpoints = false
+    } while (removed)
+    return restored
   }
 
   private folder(id: string) {
@@ -233,24 +298,47 @@ export class LibraryStore {
   }
 
   private updateGraph(canvas: CanvasDoc, graph: Graph) {
-    const progress = progressAfterEdit(canvas.graph, graph, canvas.progress)
+    const next = recoverInputs(settled(canvas), graph, this.project(canvas.projectId).folder, this.data.canvases)
     const activity = activityAfterEdit(graph, canvas.activity)
-    this.write({ ...canvas, graph, progress, activity, lastInteractedAt: Date.now() }, canvas)
+    this.write({ ...next, activity, lastInteractedAt: Date.now() }, canvas)
   }
 
-  begin(id: string, mode: RunMode) {
+  begin(id: string, mode: RunMode, preferences: TaskPreference[] = []) {
     const canvas = this.canvas(id)
-    const prior = canvas.progress
-    this.write({ ...canvas, progress: progressForRun(canvas.graph, prior, mode) }, canvas)
-    // Codex can reuse item IDs across runs. Keep each run's streaming updates together.
-    this.activityPrefixes.set(id, randomUUID() + ':')
-    return prior
+    const folder = this.project(canvas.projectId).folder
+    // A linked canvas can itself rely on a changed input. Recheck just this
+    // project's linked chain before the runner reads its live references.
+    const linked = new Map([[id, settled(canvas)]])
+    for (const doc of linked.values()) {
+      for (const { mentions } of doc.graph.nodes) {
+        if (!mentions) continue
+        for (const ref of [...(mentions.title ?? []), ...(mentions.instruction ?? [])]) {
+          if (linked.has(ref.id)) continue
+          const source = this.data.canvases.find(c => c.id === ref.id && c.projectId === canvas.projectId)
+          if (source) linked.set(source.id, source)
+        }
+      }
+    }
+    const [prior, ...sources] = this.recover([...linked.values()])
+    for (const doc of sources) {
+      const previous = linked.get(doc.id)!
+      if (!isDeepStrictEqual(doc, previous)) this.write(doc, previous)
+    }
+    this.write(beginRun(prior, mode, preferences, folder, this.data.canvases), canvas)
+    return prior.progress
   }
 
-  activity(id: string, event: Activity) {
+  isActive(id: string, dispatchId: string) {
+    const { run } = this.canvas(id)
+    return run?.dispatchId === dispatchId && run.status === 'running'
+  }
+
+  activity(id: string, event: Activity, dispatchId?: string) {
     // Deltas are transient until the next checkpoint. Avoid writing per token.
-    const { activity, progress } = this.canvas(id)
-    const item = { ...event, id: (this.activityPrefixes.get(id) ?? '') + event.id }
+    const canvas = this.canvas(id)
+    if (!accepts(canvas, dispatchId)) return event
+    const { activity, progress, run } = canvas
+    const item = { ...event, id: run ? run.dispatchId + ':' + event.id : event.id }
     const index = activity.findLastIndex(a => a.nodeId === item.nodeId && a.id === item.id)
     if (index < 0) activity.push(item)
     else activity[index] = item
@@ -259,35 +347,63 @@ export class LibraryStore {
       const running = progress.find(p => p.nodeId === item.nodeId && p.status === 'running')
       if (running?.handoff) {
         const developerSteering = [...(running.handoff.developerSteering ?? []), item.text]
-        this.checkpoint(id, { ...running, handoff: { ...running.handoff, developerSteering } })
+        this.checkpoint(id, { ...running, handoff: { ...running.handoff, developerSteering } }, dispatchId)
       }
     }
     return item
   }
 
-  usage(id: string, event: UsageAttempt) {
+  usage(id: string, event: UsageAttempt, dispatchId?: string) {
     const canvas = this.canvas(id)
-    this.write({ ...canvas, usageAttempts: updateUsage(canvas.usageAttempts, event) }, canvas)
+    if (!accepts(canvas, dispatchId, event.nodeId, event)) return
+    const run = advanceRun(canvas, this.data.canvases, event.nodeId, undefined, event)
+    this.write({ ...canvas, run, usageAttempts: updateUsage(canvas.usageAttempts, event) }, canvas)
   }
 
-  checkpoint(id: string, event: Progress) {
+  checkpoint(id: string, event: Progress, dispatchId?: string, usage?: UsageAttempt) {
     const canvas = this.canvas(id)
+    if (!accepts(canvas, dispatchId, event.nodeId, usage)) return
     const graph = event.additions?.length ? withAdditions(canvas.graph, event.nodeId, event.additions) : canvas.graph
     const changed = graph !== canvas.graph
     const progress = [...canvas.progress.filter(p => p.nodeId !== event.nodeId), event]
-    this.write({ ...canvas, graph, progress }, canvas)
+    const run = advanceRun(canvas, this.data.canvases, event.nodeId, event, usage)
+    this.write({
+      ...canvas, graph, progress, run,
+      ...(usage && { usageAttempts: updateUsage(canvas.usageAttempts, usage) }),
+    }, canvas)
     return changed ? graph : undefined
   }
 
-  interrupt(id: string) {
+  pendingDecision(id: string, dispatchId: string, decision: PendingDecision) {
     const canvas = this.canvas(id)
-    if (!canvas.progress.some(p => p.status === 'running') && !canvas.activity.some(a => a.status === 'running') &&
-      !canvas.usageAttempts?.some(a => a.status === 'running')) return
-    this.write({
-      ...canvas,
-      usageAttempts: interruptedUsage(canvas.usageAttempts),
-      progress: canvas.progress.map(interruptProgress),
-      activity: settledActivity(canvas.activity),
-    }, canvas)
+    const { run } = canvas
+    if (!run || !accepts(canvas, dispatchId, decision.nodeId) || !validDecision(decision)) return
+    const { id: requestId, nodeId, attemptId, kind } = decision
+    if (!canvas.usageAttempts?.some(a => a.attemptId === attemptId && a.nodeId === nodeId && a.status === 'running') ||
+      run.pendingDecisions.some(d => d.id === requestId)) return
+    const pendingDecisions = [...run.pendingDecisions, { id: requestId, nodeId, attemptId, kind }]
+    this.write({ ...canvas, run: { ...run, pendingDecisions } }, canvas)
+  }
+
+  resolveDecision(id: string, dispatchId: string, decisionId: number) {
+    const canvas = this.canvas(id)
+    const { run } = canvas
+    if (!run || !accepts(canvas, dispatchId)) return
+    const pendingDecisions = run.pendingDecisions.filter(d => d.id !== decisionId)
+    if (pendingDecisions.length !== run.pendingDecisions.length) {
+      this.write({ ...canvas, run: { ...run, pendingDecisions } }, canvas)
+    }
+  }
+
+  stop(id: string, dispatchId?: string) {
+    const canvas = this.canvas(id)
+    if (accepts(canvas, dispatchId)) this.write(settled(canvas, true), canvas)
+  }
+
+  interrupt(id: string, dispatchId?: string) {
+    const canvas = this.canvas(id)
+    if (!accepts(canvas, dispatchId)) return
+    const next = settled(canvas)
+    if (next !== canvas) this.write(next, canvas)
   }
 }

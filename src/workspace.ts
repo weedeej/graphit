@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
 import { lastModelSettings, matchPreference, taskPreferences } from './model-preferences'
-import { activityAfterEdit, progressAfterEdit, prepareRun, settledActivity } from './plan'
+import { activityAfterEdit, interruptProgress, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
   hasPending, interruptedUsage, updateUsage, type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
 } from './shared'
@@ -157,11 +157,13 @@ export function useWorkspace(initial: Library) {
   }), [open])
 
   useEffect(() => window.graphit.onUsage?.((event, id) => {
-    update(id, doc => ({ ...doc, usageAttempts: updateUsage(doc.usageAttempts, event) }))
+    update(id, doc => !doc.busy && event.status === 'running' ? doc
+      : { ...doc, usageAttempts: updateUsage(doc.usageAttempts, event) })
   }), [update])
 
   useEffect(() => window.graphit.onProgress((event, id, graph) => {
     update(id, doc => {
+      if (!doc.busy && event.status === 'running') return doc
       const previous = doc.progress.find(p => p.nodeId === event.nodeId)
       const result: NodeProgress = { ...event }
       if (previous?.status === 'running') {
@@ -226,6 +228,7 @@ export function useWorkspace(initial: Library) {
     if (doc.busy || doc.reviewing || hasPending(doc.graph)) return
     const { id } = doc
     const before = new Set(doc.graph.nodes.map(node => node.id))
+    let retained: Progress[] | undefined
     try {
       const { retained: progress, pending } = prepareRun(doc.graph, doc.progress, mode)
       const tasks = new Set(pending)
@@ -241,6 +244,7 @@ export function useWorkspace(initial: Library) {
         return reset
       })
       const graph = { ...doc.graph, nodes }
+      retained = progress
       update(id, prev => ({
         ...prev, graph, progress, selection: null, showActivity: true, busy: true, stopping: false,
       }))
@@ -255,16 +259,29 @@ export function useWorkspace(initial: Library) {
         }
         return {
           ...prev, unread, busy: false, stopping: false, activity: settledActivity(prev.activity),
+          progress: prev.progress.map(interruptProgress),
           usageAttempts: interruptedUsage(prev.usageAttempts),
           showActivity: prev.showActivity && !!prev.activity.length,
         }
       })
     } catch (e) {
-      update(id, prev => ({
-        ...prev, busy: false, stopping: false, showActivity: false,
-        usageAttempts: interruptedUsage(prev.usageAttempts),
-        graph: doc.graph, progress: doc.progress, activity: settledActivity(prev.activity),
-      }))
+      // A rejected run can already have committed results. The invoke reply can
+      // even arrive before progress, so also check for new saved attempts.
+      const saved = retained && await window.graphit.load()
+        .then(library => library.canvases.find(canvas => canvas.id === id)).catch(() => undefined)
+      const known = new Set(doc.usageAttempts?.map(attempt => attempt.attemptId))
+      const newAttempt = saved?.run && saved.run.dispatchId !== doc.run?.dispatchId &&
+        saved.usageAttempts?.some(attempt => !known.has(attempt.attemptId))
+      update(id, prev => {
+        // No committed event means dispatch may have failed before saving local edits.
+        const started = retained && (prev.progress !== retained || newAttempt)
+        const current = started ? saved ?? prev : doc
+        return {
+          ...prev, busy: false, stopping: false, showActivity: false,
+          graph: current.graph, run: current.run, progress: current.progress.map(interruptProgress),
+          usageAttempts: interruptedUsage(current.usageAttempts), activity: settledActivity(current.activity),
+        }
+      })
       warn(message(e))
     }
   }

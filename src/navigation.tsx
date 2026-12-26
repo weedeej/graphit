@@ -73,7 +73,7 @@ function useSettings({ autoCompleteDays, setAutoCompleteDays }: Workspace) {
   return { openSettings: () => setOpen(true), dialog }
 }
 
-type Chat = { id: string; project: Project; restored?: LiveChat }
+type Chat = { id: string; project: Project; restored?: LiveChat; needsInput?: boolean }
 
 export function useChats({ projects, live }: DesktopSession) {
   const [chats, setChats] = useState<{ list: Chat[]; expandedId?: string }>(() => ({
@@ -106,11 +106,18 @@ export function useChats({ projects, live }: DesktopSession) {
     }))
   }
 
-  return { ...chats, expand, open, close }
+  const setNeedsInput = useCallback((id: string, needsInput: boolean) => {
+    setChats(previous => ({
+      ...previous, list: previous.list.map(chat => chat.id === id ? { ...chat, needsInput } : chat),
+    }))
+  }, [])
+
+  return { ...chats, expand, open, close, setNeedsInput }
 }
 
 type ChatProps = {
   chat: Chat
+  setNeedsInput: ReturnType<typeof useChats>['setNeedsInput']
   visible: boolean
   minimize: () => void
   onBranched: () => void
@@ -125,26 +132,40 @@ function focusChat(panel: HTMLElement | null) {
   field?.focus()
 }
 
-function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, workspace }: ChatProps) {
+function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, workspace, setNeedsInput }: ChatProps) {
   const { id, project, restored } = chat
   const { warn } = workspace
   const label = projectName(project)
   const [turns, setTurns] = useState<ChatTurn[]>(restored?.turns ?? [])
+  const [closing, setClosing] = useState(false)
   const [composer, setComposer] = useState<ComposerState>({ text: '', mentions: [] })
   const [restartApp, setRestartApp] = useState<boolean>()
   const [selection, setSelection] = useState(() =>
     restored ? chatSelection(restored) : inheritedSelection(lastModelSettings(project.id)))
   const [writeScope, setWriteScope] = useState(restored?.writeScope)
   const [submitted, setSubmitted] = useState(restored?.submitted)
+  const retryOnFailure = useRef(restored?.turns.at(-1)?.status === 'waiting')
   const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
   const restartStep = waiting && submitted
     ? chatInstruction(submitted.draft, submitted.restartApp)
     : chatInstruction(composer, restartApp)
-  const prompts = workspace.prompts.filter(request => request.chatId === id)
+  const attempt = current?.usageAttempts?.at(-1)
+  const liveAttempt = waiting && (!attempt || attempt.status === 'running')
+  const prompts = !liveAttempt ? noPrompts : workspace.prompts.filter(request => {
+    if (request.chatId !== id) return false
+    if (attempt) return request.attemptId === attempt.attemptId
+    // A new message can start before the previous prompt's withdrawal arrives.
+    return !turns.some(turn => turn.usageAttempts?.some(a => a.attemptId === request.attemptId))
+  })
+  // The sidebar and its hidden toggle should announce only questions this chat can answer.
+  const needsInput = prompts.length > 0
+  useLayoutEffect(() => {
+    if (needsInput !== !!chat.needsInput) setNeedsInput(id, needsInput)
+  }, [id, needsInput, chat.needsInput, setNeedsInput])
   const running = waiting && !prompts.length
-  const steerId = running ? current.steerId : undefined
+  const steerId = running && liveAttempt && !closing ? current.steerId : undefined
   useChatSteeringTarget(project.id, id, steerId, submitted?.context)
   const runningTool = running && current.activity.findLast(item => item.kind === 'tool' && item.status === 'running')
   const waitingStatus = { role: 'status', 'aria-label': 'Waiting for reply' }
@@ -152,9 +173,16 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   const wasVisible = useRef(false)
   const follow = useRef(true)
 
-  function close() {
-    window.graphit.closeChat(id).catch(e => warn(message(e)))
-    dismiss()
+  async function close() {
+    if (closing) return
+    setClosing(true)
+    try {
+      await window.graphit.closeChat(id)
+      dismiss()
+    } catch (e) {
+      setClosing(false)
+      warn(message(e))
+    }
   }
 
   useLayoutEffect(() => {
@@ -191,7 +219,14 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
     const unsubscribe = window.graphit.onChatProgress((event, chatId) => {
       if (chatId !== id) return
       if (event.kind === 'steer' && !event.sender) follow.current = true
-      update(turn => applyChatProgress(turn, event))
+      update(turn => {
+        const next = applyChatProgress(turn, event)
+        // A handoff starts a fresh attempt within the same chat message.
+        if (next.usageAttempts?.at(-1)?.attemptId !== turn.usageAttempts?.at(-1)?.attemptId) {
+          return { ...next, steerId: undefined }
+        }
+        return next
+      })
     })
     return () => {
       unsubscribe()
@@ -203,6 +238,15 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
     setTurns(prev => prev.with(index, { ...prev[index], reply, status }))
   }
 
+  // Restore the exact submission only if the user hasn't started a follow-up.
+  useLayoutEffect(() => {
+    if (current?.status !== 'error' || !submitted || !retryOnFailure.current) return
+    retryOnFailure.current = false
+    setComposer(submitted.draft)
+    setContext(submitted.context)
+    setRestartApp(submitted.restartApp)
+  }, [current?.status, submitted])
+
   // The previous window owned the send promise for this turn.
   useEffect(() => {
     if (!waiting || turns.length !== restored?.turns.length) return
@@ -213,6 +257,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
 
   async function send(draft: Draft) {
     follow.current = true
+    retryOnFailure.current = true
     const index = turns.length
     const text = draft.text.trim()
     setSubmitted({ draft, context, restartApp })
@@ -249,7 +294,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
         {visible && <ModelSettingsButton projectId={project.id} value={selection.modelSettings}
           onChange={value => setSelection(chooseModel(selection, value))} disabled={waiting} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
-        <button title="Close chat" aria-label="Close chat" onClick={close}><X /></button>
+        <button title="Close chat" aria-label="Close chat" disabled={closing} onClick={close}><X /></button>
       </div>
       <ActivityFeed activity={current?.activity ?? noActivity} className="chat-messages activity-feed"
         role="log" aria-label="Activity" tabIndex={0}
@@ -290,11 +335,12 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
       {prompts.length ? (
         <div className="chat-prompts">
           {prompts.map(request => <CodexPromptForm key={request.attemptId + ':' + request.id} request={request}
-            answerPrompt={workspace.answerPrompt} stop={close} stopping={false} />)}
+            answerPrompt={workspace.answerPrompt} stop={close} stopping={closing} />)}
         </div>
       ) : (
         <ChatComposer workspace={workspace} projectId={project.id}
-          canvasName={canvasName} state={composer} change={draft => {
+          canvasName={canvasName} state={closing ? { ...composer, pending: true } : composer} change={draft => {
+            if (waiting) retryOnFailure.current = false
             setComposer(draft)
             setRestartApp(value => appRestartAfterEdit(chatInstruction(composer, value), chatInstruction(draft)).restartApp)
             if (context?.detachedMentions) setContext(contextForMentions(context, draft.mentions))
@@ -433,7 +479,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
             const label = projectName(project)
             const expanded = !collapsed.has(id)
             const chat = chats.list.find(item => item.project.id === id)
-            const chatWaiting = chat && prompts.some(request => request.chatId === chat.id)
+            const chatWaiting = chat?.needsInput
             const canvases = documents.filter(doc => doc.projectId === id)
             const active = canvases.filter(doc => !doc.completed)
             const hiddenQuestion = !expanded && active.some(waiting)
@@ -489,10 +535,9 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
         <footer className="sidebar-footer">
           {chats.list.length > 0 && (
             <div className="chat-entry">
-              {chats.list.map(({ id, project }) => {
+              {chats.list.map(({ id, project, needsInput: waiting }) => {
                 const expanded = id === chats.expandedId
                 const label = projectName(project)
-                const waiting = prompts.some(request => request.chatId === id)
                 return (
                   <button key={id} ref={expanded ? chatEntry : undefined} title={project.folder} aria-label={'Chat for ' + label}
                     aria-expanded={expanded} aria-controls={'quick-chat-' + id}
@@ -511,7 +556,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
         </footer>
       </nav>
       {dialog}
-      {chats.list.map(chat => <QuickChat key={chat.id} chat={chat}
+      {chats.list.map(chat => <QuickChat key={chat.id} chat={chat} setNeedsInput={chats.setNeedsInput}
         visible={visible && chat.id === chats.expandedId}
         minimize={() => {
           chats.expand(undefined)
@@ -526,7 +571,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
   )
 }
 
-export function Tabs({ workspace, visible, toggle, activate, choose }: NavigationProps) {
+export function Tabs({ workspace, visible, toggle, activate, choose, chats }: Omit<SidebarProps, 'hideOverlay'>) {
   const { openSettings, dialog } = useSettings(workspace)
   const { trigger, menu } = useCanvasMenu(workspace)
   const { tabs, documents, activeId, choosing, close } = workspace
@@ -538,7 +583,8 @@ export function Tabs({ workspace, visible, toggle, activate, choose }: Navigatio
   return (
     <div className="tabs-row">
       {!visible && <SidebarToggle visible={visible} toggle={toggle}
-        waiting={workspace.prompts.some(request => !request.canvasId || !tabs.includes(request.canvasId))} />}
+        waiting={chats.list.some(chat => chat.needsInput) ||
+          workspace.prompts.some(request => request.canvasId !== undefined && !tabs.includes(request.canvasId))} />}
       <div className="tabs" role="tablist" aria-label="Open canvases" ref={list}
         onWheel={event => { if (!event.deltaX) event.currentTarget.scrollLeft += event.deltaY }}>
         {tabs.map((id, index) => {

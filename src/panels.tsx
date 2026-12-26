@@ -1,4 +1,4 @@
-import { useId, useState, type MouseEventHandler, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from 'react'
 import { ChevronDown, Ellipsis, Flag, NotepadText, PanelTop, Play, RotateCcw, Trash2, X } from 'lucide-react'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { appRestartAfterEdit, setAppRestart } from './app-restart'
@@ -119,6 +119,19 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
   const latestAttempt = (canvas: Document) => canvas.usageAttempts?.findLast(attempt => attempt.nodeId === node.id)?.attemptId
   const attemptId = latestAttempt(doc)
   const resultOrigin = { canvasId: doc.id, nodeId: node.id, attemptId }
+  const steerInput = useRef<HTMLTextAreaElement>(null)
+  const submitted = useRef<{ button: HTMLButtonElement; attemptId?: string }>(null)
+
+  useLayoutEffect(() => {
+    const answer = submitted.current
+    if (!answer) return
+    // The button stays disabled until the question closes or the reply fails.
+    if (answer.button.isConnected && answer.button.disabled && !doc.stopping) return
+    submitted.current = null
+    if (answer.attemptId === attemptId && document.activeElement === document.body) {
+      steerInput.current?.focus({ preventScroll: true })
+    }
+  })
 
   async function saveNotes(notes: ResultNote[]) {
     if (!event?.output) return
@@ -236,10 +249,15 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
         </div>
         <div className="inspector-content">
           <div className="inspector-instructions">{instructions}</div>
-          <section className={questions ? 'inspector-turn running waiting' : 'inspector-turn running'}>
+          <section className={questions ? 'inspector-turn running waiting' : 'inspector-turn running'}
+            onSubmit={({ target }) => {
+              if (!questions || !(target instanceof HTMLFormElement) || !target.contains(document.activeElement)) return
+              const button = target.querySelector<HTMLButtonElement>('button[type="submit"]:enabled')
+              if (button) submitted.current = { button, attemptId }
+            }}>
             <h3 aria-live="polite" aria-label={status}><Status event={event} waiting={!!questions} />{status}</h3>
             {questions || (event && changeComposer && (
-              <ChatComposer {...source} excludeNodeId={node.id} steerId={event.steerId}
+              <ChatComposer {...source} input={steerInput} excludeNodeId={node.id} steerId={event.steerId}
                 state={event.composer} change={state => changeComposer(event, state)} />
             ))}
             {event?.output && <div className="output">{event.output}</div>}

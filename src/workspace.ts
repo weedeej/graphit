@@ -10,7 +10,11 @@ import {
   hasPending, interruptedUsage, updateUsage, type CanvasDoc, type ChoicePin, type Graph, type Progress, type PromptRequest, type RunMode,
 } from './shared'
 
-export type PendingPrompt = PromptRequest & { sending?: boolean }
+export type PendingPrompt = PromptRequest & { draftKey: object; sending?: boolean }
+
+function pendingPrompt(request: PromptRequest): PendingPrompt {
+  return { ...request, draftKey: {} }
+}
 
 // Keep drafts with the attempt when switching nodes or tabs.
 export type NodeProgress = Progress & {
@@ -33,10 +37,23 @@ export type Document = Omit<CanvasDoc, 'progress'> & {
   unread: Set<string>
 }
 
+function latestAttempt(attempts: CanvasDoc['usageAttempts'], nodeId: string) {
+  return attempts?.findLast(attempt => attempt.nodeId === nodeId)
+}
+
+// The worker can finish before it acknowledges a steer. Keep its pending
+// delivery or rejection in this window, separate from the saved result.
+function settledProgress(event: Progress, previous?: NodeProgress): NodeProgress {
+  if (!previous?.composer?.pending && !previous?.composer?.error) return event
+  return { ...event, composer: previous.composer, pendingSteerId: previous.pendingSteerId }
+}
+
 function openDocument(canvas: CanvasDoc, live?: DesktopSession['live']): Document {
   const run = live?.runs.find(run => run.canvasId === canvas.id)
   const progress = run ? canvas.progress.map(event => {
     if (event.status !== 'running') return event
+    const attempt = latestAttempt(canvas.usageAttempts, event.nodeId)
+    if (attempt && attempt.status !== 'running') return event
     const steer = live?.steers.find(({ target }) =>
       'canvasId' in target && target.canvasId === canvas.id && target.nodeId === event.nodeId)
     return steer ? { ...event, steerId: steer.steerId } : event
@@ -83,7 +100,7 @@ export function useWorkspace(initial: DesktopSession) {
   const [autoCompleteDays, setSavedDays] = useState(initial.autoCompleteDays)
   const [navigation, navigate] = useState({ tabs: initial.tabs, activeId: initial.activeId })
   const [choosing, setChoosing] = useState(false)
-  const [prompts, setPrompts] = useState<PendingPrompt[]>(initial.live?.prompts ?? [])
+  const [prompts, setPrompts] = useState(() => initial.live?.prompts.map(pendingPrompt) ?? [])
   const currentPrompts = useRef(prompts)
   const [error, warn] = useState('')
   const { tabs, activeId } = navigation
@@ -223,7 +240,9 @@ export function useWorkspace(initial: DesktopSession) {
 
   useEffect(() => window.graphit.onPrompt?.(requests => {
     publishPrompts(requests.map(request => currentPrompts.current.find(previous =>
-      previous.id === request.id && previous.attemptId === request.attemptId) ?? request))
+      previous.id === request.id && previous.attemptId === request.attemptId &&
+      previous.canvasId === request.canvasId && previous.nodeId === request.nodeId &&
+      previous.chatId === request.chatId) ?? pendingPrompt(request)))
   }), [])
 
   async function answerPrompt(request: PendingPrompt, ...args: [CodexAnswer | null, ChoicePin[]?]) {
@@ -261,24 +280,33 @@ export function useWorkspace(initial: DesktopSession) {
   }), [update])
 
   useEffect(() => window.graphit.onUsage?.((event, id) => {
-    update(id, doc => !doc.busy && event.status === 'running' ? doc
-      : { ...doc, usageAttempts: updateUsage(doc.usageAttempts, event) })
+    update(id, doc => {
+      if (!doc.busy && event.status === 'running') return doc
+      const usageAttempts = updateUsage(doc.usageAttempts, event)
+      // A handoff can keep the node running after its current turn ends.
+      const previous = latestAttempt(doc.usageAttempts, event.nodeId)
+      const latest = latestAttempt(usageAttempts, event.nodeId)
+      if (latest?.status === 'running' && (!previous || latest.attemptId === previous.attemptId)) {
+        return { ...doc, usageAttempts }
+      }
+      const progress = doc.progress.map(p => p.nodeId === event.nodeId && p.steerId
+        ? { ...p, steerId: undefined } : p)
+      return { ...doc, usageAttempts, progress }
+    })
   }), [update])
 
   useEffect(() => window.graphit.onProgress((event, id, graph) => {
     update(id, doc => {
       if (!doc.busy && event.status === 'running') return doc
       const previous = doc.progress.find(p => p.nodeId === event.nodeId)
-      const result: NodeProgress = { ...event }
-      if (previous?.status === 'running') {
+      const result: NodeProgress = event.status === 'running' ? { ...event } : settledProgress(event, previous)
+      if (previous?.status === 'running' && event.status === 'running') {
         // Drafts belong to the node. A steering ID belongs to a single live turn.
-        if (event.status === 'running' || previous.composer?.error || previous.composer?.pending) {
-          result.composer = previous.composer
-          result.pendingSteerId = previous.pendingSteerId
-        }
+        result.composer = previous.composer
+        result.pendingSteerId = previous.pendingSteerId
         const active = event.handoff?.steps.find(step => step.status === 'running')
-        if (event.status === 'running' && (!event.handoff || (active?.attemptId &&
-          previous.handoff?.steps.some(step => step.status === 'running' && step.attemptId === active.attemptId)))) {
+        if (!event.handoff || (active?.attemptId &&
+          previous.handoff?.steps.some(step => step.status === 'running' && step.attemptId === active.attemptId))) {
           result.steerId = previous.steerId
         }
       }
@@ -290,10 +318,14 @@ export function useWorkspace(initial: DesktopSession) {
 
   useEffect(() => window.graphit.onSteerReady?.((target, steerId) => {
     if (!('canvasId' in target)) return
-    update(target.canvasId, doc => ({
-      ...doc, progress: doc.progress.map(p => p.nodeId === target.nodeId && p.status === 'running'
-        ? { ...p, steerId } : p),
-    }))
+    update(target.canvasId, doc => {
+      const attempt = latestAttempt(doc.usageAttempts, target.nodeId)
+      if (!doc.busy || (steerId && attempt && attempt.status !== 'running')) return doc
+      return {
+        ...doc, progress: doc.progress.map(p => p.nodeId === target.nodeId && p.status === 'running'
+          ? { ...p, steerId: steerId || undefined } : p),
+      }
+    })
   }), [update])
 
   function changeComposer(id: string, turn: NodeProgress, composer: ComposerState) {
@@ -370,8 +402,15 @@ export function useWorkspace(initial: DesktopSession) {
         // No committed event means dispatch may have failed before saving local edits.
         const started = retained && (prev.progress !== retained || newAttempt)
         const current = started ? saved ?? prev : doc
+        const progress = current !== saved ? current.progress : saved.progress.map(event => {
+          const { nodeId } = event
+          if (latestAttempt(prev.usageAttempts, nodeId)?.attemptId !== latestAttempt(saved.usageAttempts, nodeId)?.attemptId) {
+            return event
+          }
+          return settledProgress(event, prev.progress.find(p => p.nodeId === nodeId))
+        })
         return finishRun({
-          ...prev, graph: current.graph, run: current.run, progress: current.progress,
+          ...prev, graph: current.graph, run: current.run, progress,
           usageAttempts: current.usageAttempts, activity: current.activity,
         }, doc.graph, true)
       })
@@ -398,7 +437,7 @@ export function useWorkspace(initial: DesktopSession) {
     if (request.canvasId === undefined) return true
     const doc = documents.find(doc => doc.id === request.canvasId)
     if (!doc?.busy || !doc.progress.some(p => p.nodeId === request.nodeId && p.status === 'running')) return false
-    const latest = doc.usageAttempts?.findLast(attempt => attempt.nodeId === request.nodeId)
+    const latest = latestAttempt(doc.usageAttempts, request.nodeId)
     return !latest || (latest.status === 'running' && latest.attemptId === request.attemptId)
   })
 

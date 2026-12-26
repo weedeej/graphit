@@ -384,7 +384,8 @@ function startDesktop() {
         return () => {
           steers.delete(steerId)
           unregister?.()
-          if ('chatId' in target) send('steer-ready', target, '')
+          // The node can still be saving its result after its worker stops accepting guidance.
+          send('steer-ready', target, '')
         }
       },
     }
@@ -393,6 +394,12 @@ function startDesktop() {
   handle('steer', (steerId, message, mentions) => {
     const steer = typeof steerId === 'string' && steers.get(steerId)
     if (!steer) throw new Error('This turn is no longer running.')
+    // A question can arrive before the renderer replaces this turn's composer.
+    const { target } = steer
+    if (pendingPrompts.some(request => 'chatId' in target ? request.chatId === target.chatId
+      : request.canvasId === target.canvasId && request.nodeId === target.nodeId)) {
+      throw new Error('Resolve the pending request before steering this turn.')
+    }
     if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a message.')
     if (!validRanges(message, mentions)) throw new Error('Invalid message mentions.')
     return steer.deliver({ text: message, mentions: mentions ?? [] })

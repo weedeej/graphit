@@ -89,6 +89,10 @@ export class PromptRegistry {
       !Object.values(answer.values).every(value => typeof value === 'string')
     )) throw new Error('Invalid Codex response.')
     const response = answer as CodexAnswer | null
+    if (current.input && response?.action === 'send' && current.request.prompt.fields?.some(field =>
+      field.type === 'select' && !field.allowOther &&
+      !field.options?.some(option => option.value === response.values[field.id])
+    )) throw new Error('Choose one of the available answers.')
     if (pins !== undefined) {
       if (!current.input || response?.action !== 'send' || !this.saveChoices || !Array.isArray(pins) || !pins.length) {
         throw new Error('This answer cannot be pinned.')

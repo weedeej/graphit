@@ -41,6 +41,25 @@ test('parallel nodes and Quick Chat can answer identical questions independently
   assert.deepEqual(requests(), [])
 })
 
+test('a fixed choice rejects unlisted values without closing the request or restricting custom fields', async () => {
+  const { prompts, requests } = setup()
+  const chat = prompts.responder({ chatId: 'chat' }, signal)
+  const options = [{ label: 'Trail map' }, { label: 'Area map' }]
+  const pending = chat(input, { questions: [
+    { id: 'map', question: 'Which map?', options },
+    { id: 'backup', question: 'Alternate map?', options, isOther: true },
+  ] }, signal, { nodeId: 'chat', attemptId: 'current' })
+  const [request] = requests()
+  function submit(map: string) {
+    prompts.answer(request.id, request.attemptId, { action: 'send', values: { map, backup: 'City map' } })
+  }
+  assert.throws(() => submit('City map'))
+  assert.deepEqual(requests(), [request])
+  submit('Trail map')
+  assert.deepEqual(await pending, { answers: { map: { answers: ['Trail map'] }, backup: { answers: ['City map'] } } })
+  assert.deepEqual(requests(), [])
+})
+
 test('a withdrawn request or old attempt cannot answer the next turn in the same chat', async () => {
   const { prompts, requests } = setup()
   const chat = prompts.responder({ chatId: 'chat' }, signal)

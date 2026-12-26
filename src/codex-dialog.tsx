@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ChangeEventHandler } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type ChangeEventHandler } from 'react'
 import { Pin, Square } from 'lucide-react'
 import { MessageField } from './chat-composer'
 import type { CodexField, CodexPrompt } from './codex-request'
@@ -17,13 +17,14 @@ function selectedOptions(value?: string) {
   return []
 }
 
-function Field({ field, name, onChange }: {
+function Field({ field, name, value = field.value, onChange }: {
   field: CodexField
   name: string
+  value?: string
   onChange?: ChangeEventHandler<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
 }) {
   const list = useId()
-  const { label, value, type, options, required, minLength, maxLength } = field
+  const { label, type, options, required, minLength, maxLength } = field
   const choices = options?.map(option => (
     <option key={option.value} value={option.value}>
       {option.label}{option.description && ' — ' + option.description}
@@ -31,12 +32,12 @@ function Field({ field, name, onChange }: {
   ))
   if (type === 'checkbox') return (
     <label className="check">
-      <input type="checkbox" name={name} defaultChecked={value === 'true'} />{label}
+      <input type="checkbox" name={name} defaultChecked={value === 'true'} onChange={onChange} />{label}
     </label>
   )
   if (type === 'multiselect') return (
     <label>{label}
-      <select multiple name={name} defaultValue={selectedOptions(value)}>{choices}</select>
+      <select multiple name={name} defaultValue={selectedOptions(value)} onChange={onChange}>{choices}</select>
     </label>
   )
   const attrs = { name, required, defaultValue: value ?? '', onChange }
@@ -69,6 +70,8 @@ type PinProps = {
 
 function canPinAnswer(field: CodexField, value: string) {
   const answer = value.trim()
+  if (field.type === 'select' && !field.allowOther &&
+      !field.options?.some(option => option.value === value && option.label === value)) return false
   return !!answer && !looksSensitive(answer) && !looksSensitive(field.label.trim() + '\n' + answer)
 }
 
@@ -85,20 +88,46 @@ function AnswerPin({ field, index, pin, change, chat, disabled, eligible }: PinP
   )
 }
 
-function ChoiceField(props: PinProps) {
-  const [eligible, setEligible] = useState(false)
-  return (
-    <div className="pin-answer">
-      <Field field={props.field} name={String(props.index)} onChange={event => {
-        setEligible(canPinAnswer(props.field, event.target.value))
-        if (props.pin) props.change()
-      }} />
-      <AnswerPin {...props} eligible={eligible} />
-    </div>
-  )
+type AnswerDraft = { text: string; choice?: number }
+type View = 'card' | 'inspector' | 'chat'
+type FormDraft = {
+  answer?: AnswerDraft
+  values: (string | undefined)[]
+  pins: (ChoicePin | undefined)[]
+  error?: string
+  showError?: (error: string) => void
 }
 
-type AnswerDraft = { text: string; choice?: number }
+// The pending request owns the lifetime. Each surface edits its own answer.
+const drafts = new WeakMap<object, Partial<Record<View, FormDraft>>>()
+
+function useFormDraft({ draftKey, prompt }: PendingPrompt, view: View) {
+  const [saved] = useState<FormDraft>(() => {
+    const views = drafts.get(draftKey) ?? {}
+    drafts.set(draftKey, views)
+    const count = prompt.fields?.length ?? 0
+    return views[view] ??= { values: Array(count), pins: Array(count) }
+  })
+  const [error, setError] = useState(saved.error)
+  // A send may fail after its original inspector unmounted and a new one opened.
+  useLayoutEffect(() => {
+    saved.showError = setError
+    return () => { delete saved.showError }
+  }, [saved])
+  function report(error: string) {
+    saved.error = error
+    saved.showError?.(error)
+  }
+  return { saved, error, report }
+}
+
+function fieldValue(control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement) {
+  if (control instanceof HTMLSelectElement && control.multiple) {
+    return JSON.stringify(Array.from(control.selectedOptions, option => option.value))
+  }
+  if (control instanceof HTMLInputElement && control.type === 'checkbox') return String(control.checked)
+  return control.value
+}
 
 export function promptInput({ fields = [], actions }: CodexPrompt) {
   const userInput = actions.find(action => action.id === 'send')
@@ -165,31 +194,35 @@ function readFields(form: HTMLFormElement, fields: CodexField[]) {
 
 type PromptProps = {
   request: PendingPrompt
+  view?: View
   answerPrompt: Workspace['answerPrompt']
   stop: () => void
   stopping: boolean
 }
 
-export function CodexPromptForm({ request, answerPrompt, stop, stopping }: PromptProps) {
+export function CodexPromptForm({ request, view = 'chat', answerPrompt, stop, stopping }: PromptProps) {
   const { title, detail, fields = [], actions } = request.prompt
   const titleId = useId()
   const form = useRef<HTMLFormElement>(null)
   const { sending } = request
-  const [error, setError] = useState('')
-  const [pins, setPins] = useState<(ChoicePin | undefined)[]>(() => Array(fields.length))
-  const [draft, setDraft] = useState<AnswerDraft>({ text: '' })
+  const { saved, error, report } = useFormDraft(request, view)
+  const [pins, setPins] = useState(saved.pins)
+  const [draft, setDraft] = useState<AnswerDraft>(saved.answer ?? { text: '' })
+  const [fieldDrafts, setFieldDrafts] = useState(saved.values)
   const { userInput, question } = promptInput(request.prompt)
   const value = draft.choice === undefined ? draft.text.trim() : question?.options?.[draft.choice]?.value ?? ''
   const answered = !!value.trim()
-  // PromptRegistry only pins restricted choices whose submitted value is a visible label.
-  const canPinChoice = question?.type !== 'select' || question.allowOther ||
-    !!question.options?.some(option => option.value === value && option.label === value)
   const disabled = stopping || !!sending
+
+  function changePin(index: number, pin?: ChoicePin) {
+    saved.pins = pins.with(index, pin)
+    setPins(saved.pins)
+  }
 
   function pinProps(field: CodexField, index: number): PinProps {
     return {
       field, index, pin: pins[index], chat: request.chatId !== undefined, disabled,
-      change: pin => setPins(current => current.with(index, pin)),
+      change: pin => changePin(index, pin),
     }
   }
 
@@ -197,7 +230,7 @@ export function CodexPromptForm({ request, answerPrompt, stop, stopping }: Promp
     if (disabled || (submit && question && !answered)) return
     const values = !submit ? {} : question ? { [question.id]: value } : readFields(form.current!, fields)
     if (submit && !form.current!.reportValidity()) return
-    setError('')
+    report('')
     try {
       const answer = action ? { action, values } : null
       const selected = pins.filter(pin => pin !== undefined)
@@ -207,7 +240,7 @@ export function CodexPromptForm({ request, answerPrompt, stop, stopping }: Promp
         await answerPrompt(request, answer)
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      report(e instanceof Error ? e.message : String(e))
     }
   }
 
@@ -231,18 +264,28 @@ export function CodexPromptForm({ request, answerPrompt, stop, stopping }: Promp
       {question ? (
         <>
           <Question field={question} draft={draft} disabled={disabled} answered={answered} change={next => {
+            saved.answer = canPinField(question) && !looksSensitive(next.text) ? next : undefined
             setDraft(next)
-            if (pins[0]) setPins([undefined])
+            if (pins[0]) changePin(0)
           }} />
           {canPinField(question) && <div className="pin-answer" inert={disabled}>
-            <AnswerPin {...pinProps(question, 0)} eligible={canPinChoice && canPinAnswer(question, value)} />
+            <AnswerPin {...pinProps(question, 0)} eligible={canPinAnswer(question, value)} />
           </div>}
         </>
       ) : fields.map((field, index) => {
-        if (!userInput || !canPinField(field) || fields.some((other, i) => i !== index && other.id === field.id)) {
-          return <Field key={index} field={field} name={String(index)} />
-        }
-        return <ChoiceField key={index} {...pinProps(field, index)} />
+        const safe = canPinField(field)
+        const input = <Field key={index} field={field} name={String(index)} value={fieldDrafts[index]}
+          onChange={!safe ? undefined : ({ target }) => {
+            const value = fieldValue(target)
+            saved.values = fieldDrafts.with(index, looksSensitive(value) ? undefined : value)
+            setFieldDrafts(saved.values)
+            if (pins[index]) changePin(index)
+          }} />
+        if (!userInput || !safe || fields.some((other, i) => i !== index && other.id === field.id)) return input
+        return <div className="pin-answer" key={index} inert={disabled}>
+          {input}
+          <AnswerPin {...pinProps(field, index)} eligible={canPinAnswer(field, fieldDrafts[index] ?? '')} />
+        </div>
       })}
       {error && <div role="alert">{error}</div>}
       <footer>

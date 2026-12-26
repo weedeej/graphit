@@ -111,7 +111,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
       return true
     })
     return requests.length ? requests.map(request => (
-      <CodexPromptForm key={request.attemptId + ':' + request.id} request={request}
+      <CodexPromptForm key={request.attemptId + ':' + request.id} request={request} view={view}
         answerPrompt={workspace.answerPrompt} stop={() => workspace.stop(id)} stopping={stopping} />
     )) : null
   }
@@ -394,7 +394,7 @@ function App({ initial }: { initial: DesktopSession }) {
     }}>
       <Sidebar {...navigation} chats={chats} hideOverlay={hideOverlay} />
       <div className="work-area">
-        <Tabs {...navigation} />
+        <Tabs {...navigation} chats={chats} />
         {doc && project ? (
           <ReactFlowProvider key={doc.id}>
             <Editor workspace={workspace} doc={doc} project={project}

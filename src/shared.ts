@@ -288,6 +288,7 @@ export interface Graphit {
   sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[],
     preferences?: TaskPreference[], defaults?: ModelSettings, writeScope?: string[], context?: ContextLinks,
     restartApp?: boolean): Promise<string>
+  openChat?(chatId: string, projectId: string): Promise<void>
   closeChat(chatId: string): Promise<void>
   saveChatResultNotes?(chatId: string, index: number, output: string, notes: ResultNote[]): Promise<void>
   steer(steerId: string, message: string, mentions?: Mention[]): Promise<void>

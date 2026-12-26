@@ -144,6 +144,11 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
   }
 
   useLayoutEffect(() => {
+    // Defer a desktop restart even before the first send. Drafts stay in this window.
+    if (!restored) window.graphit.openChat?.(id, project.id).catch(e => warn(message(e)))
+  }, [id, project.id, restored, warn])
+
+  useLayoutEffect(() => {
     if (visible) input.current?.focus()
   }, [visible, input])
 

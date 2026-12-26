@@ -73,6 +73,7 @@ const graphit: Graphit = {
       ipcRenderer.removeAllListeners(channel)
     }
   },
+  openChat: (chatId, projectId) => invoke('open-chat', chatId, projectId),
   closeChat: (chatId) => invoke('close-chat', chatId),
   saveChatResultNotes: (...args) => invoke('save-chat-result-notes', ...args),
   steer: (steerId, message, mentions) => invoke('steer', steerId, message, mentions),

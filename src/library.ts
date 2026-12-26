@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { createHmac, randomUUID } from 'node:crypto'
+import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
@@ -16,8 +16,10 @@ import { activityAfterEdit, interruptProgress, runOrder, settledActivity } from 
 import { checkPinDraft, checkProjectPins, validPinSource, type PinSource, type ProjectPin } from './project-pins'
 import { checkProposalEdit, proposedGraph, reviewedGraph, withPeerRestart } from './proposals'
 import { validResultEvidence, validResultNotes, type ResultEvidence } from './result-evidence'
+import { referenceKey } from './run-references'
 import {
-  advanceRun, beginRun, recoverInputs, settleRun, updateAppRestart, validBuildDecisions, validDecision, validRun,
+  advanceRun, beginRun, canContinueAppRestart, canRelaunchApp, recoverInputs, settleRun, updateAppRestart,
+  updateAppRestartSteering, validBuildDecisions, validDecision, validRun,
   type AppRestartRequest, type PendingDecision,
 } from './run-state'
 import {
@@ -25,6 +27,7 @@ import {
   type CanvasDoc, type Experiment, type Graph, type Library, type ModelSettings,
   type Progress, type Project, type RunMode, type Step,
 } from './shared'
+import type { RestartSteering } from './worker-restart'
 
 function readOptional(path: string): unknown {
   try {
@@ -181,14 +184,24 @@ function accepts(canvas: CanvasDoc, dispatchId?: string, nodeId?: string, attemp
   return true
 }
 
+// A finished attempt can advance a handoff even while the node stays running.
+// Reject the checkpoint so the scheduler cannot publish success or start children.
+function requireResolvedDecisions(canvas: CanvasDoc, nodeId: string) {
+  if (canvas.run?.pendingDecisions.some(decision => decision.nodeId === nodeId)) {
+    throw new Error('This task is still waiting for a decision.')
+  }
+}
+
 // Keep all disk writes in the main process. A node's result and any generated cards
 // are a single atomic document update, independent of the visible tab or renderer.
 export class LibraryStore {
   readonly data: Library
   private readonly index: string
+  private readonly appRestartPath: string
 
   constructor(private readonly profile: string, initialFolder: string) {
     this.index = join(profile, 'library.json')
+    this.appRestartPath = join(profile, 'app-restart.json')
     const manifest = readOptional(this.index)
     if (manifest === undefined) {
       const legacy = readOptional(join(profile, 'workspace.json')) as { workspace: string } | undefined
@@ -515,7 +528,7 @@ export class LibraryStore {
     this.write({ ...next, activity, lastInteractedAt: Date.now() }, canvas)
   }
 
-  begin(id: string, mode: RunMode, preferences: TaskPreference[] = []) {
+  begin(id: string, mode: RunMode, preferences: TaskPreference[] = [], continuingRetry = false) {
     const canvas = this.canvas(id)
     const folder = this.projectFolder(canvas.projectId)
     // A linked canvas can itself rely on a changed input. Recheck just this
@@ -537,7 +550,7 @@ export class LibraryStore {
       const previous = linked.get(doc.id)!
       if (!isDeepStrictEqual(doc, previous)) this.write(doc, previous)
     }
-    this.write(beginRun(prior, mode, preferences, folder, this.data.canvases), canvas)
+    this.write(beginRun(prior, mode, preferences, folder, this.data.canvases, continuingRetry), canvas)
     return prior.progress
   }
 
@@ -569,6 +582,7 @@ export class LibraryStore {
   usage(id: string, event: UsageAttempt, dispatchId?: string) {
     const canvas = this.canvas(id)
     if (!accepts(canvas, dispatchId, event.nodeId, event)) return
+    if (event.status === 'completed') requireResolvedDecisions(canvas, event.nodeId)
     const run = advanceRun(canvas, this.data.canvases, event.nodeId, undefined, event)
     this.write({ ...canvas, run, usageAttempts: updateUsage(canvas.usageAttempts, event) }, canvas)
   }
@@ -581,6 +595,7 @@ export class LibraryStore {
       const ids = canvas.run?.nodes.find(node => node.nodeId === event.nodeId)?.attemptIds
       if (ids?.at(-1) !== usage.attemptId && ids?.includes(usage.attemptId)) return
     }
+    if (event.status === 'completed' || usage?.status === 'completed') requireResolvedDecisions(canvas, event.nodeId)
     const graph = event.additions?.length ? withAdditions(canvas.graph, event.nodeId, event.additions) : canvas.graph
     const changed = graph !== canvas.graph
     const progress = [...canvas.progress.filter(p => p.nodeId !== event.nodeId), event]
@@ -603,22 +618,109 @@ export class LibraryStore {
     return updated
   }
 
-  requestAppRestart(request: AppRestartRequest) {
-    return this.saveAppRestart(request, 'pending')
+  steerAppRestart(id: string, dispatchId: string, nodeId: string, steering: RestartSteering) {
+    const canvas = this.canvas(id)
+    const run = updateAppRestartSteering(canvas, dispatchId, nodeId, steering)
+    if (!run) return false
+    this.write({ ...canvas, run }, canvas)
+    return true
+  }
+
+  requestAppRestart(request: AppRestartRequest, conditionMet = false) {
+    return this.saveAppRestart(request, 'pending', conditionMet)
   }
 
   consumeAppRestart(request: AppRestartRequest) {
     return this.saveAppRestart(request, 'consumed')
   }
 
-  private saveAppRestart(request: AppRestartRequest, state: 'pending' | 'consumed') {
+  private saveAppRestart(request: AppRestartRequest, state: 'pending' | 'consumed', conditionMet = false) {
     const canvas = this.data.canvases.find(doc => doc.id === request?.canvasId)
     if (!canvas) return false
-    const run = updateAppRestart(canvas, request, state)
+    const run = updateAppRestart(canvas, request, state, conditionMet)
     if (!run) return false
     // A relaunch is safe only after the consumed record has reached disk.
     this.write({ ...canvas, run }, canvas)
     return true
+  }
+
+  // Only the relaunch arguments carry the key. Bind each continuation to its
+  // exact checkpoint, project pins and the inputs of tasks still to dispatch.
+  private restartDigest(token: string, doc: CanvasDoc, canvases: CanvasDoc[]) {
+    const references = runOrder(doc.graph).map(node => referenceKey(node, doc, canvases))
+    return createHmac('sha256', token).update(JSON.stringify([this.project(doc.projectId), doc, references])).digest('hex')
+  }
+
+  prepareAppRestart(requests: AppRestartRequest[]) {
+    if (!requests.length) return
+    const targets = new Map<string, CanvasDoc>()
+    for (const request of requests) {
+      const doc = targets.get(request.canvasId) ?? this.data.canvases.find(c => c.id === request.canvasId)
+      if (!doc) return
+      const run = updateAppRestart(doc, request, 'consumed')
+      if (!run) return
+      targets.set(doc.id, { ...doc, run })
+    }
+    // Drain all workers before settling any canvas. A late handoff, Stop or
+    // replacement attempt must not be overwritten by another canvas's request.
+    if (this.data.canvases.some(c => c.run?.status === 'running' && !targets.has(c.id))) return
+    for (const [id, doc] of targets) {
+      if (doc.run?.appRestarts?.some(r => r.state === 'pending') || doc.usageAttempts?.some(a => a.status === 'running')) return
+      this.workspace(id)
+      targets.set(id, settled(doc))
+    }
+    const canvases = this.recover(this.data.canvases.map(doc => targets.get(doc.id) ?? doc), true)
+    const token = randomUUID()
+    const markers = []
+    for (const [canvasId, doc] of targets) {
+      if (!isDeepStrictEqual(doc, canvases.find(c => c.id === canvasId)) || !canRelaunchApp(doc)) return
+      markers.push({ canvasId, digest: this.restartDigest(token, doc, canvases) })
+    }
+    // Publish permission last. A partial write leaves ordinary checkpoints
+    // available for manual recovery, never permission for a partial restart.
+    for (const doc of targets.values()) this.write(doc, this.canvas(doc.id))
+    saveJson(this.appRestartPath, markers)
+    return token
+  }
+
+  cancelAppRestart() {
+    rmSync(this.appRestartPath, { force: true })
+  }
+
+  takeAppRestart(token?: string): CanvasDoc[] {
+    let markers: unknown
+    try {
+      const saved = readFileSync(this.appRestartPath, 'utf8')
+      // Claim once before validating or starting work, even on a normal launch.
+      unlinkSync(this.appRestartPath)
+      if (!token) return []
+      markers = JSON.parse(saved)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error(error)
+      return []
+    }
+    if (!Array.isArray(markers)) return []
+    const opened = new Set<string>()
+    const ready: CanvasDoc[] = []
+    const { canvases, tabs, activeId } = this.data
+    for (const marker of markers) {
+      const doc = canvases.find(c => c.id === marker?.canvasId)
+      if (!doc || opened.has(doc.id) || this.restartDigest(token, doc, canvases) !== marker.digest) continue
+      opened.add(doc.id)
+      if (!canContinueAppRestart(doc)) continue
+      try {
+        this.workspace(doc.id)
+        ready.push(doc)
+      } catch (error) {
+        // Keep the tab available even if the project moved while restarting.
+        console.error(error)
+      }
+    }
+    if (opened.size) {
+      const [first] = opened
+      this.setTabs([...new Set([...tabs, ...opened])], opened.has(activeId) ? activeId : first)
+    }
+    return ready
   }
 
   pendingDecision(id: string, dispatchId: string, decision: PendingDecision) {

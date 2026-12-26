@@ -200,7 +200,7 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
   return progress.filter(event => valid.has(event.nodeId))
 }
 
-export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode) {
+export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode, continuingRetry = false) {
   if (hasPending(graph)) throw new Error('Review all pending nodes before running this canvas.')
   const plan = reachable(graph)
   if (!plan.order.length) {
@@ -231,7 +231,9 @@ export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode) {
       }
       // Resume schedules unfinished steps, retaining the last checkpoint even
       // if the run stops before this ready task starts again.
-      if (mode === 'resume' && ready && event?.handoff) retained.push(event)
+      // A new Retry starts fresh. Continuing the interrupted Retry still owns
+      // only this task and must not repeat its completed turns.
+      if ((mode === 'resume' || (continuingRetry && node.id === retry)) && ready && event?.handoff) retained.push(event)
       pending.push(node)
     }
   }

@@ -15,7 +15,9 @@ import { projectName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { progressAfterEdit, restoreCheckpointModels, runOrder, startNodeId } from './plan'
 import { SelectionSteering } from './selection-steering'
-import { canvasName, example, hasPending, type Graph, type Progress, type Project, type RunMode, type Step } from './shared'
+import {
+  canvasName, example, hasPending, type Activity as ActivityItem, type Graph, type Progress, type Project, type RunMode, type Step,
+} from './shared'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
 
 type EditorProps = {
@@ -60,7 +62,7 @@ function handoffProgress({ graph, run, busy }: Document, results: ReadonlyMap<st
 function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const { folder } = project
   const { update, warn, error, choosing, changeGraph } = workspace
-  const { graph, id, busy, past, future, selection, progress, stopping } = doc
+  const { graph, id, busy, past, future, selection, progress, activity, activityScope, stopping } = doc
   const pending = hasPending(graph)
   const locked = busy || doc.reviewing
   const structureLocked = locked || pending
@@ -71,6 +73,19 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const selected = graph.nodes.find(node => node.id === selection)
   const order = useMemo(() => runOrder(graph), [graph])
   const results = useMemo(() => new Map(progress.map(p => [p.nodeId, p])), [progress])
+  const liveActivity = useMemo(() => {
+    const byNode = new Map<string, ActivityItem[]>()
+    if (!activityScope) return byNode
+    for (const event of progress) {
+      if (event.status === 'running') byNode.set(event.nodeId, [])
+    }
+    const prefix = activityScope.dispatchId && activityScope.dispatchId + ':'
+    for (let i = activityScope.start; i < activity.length; i++) {
+      const item = activity[i]
+      if (!prefix || item.id.startsWith(prefix)) byNode.get(item.nodeId)?.push(item)
+    }
+    return byNode
+  }, [activity, activityScope, progress])
   const completed = order.filter(node => results.get(node.id)?.status === 'completed').length
   const resumable = !!progress.length && completed < order.length
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
@@ -274,7 +289,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
       <div className="workspace-body">
         <Canvas projectId={doc.projectId} graph={graph} locked={structureLocked} events={results} selection={selection}
           buildDecisions={doc.run?.buildDecisions} unread={doc.unread} dismissAddition={dismissAddition} waiting={waiting}
-          initialViewport={viewports.get(id)} fitRequest={fitRequest}
+          liveActivity={liveActivity} initialViewport={viewports.get(id)} fitRequest={fitRequest}
           onViewportChange={viewport => viewport ? viewports.set(id, viewport) : viewports.delete(id)}
           edit={edit} select={select} remove={remove} warn={warn}
           undo={!locked && past.length ? () => travel(true) : undefined}

@@ -21,6 +21,8 @@ export type Document = Omit<CanvasDoc, 'progress'> & {
   future: Graph[]
   selection: Selection
   showActivity: boolean
+  // Local runs append after the existing history. Reattached runs already have entries in it.
+  activityScope?: { start: number; dispatchId?: string }
   busy: boolean
   reviewing: boolean
   stopping: boolean
@@ -37,6 +39,7 @@ function openDocument(canvas: CanvasDoc, live?: DesktopSession['live']): Documen
   }) : canvas.progress
   return {
     ...canvas, progress, past: [], future: [], selection: null, showActivity: !!run,
+    activityScope: run && { start: 0, dispatchId: run.dispatchId },
     busy: !!run, reviewing: false, stopping: run?.stopping ?? false, unread: new Set(),
   }
 }
@@ -51,6 +54,7 @@ function finishRun(doc: Document, before: Graph, failed = false): Document {
   }
   return {
     ...doc, unread, busy: false, stopping: false, activity: settledActivity(doc.activity),
+    activityScope: undefined,
     progress: failed ? doc.progress.map(interruptProgress) : doc.progress,
     usageAttempts: interruptedUsage(doc.usageAttempts),
     showActivity: !failed && doc.showActivity && !!doc.activity.length,
@@ -291,6 +295,7 @@ export function useWorkspace(initial: DesktopSession) {
       retained = progress
       update(id, prev => ({
         ...prev, graph, progress, run: undefined, selection: null, showActivity: true, busy: true, stopping: false,
+        activityScope: { start: prev.activity.length },
       }))
       warn('')
       const saved = await window.graphit.run(graph, id, mode, preferences)

@@ -3,6 +3,7 @@ import {
   ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, GitBranch, LoaderCircle, MessageCircleMore, Minus,
   PanelLeft, Plus, Settings, Workflow, X,
 } from 'lucide-react'
+import { ActivityEntry } from './activity-entry'
 import { AgentReply } from './agent-reply'
 import { applyChatProgress, type ChatTurn, type DesktopSession, type LiveChat } from './background'
 import { Status, waitingLabel } from './canvas'
@@ -18,7 +19,6 @@ import {
 } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import type { ContextLinks } from './node-context'
-import { ActivityEntry } from './panels'
 import { PinResultButton, ProjectPinsButton } from './pin-editor'
 import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
@@ -232,7 +232,7 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
               <div className="output user">{text}</div>
               {activity.map(item => (
                 <div key={item.id} {...(item === runningTool && waitingStatus)}>
-                  <ActivityEntry item={item} active={status === 'waiting' && running} projectId={project.id} source={source} />
+                  <ActivityEntry item={item} active={status === 'waiting' && running} followUp={{ projectId: project.id, source }} />
                 </div>
               ))}
               {reply && (status === 'waiting' ? <div className="output agent"><AgentReply text={reply} /></div> : (

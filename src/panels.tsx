@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type MouseEventHandler, type ReactNode } from 'react'
-import { Check, CircleAlert, Flag, LoaderCircle, RotateCcw, SquareTerminal, Trash2, X } from 'lucide-react'
-import { AgentReply } from './agent-reply'
+import { Flag, RotateCcw, Trash2, X } from 'lucide-react'
+import { ActivityEntry } from './activity-entry'
 import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
@@ -13,7 +13,7 @@ import { chooseModel } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { PinResultButton } from './pin-editor'
 import { startNodeId } from './plan'
-import { EvidenceQuote, FailedCheckAction, ResultOutput } from './result-actions'
+import { EvidenceQuote, ResultOutput } from './result-actions'
 import { BranchResultButton } from './result-branch'
 import type { ResultNote } from './result-evidence'
 import type { Activity, Progress, Step } from './shared'
@@ -23,35 +23,6 @@ import { WriteScopeEditor } from './write-scope-editor'
 
 function Close({ onClick }: { onClick: () => void }) {
   return <button onClick={onClick} title="Close" aria-label="Close"><X /></button>
-}
-
-type ActivityEntryProps = {
-  item: Omit<Activity, 'nodeId'>
-  active: boolean
-  projectId: string
-  source: string
-}
-
-export function ActivityEntry({ item, active, projectId, source }: ActivityEntryProps) {
-  if (item.kind === 'commentary') return <div className="output commentary"><AgentReply text={item.text} /></div>
-  if (item.kind === 'steer') return (
-    <div className={item.sender ? 'output steer' : 'output steer user'}>
-      <strong>{item.sender ? 'Message from ' + item.sender : 'You steered'}</strong>
-      <span>{item.text}</span>
-    </div>
-  )
-  return (
-    <>
-      <div className="tool-entry">
-        <SquareTerminal />
-        <span className="output">{item.text}</span>
-        {active && item.status === 'running' && <LoaderCircle aria-label="Running" />}
-        {item.status === 'completed' && <Check aria-label="Completed" />}
-        {item.status === 'failed' && <CircleAlert aria-label="Failed" />}
-      </div>
-      {item.status === 'failed' && <FailedCheckAction projectId={projectId} source={source} text={item.text} draftKey={item} />}
-    </>
-  )
 }
 
 type ActivityProps = {
@@ -101,7 +72,7 @@ export function ActivityPanel({ doc, title: canvasTitle, results, waiting, selec
           <div className="activity-item" key={JSON.stringify([item.nodeId, item.id])}>
             {item.nodeId !== activity[index - 1]?.nodeId && link(item.nodeId)}
             <ActivityEntry item={item} active={results.get(item.nodeId)?.status === 'running' && !waiting(item.nodeId)}
-              projectId={doc.projectId} source={canvasTitle + ' · ' + nodeName(item.nodeId)} />
+              followUp={{ projectId: doc.projectId, source: canvasTitle + ' · ' + nodeName(item.nodeId) }} />
           </div>
         ))}
         {progress.filter(event => !logged.has(event.nodeId)).map(event => link(event.nodeId))}
@@ -245,7 +216,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
         <section role="log">
           <h3>Activity</h3>
           {activity.map(item => <ActivityEntry key={item.id} item={item} active={event?.status === 'running' && !questions}
-            projectId={doc.projectId} source={origin} />)}
+            followUp={{ projectId: doc.projectId, source: origin }} />)}
         </section>
       )}
     </aside>

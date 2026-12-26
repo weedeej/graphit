@@ -1,0 +1,105 @@
+// After building, run node tests/live-node-logs.test.mjs with Playwright Chromium installed.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { chromium } from 'playwright-core'
+
+test('live node logs reconnect, update independently and start fresh on retry', async t => {
+  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.addInitScript(() => {
+    const project = { id: 'project', folder: 'C:\\Projects\\Example' }
+    const graph = {
+      title: 'Release',
+      nodes: [
+        { id: 'draft', title: 'Draft', instruction: 'Draft notes.', x: 0, y: 128 },
+        { id: 'review', title: 'Review', instruction: 'Review notes.', x: 414, y: 0 },
+        { id: 'check', title: 'Check', instruction: 'Check links.', x: 414, y: 256 },
+      ],
+      edges: [{ source: 'draft', target: 'review' }, { source: 'draft', target: 'check' }],
+    }
+    const run = { canvasId: 'canvas', graph, dispatchId: 'live', status: 'running' }
+    const message = { nodeId: 'review', id: 'live:review:message', kind: 'commentary', text: 'Reading' }
+    const tool = { nodeId: 'check', id: 'live:check:command', kind: 'tool', text: 'npm test', status: 'running' }
+    const canvas = {
+      id: run.canvasId, projectId: project.id, graph, run,
+      progress: [
+        { nodeId: 'draft', status: 'completed' },
+        { nodeId: 'review', status: 'running' }, { nodeId: 'check', status: 'running' },
+      ],
+      activity: [{ ...message, id: 'old:review:message', text: 'Earlier draft' }, message, tool],
+    }
+    let activity, progress, ended
+    window.graphit = {
+      connect: async () => ({
+        projects: [project], canvases: [canvas], tabs: [canvas.id], activeId: canvas.id,
+        live: { runs: [{ canvasId: canvas.id, dispatchId: run.dispatchId, stopping: false }], prompts: [], steers: [], chats: [] },
+      }),
+      onActivity: callback => { activity = callback; return () => {} },
+      onProgress: callback => { progress = callback; return () => {} },
+      onRunEnded: callback => { ended = callback; return () => {} },
+      run: (_graph, canvasId, mode) => {
+        progress({ nodeId: mode.retry, status: 'running' }, canvasId)
+        return new Promise(resolve => { window.finishRun = resolve })
+      },
+    }
+    window.updateEntries = () => {
+      activity({ ...message, text: 'Reading revisions\n\n- Introduction\n- Release notes\n- Migration guide\n- Appendix' }, canvas.id)
+      activity({ ...tool, status: 'completed' }, canvas.id)
+      activity({ nodeId: 'review', id: 'live:steer', kind: 'steer', text: 'Check the examples too.' }, canvas.id)
+    }
+    window.completeCheck = () => progress({ nodeId: 'check', status: 'completed' }, canvas.id)
+    window.failReview = () => {
+      progress({ nodeId: 'review', status: 'failed' }, canvas.id)
+      ended(canvas.id, run.dispatchId)
+    }
+    window.retryEntry = () => activity({ ...message, id: 'retry:review:message', text: 'Rechecking' }, canvas.id)
+  })
+  await page.goto(new URL('../dist/index.html', import.meta.url).href)
+  const button = name => page.getByRole('button', { name, exact: true })
+  const review = button('Review')
+  const check = button('Check')
+  const log = name => page.getByRole('complementary', { name }).getByRole('log')
+  const reading = review.getByText('Reading', { exact: true })
+  await reading.waitFor()
+  await check.getByLabel('Running').waitFor()
+  assert.doesNotMatch(await review.innerText(), /Earlier draft|npm test/)
+  assert.doesNotMatch(await check.innerText(), /Reading|Earlier draft/)
+  const description = await review.getByText('Review notes.').boundingBox()
+  assert.ok((await reading.boundingBox()).y >= description.y + description.height)
+
+  await page.evaluate(() => window.updateEntries())
+  await review.getByText('Reading revisions').waitFor()
+  await check.getByLabel('Completed').waitFor()
+  assert.equal(await reading.count(), 0)
+  assert.equal(await check.getByText('npm test').count(), 1)
+  assert.equal(await check.getByLabel('Running').count(), 0)
+  const steering = review.getByText('Check the examples too.')
+  await steering.waitFor()
+  await t.waitFor(async () => {
+    const [upper, lower, last] = await Promise.all([review.boundingBox(), check.boundingBox(), steering.boundingBox()])
+    assert.ok(last.y + last.height <= upper.y + upper.height, 'Steering stays inside the review card')
+    assert.ok(upper.y + upper.height < lower.y, 'The growing review card stays clear of the check card')
+  })
+  await page.evaluate(() => window.completeCheck())
+  await check.getByText('npm test').waitFor({ state: 'hidden' })
+  assert.ok(await review.getByText('Reading revisions').isVisible())
+  await page.evaluate(() => window.failReview())
+  await review.getByText('Reading revisions').waitFor({ state: 'hidden' })
+
+  await review.click()
+  await button('Retry node').click()
+  await review.getByLabel('In progress').waitFor()
+  assert.doesNotMatch(await review.innerText(), /Earlier draft|Reading/)
+  await page.evaluate(() => window.retryEntry())
+  await review.getByText('Rechecking').waitFor()
+  assert.doesNotMatch(await review.innerText(), /Earlier draft|Reading/)
+  assert.match(await log('Activity').innerText(), /Earlier draft[\s\S]*Reading revisions[\s\S]*npm test[\s\S]*Rechecking/)
+  assert.match(await log('Activity').innerText(), /You steered\s*Check the examples too\./)
+  await review.click()
+  const history = await log('Node').innerText()
+  assert.match(history, /Earlier draft[\s\S]*Reading revisions[\s\S]*Rechecking/)
+  assert.match(history, /You steered\s*Check the examples too\./)
+  assert.doesNotMatch(history, /npm test/)
+  await page.evaluate(() => window.finishRun())
+})

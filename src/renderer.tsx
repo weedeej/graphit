@@ -2,14 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import { createRoot } from 'react-dom/client'
 import { ReactFlowProvider, type Viewport } from '@xyflow/react'
 import {
-  Activity, Check, ChevronDown, CircleAlert, Ellipsis, FolderGit2, FolderPlus, GitBranch, Play, RotateCcw, Square, X,
+  Activity, Check, ChevronDown, CircleAlert, Ellipsis, FolderPlus, GitBranch, Play, RotateCcw, Square, X,
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
 import './editor.css'
 import './shell.css'
 import type { DesktopSession } from './background'
-import { Canvas, sameEdge, Status, type Selection } from './canvas'
+import { Canvas, sameEdge, Status, waitingLabel, type Selection } from './canvas'
 import { CanvasCompletionAction } from './canvas-menu'
 import { CodexPromptForm } from './codex-dialog'
 import { projectName, Sidebar, Tabs, useChats } from './navigation'
@@ -58,6 +58,26 @@ function handoffProgress({ graph, run, busy }: Document, results: ReadonlyMap<st
     const checking = run.buildDecisions.find(d => d.state !== 'satisfied' && d.need.producerIds.every(completed))
     if (checking) return { nodeId: checking.childId, status: 'running' }
   }
+}
+
+function HeaderProgress({ event, waiting, completed, total }: {
+  event: Progress; waiting: boolean; completed: number; total: number
+}) {
+  if (event.status === 'failed' || event.status === 'stopped') {
+    return <><Status event={event} waiting={waiting} />{event.status === 'failed' ? 'Failed' : 'Stopped'}</>
+  }
+  const label = waiting ? waitingLabel : event.status === 'completed' ? 'Completed' : 'In progress'
+  return <>
+    <span role="img" title={label} aria-label={label}>
+      <svg className="progress-ring" viewBox="0 0 16 16" fill="none" strokeWidth="3" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.5" />
+        <circle cx="8" cy="8" r="6.5" transform="rotate(-90 8 8)" pathLength="1"
+          strokeOpacity={completed ? 1 : 0} strokeDasharray={completed === total ? undefined : 1}
+          strokeDashoffset={total ? 1 - completed / total : 1} />
+      </svg>
+    </span>
+    <span className="progress-count">{completed}<span> / </span><span>{total}</span></span>
+  </>
 }
 
 function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
@@ -255,7 +275,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
       <header>
         <button className="workspace" title={folder || 'Choose folder'} disabled={choosing} onClick={choose}
           aria-label={folder ? 'Choose workspace folder, currently ' + folder : 'Choose folder'}>
-          {project.experiment ? <GitBranch /> : <FolderGit2 />}<span>{projectName(project, title)}</span><ChevronDown />
+          {project.experiment && <GitBranch />}<span>{projectName(project, title)}</span><ChevronDown />
         </button>
         <span className="path-separator" aria-hidden="true">/</span>
         <input className="graph-title" aria-label="Canvas title" placeholder={title} value={graph.title}
@@ -275,8 +295,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
         {current && (
           <button className={'progress ' + current.status} onClick={() => select(current.nodeId)}
             title={current.output && current.status === 'failed' ? current.output : 'Show node'}>
-            <Status event={current} waiting={waiting(current.nodeId)} />
-            {current.status === 'failed' ? 'Failed' : current.status === 'stopped' ? 'Stopped' : completed + ' / ' + order.length}
+            <HeaderProgress event={current} waiting={waiting(current.nodeId)} completed={completed} total={order.length} />
           </button>
         )}
         {!pending && <>

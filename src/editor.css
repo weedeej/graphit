@@ -1,23 +1,26 @@
 :root {
   color-scheme: light dark;
-  --ink: #202338;
-  --text: #565d71;
-  --soft: #71798e;
+  --ink: #17192d;
+  --text: #60657d;
+  --soft: #62687e;
+  --midnight: #191a30;
   --panel: #fff;
-  --canvas: #f7f8fc;
-  --dot: #d8dbe7;
-  --line: #e3e5ed;
-  --outline: #d6d9e5;
-  --hover: #eff1f7;
-  --accent: #4f46e5;
-  --focus: #6259ef;
-  --wash: #eeedff;
-  --green: #09855c;
-  --success: #e5f8ef;
-  --amber: #a15c00;
-  --attention: #fff2d4;
-  --red: #c83248;
-  --fail: #fff0f1;
+  --canvas: #f6f7fc;
+  --dot: #d3d6e6;
+  --line: #e3e5ef;
+  --outline: #dcdfee;
+  --hover: #eff1f8;
+  --primary: #5248e8;
+  --primary-hover: #4339d7;
+  --accent: var(--primary);
+  --focus: var(--accent);
+  --wash: #eeecff;
+  --green: #157458;
+  --success: #e7f7f1;
+  --amber: #9b590a;
+  --attention: #fff3da;
+  --red: #c03753;
+  --fail: #fff0f2;
   --shadow: 0 1px 3px #2123470a, 0 4px 12px #21234708;
   font-family: "Inter Variable", "Segoe UI", sans-serif;
   font-size: 14px;
@@ -29,24 +32,25 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: #f1f1f7;
-    --text: #c0c3d3;
-    --soft: #a5aac1;
-    --panel: #222431;
-    --canvas: #191b26;
-    --dot: #333645;
-    --line: #363a4a;
+    --ink: #f5f5fc;
+    --text: #bec1dc;
+    --soft: #a6abc8;
+    --panel: #262840;
+    --canvas: var(--midnight);
+    --dot: #454763;
+    --line: #3c3e59;
     --outline: #45495f;
-    --hover: #313444;
-    --accent: #b2aaff;
-    --focus: #948bff;
-    --wash: #37335c;
-    --green: #65e3b6;
+    --hover: #353454;
+    --primary-hover: #6259ef;
+    --accent: #b7afff;
+    --focus: #aca3ff;
+    --wash: #393760;
+    --green: #65dfb6;
     --success: #163b35;
-    --amber: #ffbf59;
+    --amber: #ffc15e;
     --attention: #44351e;
-    --red: #ff8da0;
-    --fail: #47222e;
+    --red: #ff9ba9;
+    --fail: #442836;
     --shadow: 0 3px 7px #0002, 0 10px 24px #0001;
   }
 }
@@ -137,12 +141,12 @@ button.run {
   height: 38px;
   padding: 0 17px;
   color: white;
-  background: #4f46e5;
+  background: var(--primary);
   border-radius: 9px;
   box-shadow: inset 0 1px 1px #ffffff20, 0 2px 4px #352bd333;
   font-weight: 620;
 }
-button.run:hover:not(:disabled) { background: #4339d7; }
+button.run:hover:not(:disabled) { background: var(--primary-hover); }
 button.run.stop { background: #cf3b54; box-shadow: none; }
 button.run.stop:hover:not(:disabled) { background: #bc2841; }
 button.run svg { width: 15px; }

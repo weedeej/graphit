@@ -24,6 +24,7 @@ const graphit: Graphit = {
   saveResultNotes: (...args) => invoke('save-result-notes', ...args),
   proposeFollowUp: (...args) => invoke('propose-follow-up', ...args),
   openResultSource: (...args) => invoke('open-result-source', ...args),
+  openResultPreview: (...args) => invoke('open-result-preview', ...args),
   onCanvasProposed(callback) {
     const receive = (_event: IpcRendererEvent, canvas: CanvasDoc) => callback(canvas)
     ipcRenderer.on('canvas-proposed', receive)

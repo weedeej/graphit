@@ -19,7 +19,7 @@ import { pinsFor } from './project-pins'
 import { PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore, type ResolveProvider } from './providers'
 import { validResultNotes } from './result-evidence'
-import { openResultSource } from './result-source'
+import { openResultPreview, openResultSource } from './result-source'
 import { runGraph, runTask } from './runner'
 import { isManagedProvider, validWriteScope, type Activity, type ChatProgress, type Mention, type Progress, type RunMode,
   type PromptRequest, type SteerTarget, type UsageAttempt } from './shared'
@@ -203,6 +203,10 @@ function startDesktop() {
   handle('open-result-source', (projectId, target) => {
     checkProjectId(projectId)
     return openResultSource(store.projectFolder(projectId), target)
+  })
+  handle('open-result-preview', (projectId, target) => {
+    checkProjectId(projectId)
+    return openResultPreview(store.projectFolder(projectId), target)
   })
   handle('review-canvas', (id, decision, nodeId, settings) => {
     if (!validModelSettings(settings)) throw new Error('Invalid model settings.')

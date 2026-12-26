@@ -1,0 +1,71 @@
+.codex-dialog.result-preview {
+  width: 94vw;
+  height: 90vh;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.result-preview button { height: 32px; gap: 6px; }
+.result-preview button[aria-pressed=true] { color: var(--accent); background: var(--wash); }
+.preview-controls, .preview-editor {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--text);
+  padding: 10px 12px;
+}
+.preview-controls { border-bottom: 1px solid var(--line); }
+.preview-controls strong {
+  flex: 1;
+  color: var(--ink);
+  margin: 0 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.preview-controls i { margin-inline: 4px; }
+.preview-controls .percentage { width: 48px; padding: 0; font-variant-numeric: tabular-nums; }
+.result-preview > :is([role=status], [role=alert]) { padding: 12px 20px; }
+.result-preview > [role=status] { color: var(--text); }
+.preview-editor, .preview-feedback { border-top: 1px solid var(--line); }
+.preview-editor { gap: 8px; }
+.result-preview .preview-editor textarea {
+  flex: 1;
+  min-width: 0;
+  field-sizing: content;
+  resize: vertical;
+  min-height: 4em;
+  max-height: 15vh;
+  margin: 0;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.preview-feedback {
+  flex: none;
+  margin: 0;
+  padding: 6px 12px;
+  list-style: none;
+  max-height: 25vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--outline) transparent;
+}
+.preview-feedback li { display: flex; align-items: flex-start; gap: 6px; }
+.preview-feedback li + li { margin-top: 4px; }
+.preview-feedback li > :first-child {
+  flex: 1;
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  justify-content: flex-start;
+  height: auto;
+  padding: 7px 8px;
+  text-align: left;
+  white-space: pre-wrap;
+  font-weight: 420;
+}
+.preview-feedback .lucide { width: 15px; height: 15px; margin-top: 2px; }
+.preview-feedback strong { color: var(--amber); flex: none; font-weight: 600; }
+.preview-feedback li > :last-child { color: var(--text); }
+.preview-feedback li > :last-child:hover:not(:disabled) { color: var(--red); background: var(--fail); }

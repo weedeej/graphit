@@ -1,5 +1,6 @@
 // node_modules/.bin/esbuild tests/result-evidence.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -7,6 +8,7 @@ import test, { type TestContext } from 'node:test'
 import { chatPrompt } from '../src/canvas-mentions'
 import { LibraryStore } from '../src/library'
 import { LiveCanvases } from '../src/live-canvases'
+import type { PreviewNote, ResultNote } from '../src/result-evidence'
 
 function setup(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-results-')))
@@ -20,8 +22,19 @@ function setup(t: TestContext) {
 const output = '**Check**\r\nFailed\r\nFailed'
 const plain = { quote: 'Failed', start: output.lastIndexOf('Failed'), plain: true, note: 'Second failure' }
 const rendered = { quote: 'Check\nFailed', start: 0, end: 'CheckFailed'.length, plain: false, note: 'First failure' }
+const preview = { source: 'preview.html', revision: createHash('sha256').update('<button>Save</button>').digest('hex') }
+const previewOutput = output + '\r\nSee ' + preview.source
+const viewport = { width: 800, height: 600 }
+const rect = { x: 0.25, y: 0, width: 0.5, height: 0.2 }
+const element = {
+  preview, target: { kind: 'element', selector: 'button', rect, viewport }, note: 'Adjust contrast',
+} satisfies PreviewNote
+const region = {
+  preview, target: { kind: 'region', rect: { x: 0.7 + Number.EPSILON, y: 0, width: 0.3, height: 1 }, viewport },
+  note: 'Reduce empty space',
+} satisfies PreviewNote
 
-test('notes persist on the exact settled result without stopping other work or changing outputs or references', async t => {
+async function checkNotePersistence(t: TestContext, output: string, resultNotes: ResultNote[]) {
   const { store, open, source, nodeId } = setup(t)
   const { id, projectId } = source
   const result = { nodeId, status: 'completed' as const, output }
@@ -36,7 +49,6 @@ test('notes persist on the exact settled result without stopping other work or c
   const originalChat = chat()
   const originalProgress = await progress()
 
-  const resultNotes = [plain, rendered]
   store.saveResultNotes(id, nodeId, output, resultNotes)
   assert.deepEqual(source, { ...before, progress: [{ ...result, resultNotes }, before.progress[1]] })
   assert.equal(chat(), originalChat)
@@ -45,6 +57,50 @@ test('notes persist on the exact settled result without stopping other work or c
   assert.deepEqual(reopened.canvas(id).progress[0], { ...result, resultNotes })
   reopened.saveResultNotes(id, nodeId, output, [])
   assert.deepEqual(open().canvas(id).progress[0], result)
+}
+
+test('notes persist on the exact settled result without stopping other work or changing outputs or references', t =>
+  checkNotePersistence(t, output, [plain, rendered]))
+
+test('preview feedback persists alongside passages without leaking to other nodes, chat or live progress', t =>
+  checkNotePersistence(t, previewOutput, [plain, element, rendered, region]))
+
+test('invalid preview feedback cannot overwrite existing notes', t => {
+  const { store, open, source: { id }, nodeId } = setup(t)
+  store.begin(id, 'run')
+  store.checkpoint(id, { nodeId, status: 'completed', output: previewOutput })
+  store.saveResultNotes(id, nodeId, previewOutput, [plain])
+  const target = element.target
+  for (const invalid of [
+    { ...element, note: ' ' }, { ...element, preview: { ...preview, source: '' } },
+    { ...element, preview: { ...preview, revision: preview.revision.toUpperCase() } },
+    { ...element, preview: { ...preview, revision: preview.revision.slice(1) } },
+    { ...element, target: { ...target, selector: ' ' } }, { ...element, target: { ...target, kind: 'region' } },
+    { ...region, target: { ...region.target, kind: 'element' } }, { ...region, target: { ...region.target, kind: 'other' } },
+    ...[{ x: NaN }, { x: -0.1 }, { y: 0.9 }, { width: 1 }, { height: 0 }, { height: Infinity }].map(change =>
+      ({ ...element, target: { ...target, rect: { ...rect, ...change } } })),
+    ...[{ width: 0 }, { height: -1 }, { width: 1.5 }].map(change =>
+      ({ ...element, target: { ...target, viewport: { ...viewport, ...change } } })),
+  ]) {
+    assert.throws(() => store.saveResultNotes(id, nodeId, previewOutput, [region, invalid]), /Invalid result annotation/)
+  }
+  assert.deepEqual(open().canvas(id).progress[0].resultNotes, [plain])
+})
+
+test('a retry with identical output and preview cannot inherit or receive earlier feedback', t => {
+  const { store, open, source: { id }, nodeId } = setup(t)
+  const result = { nodeId, status: 'failed' as const, output: 'See preview.html' }
+  store.begin(id, 'run')
+  store.checkpoint(id, result, undefined, { attemptId: 'first', nodeId, status: 'failed' })
+  store.interrupt(id)
+  store.saveResultNotes(id, nodeId, result.output, [element], 'first')
+  store.begin(id, { retry: nodeId })
+  store.checkpoint(id, result, undefined, { attemptId: 'second', nodeId, status: 'failed' })
+  store.interrupt(id)
+  assert.deepEqual(open().canvas(id).progress, [result])
+  store.saveResultNotes(id, nodeId, result.output, [region], 'second')
+  assert.throws(() => store.saveResultNotes(id, nodeId, result.output, [element], 'first'), /result has changed/)
+  assert.deepEqual(open().canvas(id).progress[0].resultNotes, [region])
 })
 
 test('retrying the same failed check never carries a note or accepts a stale selection', t => {

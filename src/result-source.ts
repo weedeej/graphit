@@ -2,9 +2,10 @@ import { shell } from 'electron'
 import { constants as buffer } from 'node:buffer'
 import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export type ResultSource = { path: string; text: string; line?: number }
+export type PreviewContent = { kind: 'html'; html: string } | { kind: 'image'; url: string }
 
 function projectPath(folder: string, reference: string) {
   // Markdown encodes spaces and Windows separators, and may prefix a drive with '/'.
@@ -23,12 +24,15 @@ function projectPath(folder: string, reference: string) {
   if (path && !isAbsolute(path) && path !== '..' && !path.startsWith('..' + sep)) return path
 }
 
-async function preview(folder: string, target: string): Promise<ResultSource> {
+function sourceLocation(folder: string, target: string) {
   const location = /(?::(\d+)(?::\d+)?|#L(\d+)(?:-L?\d+)?)$/i.exec(target)
   const line = location ? Number(location[1] ?? location[2]) : undefined
   const path = projectPath(folder, target.slice(0, location?.index))
   if (!path || (line !== undefined && (!Number.isSafeInteger(line) || line < 1))) throw new Error()
+  return { path, line }
+}
 
+async function readProjectFile(folder: string, path: string) {
   // Do not follow a junction or symlink, even to check where it leads. Its
   // destination could be on a network share. The store supplies the real root.
   let parent = folder
@@ -46,12 +50,63 @@ async function preview(folder: string, target: string): Promise<ResultSource> {
     // resolved name before reading from the handle in case the path changed.
     if ((entry.dev && info.dev !== entry.dev) || info.ino !== entry.ino || info.nlink !== 1n ||
         info.size > buffer.MAX_STRING_LENGTH || relative(file, await realpath(file))) throw new Error()
-    const bytes = await handle.readFile()
-    if (bytes.includes(0)) throw new Error()
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-    return { path, text, line }
+    return await handle.readFile()
   } finally {
     await handle.close()
+  }
+}
+
+function decodeText(bytes: Buffer) {
+  if (bytes.includes(0)) throw new Error()
+  return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+}
+
+// Check PNG chunk boundaries to avoid matching animation markers inside compressed data.
+function staticPng(bytes: Buffer) {
+  if (!bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ||
+      bytes.toString('latin1', 12, 16) !== 'IHDR') return false
+  let hasData = false
+  for (let offset = 8; offset + 12 <= bytes.length; offset += 12 + bytes.readUInt32BE(offset)) {
+    const chunk = bytes.toString('latin1', offset + 4, offset + 8)
+    if (chunk === 'acTL') return false
+    if (chunk === 'IDAT') hasData = true
+    if (chunk === 'IEND') return hasData
+  }
+  return false
+}
+
+function staticWebp(bytes: Buffer) {
+  if (bytes.toString('latin1', 0, 4) !== 'RIFF' || bytes.readUInt32LE(4) !== bytes.length - 8 ||
+      bytes.toString('latin1', 8, 12) !== 'WEBP' || bytes.length <= 20 ||
+      bytes.readUInt32LE(16) > bytes.length - 20) return false
+  const chunk = bytes.toString('latin1', 12, 16)
+  // VP8X stores the animation flag in the second bit of its feature byte.
+  return chunk === 'VP8 ' || chunk === 'VP8L' || (chunk === 'VP8X' && !(bytes[20] & 2))
+}
+
+// Only the selected file is read. The renderer displays untrusted HTML in
+// isolation, with scripts and resource requests disabled.
+export async function openResultPreview(folder: string, target: unknown): Promise<PreviewContent> {
+  try {
+    if (typeof target !== 'string') throw new Error()
+    const { path } = sourceLocation(folder, target)
+    const extension = extname(path).toLowerCase()
+    if (!['.html', '.htm', '.png', '.jpg', '.jpeg', '.webp'].includes(extension)) throw new Error()
+    const bytes = await readProjectFile(folder, path)
+    if (extension === '.html' || extension === '.htm') {
+      const html = decodeText(bytes)
+      if (!html.trim()) throw new Error()
+      return { kind: 'html', html }
+    }
+    const type = extension === '.png' ? 'png' : extension === '.webp' ? 'webp' : 'jpeg'
+    if (type === 'png' && !staticPng(bytes)) throw new Error()
+    if (type === 'webp' && !staticWebp(bytes)) throw new Error()
+    if (type === 'jpeg' && (bytes.readUIntBE(0, 3) !== 0xffd8ff || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9)) {
+      throw new Error()
+    }
+    return { kind: 'image', url: `data:image/${type};base64,${bytes.toString('base64')}` }
+  } catch {
+    throw new Error('Could not load this preview. Choose an HTML file or a static PNG, JPEG or WebP in this project.')
   }
 }
 
@@ -68,7 +123,8 @@ export async function openResultSource(folder: string, target: unknown,
     return null
   }
   try {
-    return await preview(folder, target)
+    const { path, line } = sourceLocation(folder, target)
+    return { path, text: decodeText(await readProjectFile(folder, path)), line }
   } catch {
     throw new Error('Could not preview this source. Choose a text file in this project.')
   }

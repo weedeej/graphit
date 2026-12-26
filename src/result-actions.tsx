@@ -1,7 +1,9 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { BookOpen, CircleAlert, FileSearch, FileText, Highlighter, MessageSquarePlus, Pencil, Reply, TextSelect, Trash2, X } from 'lucide-react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { BookOpen, CircleAlert, FileSearch, FileText, Highlighter, MessageSquarePlus, Monitor, Pencil, Reply, TextSelect, Trash2, X } from 'lucide-react'
 import { AgentReply } from './agent-reply'
-import type { ResultEvidence, ResultNote } from './result-evidence'
+import { previewChoices } from './preview-choices'
+import type { PassageNote, ResultEvidence, ResultNote } from './result-evidence'
+import { ResultPreview, type PreviewChoice } from './result-preview'
 import type { ResultSource } from './result-source'
 import { message } from './workspace'
 import './result-actions.css'
@@ -15,7 +17,7 @@ type OutputProps = ResultProps & {
   saveNotes: (notes: ResultNote[]) => Promise<void>
   className?: string
 }
-type Passage = Omit<ResultNote, 'note'>
+type Passage = Omit<PassageNote, 'note'>
 
 function selectedPassage(output: HTMLElement, plain: boolean): Passage | undefined {
   const selection = window.getSelection()
@@ -209,10 +211,18 @@ function SourcePreview({ file, close }: { file: ResultSource; close: () => void 
 }
 
 export function ResultOutput(props: OutputProps) {
+  // Parents key by attempt or chat turn. A changed reply must also drop any
+  // selection or open preview, even when it still names the same file.
+  return <ResultBody key={props.projectId + '\n' + props.text} {...props} />
+}
+
+function ResultBody(props: OutputProps) {
   const { projectId, source, text, failed, className, notes = [], saveNotes } = props
   const [plain, setPlain] = useState(!!(failed || props.plain))
   const [preview, setPreview] = useState<ResultSource | null>(null)
-  const [targets, setTargets] = useState<string[]>([])
+  const previews = useMemo(() => previewChoices(text), [text])
+  const [choice, setChoice] = useState<PreviewChoice>()
+  const [targets, setTargets] = useState<(string | PreviewChoice)[]>([])
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState('')
   const output = useRef<HTMLDivElement>(null)
@@ -222,16 +232,21 @@ export function ResultOutput(props: OutputProps) {
   function passage() {
     return selectedPassage(output.current!, plain) ?? { quote: text, start: 0, plain: true }
   }
-  function show(note: ResultNote) {
+  function show(note: PassageNote) {
     setPlain(note.plain)
     requestAnimationFrame(() => { if (output.current) selectText(output.current, note) })
   }
   function followUp({ quote, note }: { quote: string; note?: string }) {
     change({ evidence: { source, quote, ...(note && { note }), ...(failed && { failed }) }, value: '' })
   }
-  async function open(target: string) {
-    setOpening(true)
+  async function open(target: string | PreviewChoice) {
     setError('')
+    if (typeof target !== 'string') {
+      setChoice(target)
+      setTargets([])
+      return
+    }
+    setOpening(true)
     try {
       setPreview(await window.graphit.openResultSource(projectId, target))
       setTargets([])
@@ -253,6 +268,11 @@ export function ResultOutput(props: OutputProps) {
     if (choices.length === 1 && !/^https?:\/\//i.test(choices[0])) return open(choices[0])
     setTargets(choices)
   }
+  function choosePreview() {
+    if (previews.length === 1) return open(previews[0])
+    setError('')
+    setTargets(previews)
+  }
 
   return (
     <div className="result-output" role="group" aria-label="Result">
@@ -265,19 +285,26 @@ export function ResultOutput(props: OutputProps) {
         <Action label="Annotate passage" disabled={editing}
           onClick={() => change({ passage: passage(), value: '' })}><MessageSquarePlus /></Action>
         <Action label="Open source" disabled={opening} onClick={chooseSource}><FileSearch /></Action>
+        {previews.length > 0 && <Action label="Preview UI" disabled={opening || editing} onClick={choosePreview}>
+          <Monitor />
+        </Action>}
         {props.extraAction?.({ projectId, source, text, passage: () => passage().quote, disabled: editing })}
         <Action label="Follow up" disabled={editing} onClick={() => followUp(passage())}><Reply /> Follow up</Action>
       </div>
       {targets.length > 0 && <div className="result-targets">
-        {targets.map(target => (
-          <button key={target} type="button" dir="ltr" disabled={opening} onClick={() => open(target)}>{target}</button>
-        ))}
+        {targets.map(target => {
+          const label = typeof target === 'string' ? target : target.source
+          return <button key={label} type="button" dir="ltr" onClick={() => open(target)}
+            disabled={opening || (editing && typeof target !== 'string')}>{label}</button>
+        })}
         <button type="button" disabled={opening} onClick={() => { setTargets([]); setError('') }}>Cancel</button>
       </div>}
       {error && <div className="composer-error" role="alert">{error}</div>}
       {preview && <SourcePreview file={preview} close={() => setPreview(null)} />}
+      {choice && <ResultPreview projectId={projectId} choice={choice} notes={notes} saveNotes={saveNotes}
+        close={() => setChoice(undefined)} />}
       {editor}
-      {notes.map((note, index) => (
+      {notes.map((note, index) => 'quote' in note && (
         <div className="result-note" key={index}>
           <blockquote>{note.quote}</blockquote>
           <div>{note.note}</div>

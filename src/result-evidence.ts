@@ -1,6 +1,15 @@
 // Plain offsets refer to the original string. Rendered selections can include
 // visible line breaks that don't count towards the end offset in the DOM.
-export type ResultNote = { quote: string; start: number; end?: number; plain: boolean; note: string }
+export type PassageNote = { quote: string; start: number; end?: number; plain: boolean; note: string }
+
+// Store the viewport in CSS pixels and the selection as fractions of that viewport.
+export type PreviewSize = { width: number; height: number }
+export type PreviewRect = { x: number; y: number; width: number; height: number }
+export type PreviewTarget =
+  | { kind: 'element'; selector: string; rect: PreviewRect; viewport: PreviewSize }
+  | { kind: 'region'; rect: PreviewRect; viewport: PreviewSize }
+export type PreviewNote = { preview: { source: string; revision: string }; target: PreviewTarget; note: string }
+export type ResultNote = PassageNote | PreviewNote
 export type ResultEvidence = { source: string; quote: string; note?: string; failed?: boolean }
 
 function fields(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -17,9 +26,32 @@ export function validResultEvidence(value: unknown): value is ResultEvidence {
     (value.note === undefined || text(value.note)) && (value.failed === undefined || typeof value.failed === 'boolean')
 }
 
+function pixels(value: unknown) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function normalizedSpan(start: unknown, size: unknown) {
+  // A selection ending at the viewport edge can round just past it.
+  return typeof start === 'number' && start >= 0 && start < 1 &&
+    typeof size === 'number' && size > 0 && start + size <= 1 + Number.EPSILON
+}
+
+function validPreviewNote(value: unknown): value is PreviewNote {
+  if (!fields(value, ['preview', 'target', 'note']) || !text(value.note)) return false
+  const { preview, target } = value
+  if (!fields(preview, ['source', 'revision']) || !text(preview.source) ||
+    typeof preview.revision !== 'string' || !/^[a-f0-9]{64}$/.test(preview.revision)) return false
+  if (!fields(target, ['kind', 'selector', 'rect', 'viewport'])) return false
+  const { kind, selector, rect, viewport } = target
+  return (kind === 'element' ? text(selector) : kind === 'region' && !('selector' in target)) &&
+    fields(viewport, ['width', 'height']) && pixels(viewport.width) && pixels(viewport.height) &&
+    fields(rect, ['x', 'y', 'width', 'height']) && normalizedSpan(rect.x, rect.width) && normalizedSpan(rect.y, rect.height)
+}
+
 export function validResultNotes(notes: unknown, output: string): notes is ResultNote[] {
   if (!Array.isArray(notes)) return false
   for (const item of notes) {
+    if (validPreviewNote(item)) continue
     if (!fields(item, ['quote', 'start', 'end', 'plain', 'note'])) return false
     const { quote, start, end, plain, note } = item
     if (!text(quote) || !text(note) || typeof plain !== 'boolean' ||

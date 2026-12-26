@@ -213,6 +213,7 @@ export interface Graphit {
   saveResultNotes(canvasId: string, nodeId: string, output: string, notes: ResultNote[], attemptId?: string): Promise<void>
   proposeFollowUp(projectId: string, instruction: string, evidence: ResultEvidence): Promise<void>
   openResultSource(projectId: string, target: string): Promise<import('./result-source').ResultSource | null>
+  openResultPreview(projectId: string, target: string): Promise<import('./result-source').PreviewContent>
   onCanvasProposed(callback: (canvas: CanvasDoc) => void): () => void
   reviewCanvas(id: string, decision: 'accept' | 'reject', nodeId?: string, settings?: ModelSettings): Promise<CanvasDoc>
   setTabs(tabs: string[], activeId: string): Promise<void>

@@ -1,0 +1,169 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { Eye, Minus, MousePointer2, Plus, SquareDashed, Trash2, X } from 'lucide-react'
+import { PreviewSurface } from './preview-surface'
+import type { PreviewNote, PreviewTarget, ResultNote } from './result-evidence'
+import type { PreviewContent } from './result-source'
+import { message } from './workspace'
+import './result-preview.css'
+
+export type PreviewChoice = { source: string; html?: string }
+type Props = {
+  projectId: string
+  choice: PreviewChoice
+  notes: ResultNote[]
+  saveNotes: (notes: ResultNote[]) => Promise<void>
+  close: () => void
+}
+
+async function loadPreview(projectId: string, { source, html }: PreviewChoice) {
+  const content: PreviewContent = html === undefined
+    ? await window.graphit.openResultPreview(projectId, source)
+    : { kind: 'html', html }
+  // Hash the snapshot sent to the surface, never a second read of a mutable file.
+  const bytes = new TextEncoder().encode(content.kind === 'html' ? content.html : content.url)
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  const revision = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+  return { content, preview: { source, revision } }
+}
+
+// Match the canvas zoom controls.
+const minZoom = 0.1
+const maxZoom = 2.5
+const step = 1.2
+
+export function ResultPreview({ projectId, choice, notes, saveNotes, close }: Props) {
+  const { source, html } = choice
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof loadPreview>>>()
+  const [loadError, setLoadError] = useState('')
+  const [mode, setMode] = useState<'view' | PreviewTarget['kind']>('view')
+  const [zoom, setZoom] = useState(1)
+  const [draft, setDraft] = useState<{ target: PreviewTarget; value: string }>()
+  const [shown, setShown] = useState<PreviewNote>()
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useLayoutEffect(() => {
+    const element = dialog.current!
+    element.showModal()
+    return () => element.close()
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    loadPreview(projectId, { source, html }).then(
+      result => { if (active) setSnapshot(result) },
+      e => { if (active) setLoadError(message(e)) },
+    )
+    return () => { active = false }
+  }, [projectId, source, html])
+
+  function selectMode(next: typeof mode, note?: PreviewNote) {
+    setMode(next)
+    setShown(note)
+    setError('')
+  }
+
+  function cancelDraft() {
+    setDraft(undefined)
+    setError('')
+  }
+
+  async function save(next: ResultNote[], note?: PreviewNote) {
+    if (saving) return
+    setSaving(true)
+    setError('')
+    try {
+      await saveNotes(next)
+      setDraft(undefined)
+      setShown(note)
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const feedback = notes.filter((note): note is PreviewNote => 'preview' in note && note.preview.source === source)
+  const selected = shown && feedback.includes(shown) && shown.preview.revision === snapshot?.preview.revision ? shown : undefined
+  const locked = saving || !!draft
+  return createPortal(
+    <dialog className="codex-dialog result-preview" aria-label="Result preview" ref={dialog}
+      onMouseDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
+      onCancel={event => {
+        event.preventDefault()
+        if (saving) return
+        if (draft) cancelDraft()
+        else close()
+      }}>
+      <div className="preview-controls">
+        <strong title={source} dir="ltr">{source}</strong>
+        {snapshot && <>
+          <button disabled={locked} aria-pressed={mode === 'view'} onClick={() => selectMode('view')}>
+            <Eye /> View
+          </button>
+          {snapshot.content.kind === 'html' && (
+            <button disabled={locked} aria-pressed={mode === 'element'} onClick={() => selectMode('element')}>
+              <MousePointer2 /> Select element
+            </button>
+          )}
+          <button disabled={locked} aria-pressed={mode === 'region'} onClick={() => selectMode('region')}>
+            <SquareDashed /> Mark region
+          </button>
+          <i />
+          <button title="Zoom out" aria-label="Zoom out" disabled={zoom <= minZoom}
+            onClick={() => setZoom(Math.max(minZoom, zoom / step))}><Minus /></button>
+          <button title="Fit preview" aria-label="Fit preview" className="percentage"
+            onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+          <button title="Zoom in" aria-label="Zoom in" disabled={zoom >= maxZoom}
+            onClick={() => setZoom(Math.min(maxZoom, zoom * step))}><Plus /></button>
+          <i />
+        </>}
+        <button title="Close preview" aria-label="Close preview" disabled={saving} onClick={close}><X /></button>
+      </div>
+      {snapshot ? (
+        <PreviewSurface content={snapshot.content} mode={mode} zoom={zoom} target={draft?.target ?? selected?.target}
+          onSelect={target => {
+            if (locked) return
+            selectMode('view')
+            setDraft({ target, value: '' })
+          }} />
+      ) : loadError ? <div role="alert">{loadError}</div> : <div role="status">Loading…</div>}
+      {error && <div role="alert">{error}</div>}
+      {draft && snapshot ? (
+        <div className="preview-editor">
+          <textarea autoFocus aria-label="Feedback" placeholder="Feedback" disabled={saving}
+            value={draft.value} onChange={event => setDraft({ ...draft, value: event.target.value })} />
+          <button disabled={saving} onClick={cancelDraft}>Cancel</button>
+          <button className="run" disabled={saving || !draft.value.trim()} onClick={() => {
+            const note = { preview: snapshot.preview, target: draft.target, note: draft.value.trim() }
+            void save([...notes, note], note)
+          }}>Save feedback</button>
+        </div>
+      ) : feedback.length > 0 && (
+        <ul className="preview-feedback">
+          {feedback.map((note, index) => (
+            <li key={index}>
+              {note.preview.revision === snapshot?.preview.revision ? (
+                <button aria-label="Show feedback" aria-description={note.note} aria-pressed={selected === note}
+                  autoFocus={selected === note} disabled={saving} onClick={() => selectMode('view', note)}>
+                  {note.target.kind === 'element' ? <MousePointer2 /> : <SquareDashed />}
+                  <span>{note.note}</span>
+                </button>
+              ) : (
+                <div>
+                  {snapshot && <strong role="status">Stale feedback</strong>}
+                  <span>{note.note}</span>
+                </div>
+              )}
+              <button title="Delete feedback" aria-label="Delete feedback" aria-description={note.note} disabled={saving}
+                onClick={event => { if (event.detail <= 1) void save(notes.toSpliced(notes.indexOf(note), 1)) }}><Trash2 /></button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </dialog>,
+    document.body,
+  )
+}

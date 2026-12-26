@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { applyChatProgress, type DesktopSession, type LiveChat } from './background'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
+import { adoptExperiments, compareExperiments } from './comparison'
 import { steerActivity } from './codex-activity'
 import type { CodexResponder } from './codex-request'
 import { desktopBuilds } from './desktop-builds'
@@ -460,6 +461,8 @@ function startDesktop() {
     active?: ChatSession
   }
   const chats = new Map<string, Chat>()
+  handle('compare-experiments', id => compareExperiments(store, chats, id))
+  handle('adopt-experiments', (id, request) => adoptExperiments(store, id, request))
   function chatFor(chatId: string, projectId: string) {
     const chat = chats.get(chatId)
     const sameProject = (open: Chat) => open.transcript.projectId === projectId

@@ -5,6 +5,7 @@ import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
 import { ChildNeedsEditor } from './child-needs-editor'
+import { ComparisonButton } from './comparison-view'
 import { ContextEditor, contextForMentions } from './context-editor'
 import { GitButton } from './git-inspector'
 import { useMentionPicker, type MentionSource } from './mention-picker'
@@ -115,7 +116,7 @@ type InspectorProps = {
   changeComposer?: (turn: NodeProgress, state: ComposerState) => void
   activity: Activity[]
   locked: boolean
-  source: MentionSource & { workspace: Pick<Workspace, 'update'> }
+  source: MentionSource & { workspace: Pick<Workspace, 'update' | 'projects'> }
   update: (node: Step, field?: 'title' | 'instruction') => void
   close: () => void
   remove?: () => void
@@ -177,6 +178,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       <div className="inspector-head">
         {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
         {!node.additionOf && !node.pending && <GitButton canvasId={doc.id} nodeId={node.id} />}
+        {!node.additionOf && !node.pending && <ComparisonButton projects={source.workspace.projects} projectId={doc.projectId} />}
         {!node.additionOf && !node.pending && <UsageButton doc={doc} nodeId={node.id} />}
         {!node.additionOf && <ContextEditor source={source} node={node} doc={doc} value={node.context}
           disabled={locked || !!review} onChange={context => {

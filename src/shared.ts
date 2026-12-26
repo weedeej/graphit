@@ -198,6 +198,11 @@ export function validResultOrigin(value: unknown): value is ResultOrigin {
 }
 export type BranchBase = { repo: GitRepository; revision: string | null; recorded: boolean }
 export type Experiment = { checkout: import('./git-worktree').WorktreeCheckout; origin: ResultOrigin; projectId: string }
+
+export function sameExperimentGroup(anchor: Experiment, experiment?: Experiment): experiment is Experiment {
+  return experiment?.projectId === anchor.projectId && experiment.checkout.root === anchor.checkout.root
+}
+
 export type Project = { id: string; folder: string; pins?: ProjectPin[]; experiment?: Experiment }
 export type CanvasDoc = {
   id: string
@@ -245,6 +250,8 @@ export interface Graphit {
   gitCommit(target: GitTarget, request: GitCommitRequest, action: GitCommitAction): Promise<string>
   branchBases(origin: ResultOrigin, output: string): Promise<BranchBase[]>
   branchResult(origin: ResultOrigin, output: string, base: BranchBase, branch: string, instruction: string): Promise<void>
+  compareExperiments(anchorId: string): Promise<import('./comparison').Comparison>
+  adoptExperiments(anchorId: string, request: import('./git-compare').Adoption): Promise<import('./git-compare').AdoptionReview>
   projectRules(projectId: string): Promise<{ path: string; text: string }[]>
   listPins(projectId: string): Promise<ProjectPin[]>
   pinResult(projectId: string, origin: PinOrigin, output: string, draft: PinDraft): Promise<void>

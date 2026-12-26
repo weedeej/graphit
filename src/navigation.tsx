@@ -9,6 +9,7 @@ import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
 import { CodexPromptForm } from './codex-dialog'
+import { ComparisonButton } from './comparison-view'
 import { ContextEditor, contextForMentions } from './context-editor'
 import { GitButton } from './git-inspector'
 import { interactionTime, minute } from './interaction-time'
@@ -202,6 +203,7 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
         {prompts.length ? <Status waiting /> : <MessageCircleMore />}
         <h2 title={project.folder}>{label}</h2>
         {visible && <GitButton chatId={id} projectId={project.id} />}
+        {visible && <ComparisonButton projects={workspace.projects} projectId={project.id} />}
         {visible && <UsageButton turns={turns} />}
         {visible && <ContextEditor source={{ workspace, projectId: project.id, canvasName }}
           draft={waiting ? submitted?.draft : composer} value={waiting ? submitted?.context : context}

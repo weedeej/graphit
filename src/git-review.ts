@@ -19,7 +19,7 @@ export type GitReviewState = {
 }
 
 type Event = Omit<Activity, 'nodeId'>
-type WorkingFile = { key: string; mode: number; bytes?: Buffer; missingParent?: boolean }
+export type WorkingFile = { key: string; mode: number; bytes?: Buffer; missingParent?: boolean }
 
 const stale = 'The file, index or review changed. Refresh Git changes and review the diff again.'
 const unsafe = 'Review requires a regular file in this checkout. Check for links, missing folders or inaccessible files.'
@@ -30,7 +30,7 @@ function hash(value: string | Buffer) {
 
 // Resolve neither links nor junctions on the way to the file. Keep the file
 // identity and all bytes in the revision, including lines omitted by Git.
-function workingFile(root: string, path: string, allowMissingParent = false): WorkingFile {
+export function workingFile(root: string, path: string, allowMissingParent = false): WorkingFile {
   const parts = path.split('/')
   if (parts.some(part => !part || part === '.' || part === '..' || /^\.git$/i.test(part) ||
       (sep === '\\' && (/[\\:]/.test(part) || /[ .]$/.test(part))))) throw new Error(unsafe)

@@ -5,14 +5,16 @@ import { gitChanges } from './git-changes'
 import { createWorktree } from './git-worktree'
 import type { LibraryStore } from './library'
 import { startNodeId } from './plan'
-import { canvasName, validResultOrigin, type BranchBase, type CanvasDoc, type ChatProgress, type ResultOrigin } from './shared'
+import {
+  canvasName, validResultOrigin, type BranchBase, type CanvasDoc, type ChatProgress, type ResultOrigin, type Step,
+} from './shared'
 
 export function completedEdits(event: ChatProgress) {
   if (event.kind !== 'tool' || event.status !== 'completed' || !Array.isArray(event.editedPaths)) return []
   return event.editedPaths.filter(path => typeof path === 'string' && isAbsolute(path) && !path.includes('\0'))
 }
 
-export function nodeResultEdits(canvas: CanvasDoc, nodeId: string) {
+export function nodeResultActivity(canvas: CanvasDoc, nodeId: string) {
   // Activity survives retries. Tool IDs are prefixed with the dispatch and
   // attempt IDs. A handoff also includes its source and retained steps.
   const attempts = canvas.usageAttempts?.filter(item => item.nodeId === nodeId) ?? []
@@ -26,10 +28,19 @@ export function nodeResultEdits(canvas: CanvasDoc, nodeId: string) {
     for (const step of handoff.steps) if (step.attemptId) included.add(step.attemptId)
   }
   return canvas.activity.filter(item => item.nodeId === nodeId &&
-    (!included.size || item.id.split(':', 2).some(id => included.has(id)))).flatMap(completedEdits)
+    (!included.size || item.id.split(':', 2).some(id => included.has(id))))
 }
 
-type Chats = ReadonlyMap<string, { transcript: LiveChat }>
+export function nodeResultEdits(canvas: CanvasDoc, nodeId: string) {
+  return nodeResultActivity(canvas, nodeId).flatMap(completedEdits)
+}
+
+export type Chats = ReadonlyMap<string, { transcript: LiveChat }>
+
+export function nodeResultLabel(canvas: CanvasDoc, node: Step, canvases: CanvasDoc[]) {
+  const name = node.title.trim() || (node.id === startNodeId(canvas.graph) ? 'Start Node' : 'Untitled node')
+  return canvasName(canvas, canvases) + ' · ' + name
+}
 
 function resultSource(store: LibraryStore, chats: Chats, origin: ResultOrigin, output: string) {
   const changed = new Error('This result has changed. Open the result again.')
@@ -50,8 +61,7 @@ function resultSource(store: LibraryStore, chats: Chats, origin: ResultOrigin, o
   const latest = canvas.usageAttempts?.findLast(item => item.nodeId === origin.nodeId)
   if (!node || node.pending || node.rejected || node.additionOf !== undefined || !event || event.status === 'running' ||
     event.output !== output || latest?.status === 'running' || latest?.attemptId !== origin.attemptId) throw changed
-  const name = node.title.trim() || (node.id === startNodeId(canvas.graph) ? 'Start Node' : 'Untitled node')
-  const source = canvasName(canvas, store.data.canvases) + ' · ' + name
+  const source = nodeResultLabel(canvas, node, store.data.canvases)
   return {
     projectId: canvas.projectId, revisions: event.resultRevisions, paths: nodeResultEdits(canvas, node.id),
     evidence: { source, quote: event.output, ...(event.status === 'failed' && { failed: true }) },

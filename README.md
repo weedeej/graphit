@@ -37,6 +37,12 @@ Simple tasks and closely related work stay in one thread. When a short summary c
 
 Quick Chat uses the same handoff process in a temporary chat. After a handoff, your next message starts a fresh thread with the previous request, confirmed guidance and combined reply for context. Select any needed canvas references again.
 
+### Build on demand
+
+In **Needs**, choose **Source** when a child only needs its parents’ edits. For **Built artifact**, the Graphit project and its sibling `graphit-prototype` support the exact names `main.cjs`, `preload.cjs`, `renderer.js`, `Graphit` (desktop bundle) and `Graphit.exe` (Windows package). Only `Graphit.exe` requests packaging. Graphit waits for the listed producers and shares verified outputs under `intermediate-builds` in its profile. It rechecks inputs and outputs before dispatch. These builds leave `dist`, `release` and the release version unchanged.
+
+For **Loaded capability**, use the exact name from [the runtime registry](src/runtime-capabilities.json), such as `graphit_canvas_progress`. When implementing a capability, add its name to that array alongside the implementation. Graphit checks the registry embedded in the running app. If a capability is missing, it anticipates a restart while producers work and confirms the need only after verifying a desktop bundle that provides it.
+
 ## Stop, retry and resume
 
 You can close the window while a canvas or Quick Chat is working. Graphit's main process keeps authorized work running, schedules tasks and saves canvas checkpoints. If Codex needs approval or an answer, the task waits for you. Reopen Graphit to reconnect to the same run and respond.

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { isAbsolute, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { validVerifiedBuild, type BuildDecision } from './build-needs'
 import { checkGraph } from './graph-store'
 import { validTaskPreference, type TaskPreference } from './model-preferences'
 import { interruptProgress, prepareRun, progressAfterEdit, runOrder } from './plan'
@@ -37,6 +38,8 @@ export type RunState = {
   preferences: TaskPreference[]
   nodes: RunNode[]
   pendingDecisions: PendingDecision[]
+  // Evidence for this dispatch only. A fresh dispatch always checks live inputs.
+  buildDecisions?: BuildDecision[]
   status: 'running' | 'interrupted' | 'stopped' | 'failed' | 'completed'
 }
 
@@ -58,6 +61,29 @@ export function validDecision(decision: PendingDecision) {
     typeof decision.attemptId === 'string' && ['approval', 'input', 'elicitation'].includes(decision.kind)
 }
 
+export function validBuildDecisions(run: RunState, decisions: BuildDecision[]) {
+  if (!Array.isArray(decisions)) return false
+  const tasks = new Map(run.nodes.filter(node => node.status !== 'stale').map(node => [node.nodeId, node.status]))
+  const needs = new Map(run.graph.nodes.filter(node => tasks.has(node.id)).map(node => [node.id, node.needs]))
+  return decisions.every(d => {
+    if (!d || !needs.get(d.childId)?.some(need => isDeepStrictEqual(need, d.need)) ||
+      Object.keys(d).some(key => !['childId', 'need', 'state', 'reason', 'build'].includes(key)) ||
+      typeof d.reason !== 'string' || !d.reason.trim() ||
+      (d.build !== undefined && !validVerifiedBuild(d.build))) return false
+    const ready = d.need.producerIds.every(id => tasks.get(id) === 'completed')
+    switch (d.state) {
+      case 'confirmed': return ready && d.need.kind === 'runtime' && !!d.build?.capabilities.includes(d.need.target)
+      case 'satisfied': return d.need.kind === 'artifact' ? ready && !!d.build : !d.build
+      case 'anticipated': return d.need.kind === 'runtime' && !d.build
+      case 'waiting': return d.need.kind === 'artifact'
+      case 'building': return ready && d.need.kind !== 'source' && !d.build
+      case 'build':
+      case 'failed': return d.need.kind !== 'source' && !d.build
+      default: return false
+    }
+  })
+}
+
 export function validRun(doc: CanvasDoc) {
   const { run } = doc
   if (run === undefined) return true
@@ -76,6 +102,7 @@ export function validRun(doc: CanvasDoc) {
     node?.nodeId === order[index] && isDeepStrictEqual(node.parents, parents.get(node.nodeId)) &&
     ['waiting', 'ready', 'running', 'failed', 'stopped', 'completed', 'stale'].includes(node.status) &&
     Array.isArray(node.attemptIds) && node.attemptIds.every(id => attempts.get(id) === node.nodeId)) &&
+    (run.buildDecisions === undefined || validBuildDecisions(run, run.buildDecisions)) &&
     run.pendingDecisions.every(d => validDecision(d) && Object.keys(d).length === 4 &&
       run.nodes.some(node => node.nodeId === d.nodeId && node.attemptIds.includes(d.attemptId)))
 }
@@ -115,6 +142,7 @@ export function recoverInputs(doc: CanvasDoc, graph: Graph, folder: string, docs
       ...run,
       nodes: run.nodes.map(node => valid.has(node.nodeId) ? node : { ...node, status: 'stale' }),
       pendingDecisions: run.pendingDecisions.filter(d => valid.has(d.nodeId)),
+      ...(run.buildDecisions && { buildDecisions: run.buildDecisions.filter(d => valid.has(d.childId)) }),
     }
   }
   return canvas
@@ -201,6 +229,8 @@ export function settleRun(run: RunState, stop: boolean): RunState {
     ...run,
     status: stop ? 'stopped' : complete ? 'completed' : failed ? 'failed' : 'interrupted',
     pendingDecisions: stop ? [] : run.pendingDecisions,
+    ...(run.buildDecisions && { buildDecisions: stop ? [] : run.buildDecisions.filter(d =>
+      d.state === 'confirmed' || d.state === 'satisfied' || d.state === 'failed') }),
     nodes: run.nodes.map(node => node.status === 'running' ||
       (stop && (node.status === 'ready' || node.status === 'waiting')) ? { ...node, status: 'stopped' } : node),
   }

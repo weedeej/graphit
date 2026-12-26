@@ -9,6 +9,7 @@ import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from '
 import { codexStatus, createChat, listModels, type Live } from './codex'
 import { steerActivity } from './codex-activity'
 import type { CodexResponder } from './codex-request'
+import { desktopBuilds } from './desktop-builds'
 import { completedEdits, nodeResultEdits, resultBranch } from './experiment'
 import { gitChanges, gitFile } from './git-changes'
 import { gitReview, type GitReviewState } from './git-review'
@@ -26,6 +27,7 @@ import { PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore, type ResolveProvider } from './providers'
 import { validResultNotes } from './result-evidence'
 import { openResultPreview, openResultSource } from './result-source'
+import type { RunState } from './run-state'
 import { runGraph, runTask } from './runner'
 import { isManagedProvider, validWriteScope, type Activity, type ChatProgress, type Mention, type Progress, type RunMode,
   type PromptRequest, type ResultOrigin, type SteerTarget, type UsageAttempt } from './shared'
@@ -309,6 +311,11 @@ function startDesktop() {
       resultRevisions: (nodeId: string) => resultRevisions(folder, isolated ? [] : edits(nodeId)),
     }
   }
+  function sendBuildDecisions(run?: RunState, first = false) {
+    if (!run?.buildDecisions) return
+    const { canvasId, dispatchId, status, buildDecisions } = run
+    send('build-decisions', first ? run : { canvasId, dispatchId, status, buildDecisions })
+  }
   handle('run', async (graph, id, requestedMode, preferences) => {
     const { id: canvasId, projectId } = store.canvas(id)
     if (runs.has(canvasId)) throw new Error('This canvas is already running.')
@@ -359,9 +366,18 @@ function startDesktop() {
       }
       await runGraph(graph, folder, emit, controller.signal, respond, {
         mode, progress, onUsage, onActivity, mentionContext, preferences, resolveProvider: providers.resolve,
+        buildBackend: desktopBuilds(folder, GRAPHIT_SOURCE_ROOT, userData),
+        onBuildDecisions(decisions) {
+          if (!active()) return
+          const first = !store.canvas(canvasId).run?.buildDecisions
+          sendBuildDecisions(store.publishBuildDecisions(canvasId, dispatchId, decisions), first)
+        },
         ...taskCheckout(projectId, folder, nodeId => nodeResultEdits(store.canvas(canvasId), nodeId)),
         atomicCheckpoints: true,
       }).finally(() => settle(canvasId, run))
+      // The invoke reply can reach the originating renderer before the last event.
+      const saved = store.canvas(canvasId).run
+      if (saved?.buildDecisions) return saved
     } catch (error) {
       failure = errorMessage(error)
       throw error
@@ -382,12 +398,16 @@ function startDesktop() {
   function settle(canvasId: string, { controller, dispatchId, stopping }: ActiveRun) {
     try {
       if (!store.isActive(canvasId, dispatchId)) return
-      if (!stopping) return store.interrupt(canvasId, dispatchId)
       const canvas = store.canvas(canvasId)
+      if (!stopping) {
+        store.interrupt(canvasId, dispatchId)
+        return sendBuildDecisions(canvas.run)
+      }
       const running = new Set(canvas.progress.filter(p => p.status === 'running').map(p => p.nodeId))
       const attempts = new Set(canvas.usageAttempts?.filter(a => a.status === 'running').map(a => a.attemptId))
       const before = canvas.graph
       store.stop(canvasId, dispatchId)
+      sendBuildDecisions(canvas.run)
       // The aborted runner can no longer publish. Send only the changes saved by Stop.
       for (const attempt of canvas.usageAttempts ?? []) {
         if (attempts.has(attempt.attemptId)) send('usage', attempt, canvasId)

@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
+import type { BuildDecision } from './build-needs'
 import { checkChildNeeds } from './child-needs'
 import { commitId, verifyWorktree } from './git-worktree'
 import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
@@ -16,7 +17,7 @@ import { checkPinDraft, checkProjectPins, validPinSource, type PinSource, type P
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
 import { validResultEvidence, validResultNotes, type ResultEvidence } from './result-evidence'
 import {
-  advanceRun, beginRun, recoverInputs, settleRun, validDecision, validRun, type PendingDecision,
+  advanceRun, beginRun, recoverInputs, settleRun, validBuildDecisions, validDecision, validRun, type PendingDecision,
 } from './run-state'
 import {
   example, hasPending, interruptedUsage, updateUsage, validResultOrigin, type UsageAttempt, type Activity,
@@ -517,6 +518,17 @@ export class LibraryStore {
       ...(usage && { usageAttempts: updateUsage(canvas.usageAttempts, usage) }),
     }, canvas)
     return changed ? graph : undefined
+  }
+
+  publishBuildDecisions(id: string, dispatchId: string, decisions: BuildDecision[]) {
+    const canvas = this.canvas(id)
+    const { run } = canvas
+    // Unlike worker progress, decisions may target children still waiting for producers.
+    if (!run || !accepts(canvas, dispatchId) || isDeepStrictEqual(run.buildDecisions, decisions)) return
+    if (!validBuildDecisions(run, decisions)) throw new Error('Invalid build decision.')
+    const updated = { ...run, buildDecisions: structuredClone(decisions) }
+    this.write({ ...canvas, run: updated }, canvas)
+    return updated
   }
 
   pendingDecision(id: string, dispatchId: string, decision: PendingDecision) {

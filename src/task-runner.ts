@@ -21,6 +21,7 @@ type Task = TaskCheckout & {
   signal: AbortSignal
   // Stop queued work on a run failure without cancelling active siblings.
   dispatch?: AbortController
+  recheckBuildNeeds?: () => Promise<boolean>
   respond: CodexResponder
   live?: Live
   resolveProvider?: ResolveProvider
@@ -87,6 +88,12 @@ export async function runTask(task: Task): Promise<Progress> {
         output: error instanceof Error ? error.message : String(error) }
       checkpoint?.(event)
       return event
+    }
+    // A writer ahead of us may have changed the build inputs or live runtime.
+    // Keep the previous checkpoint intact until admission is confirmed.
+    if (writes.paths?.length && task.recheckBuildNeeds) {
+      const ready = await task.recheckBuildNeeds()
+      if (!ready || queued.aborted) return { nodeId, status: 'stopped' }
     }
     return await executeTask(task, writes)
   } catch (error) {

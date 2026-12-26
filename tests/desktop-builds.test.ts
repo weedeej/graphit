@@ -1,0 +1,217 @@
+// node_modules/.bin/esbuild tests/desktop-builds.test.ts --bundle --platform=node | node
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, watch, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import type { BuildBackend } from '../src/build-needs'
+import { desktopBuilds } from '../src/desktop-builds'
+
+const signal = new AbortController().signal
+const artifact = (target: string) => ({ kind: 'artifact' as const, target, producerIds: ['producer'], reason: 'Inspect it.' })
+const runtime = (target: string) => ({ ...artifact(target), kind: 'runtime' as const })
+
+// A disposable desktop recipe reports only the inputs used by each target.
+// It never invokes the project's compiler, packaging script or release commands.
+const recipe = `
+import { appendFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+const [flag, stage, target, reuse] = process.argv.slice(2)
+if (flag !== '--intermediate') throw Error()
+await appendFile('requests', target + (reuse ? ' from desktop' : '') + '\\n')
+const inputs = ['scripts/build.mjs', 'package.json', 'package-lock.json', 'tsconfig.json']
+const dist = join(stage, 'dist')
+const full = target === 'Graphit' || target === 'Graphit.exe'
+if (reuse) {
+  inputs.push(...JSON.parse(await readFile(join(reuse, 'inputs.json'), 'utf8')))
+} else {
+  await mkdir(dist)
+  if (full || target === 'main.cjs') {
+    inputs.push('src/main.ts', 'src/runtime-capabilities.json')
+    const names = JSON.parse(await readFile('src/runtime-capabilities.json', 'utf8'))
+    await writeFile(join(dist, 'main.cjs'), '// Graphit runtime capabilities: ' + JSON.stringify(names) + '\\nmain')
+  }
+  if (full || target === 'preload.cjs') {
+    inputs.push('src/preload.ts', 'src/shared.ts')
+    await writeFile(join(dist, 'preload.cjs'), 'preload')
+  }
+  if (full || target === 'renderer.js') {
+    inputs.push('src/renderer.tsx')
+    await writeFile(join(dist, 'renderer.js'), 'renderer')
+    await writeFile(join(dist, 'renderer.css'), 'css')
+  }
+  if (full) {
+    inputs.push('src/index.html', '../graphit/assets/icon.svg')
+    for (const path of ['index.html', 'icon.svg', 'icon.png']) await writeFile(join(dist, path), path)
+  }
+}
+if (target === 'Graphit.exe') {
+  inputs.push('scripts/package.mjs')
+  const app = join(stage, 'Graphit', 'resources', 'app')
+  await mkdir(app, { recursive: true })
+  await cp(reuse ? join(reuse, 'dist') : dist, join(app, 'dist'), { recursive: true })
+  await cp('package.json', join(app, 'package.json'))
+  for (const path of ['Graphit.exe', 'THIRD-PARTY-NOTICES.txt']) await writeFile(join(stage, 'Graphit', path), path)
+}
+await writeFile(join(stage, 'inputs.json'), JSON.stringify(inputs))
+`
+
+async function fixture(t: TestContext, extra = '') {
+  const dir = await mkdtemp(join(tmpdir(), 'graphit-intermediate-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const root = join(dir, 'graphit-prototype')
+  const other = join(dir, 'graphit')
+  const profile = join(dir, 'profile')
+  const write = async (path: string, text: string) => {
+    const file = join(root, path)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, text)
+  }
+  for (const path of ['tsconfig.json', 'package-lock.json', 'src/main.ts', 'src/shared.ts', 'src/preload.ts',
+    'src/renderer.tsx', 'src/index.html', 'scripts/package.mjs', '../graphit/assets/icon.svg']) await write(path, path)
+  await write('package.json', JSON.stringify({ name: 'graphit-prototype', productName: 'Graphit', version: 'test', main: 'dist/main.cjs' }))
+  await write('src/runtime-capabilities.json', JSON.stringify(['Preview', 'Compare']))
+  await write('scripts/build.mjs', recipe + extra)
+  const backend = desktopBuilds(root, root, profile)
+  const sibling = desktopBuilds(other, root, profile)
+  return { root, profile, write, backend, sibling }
+}
+
+async function build(backend: BuildBackend, target: string) {
+  const need = artifact(target)
+  const first = await backend.inspect(need, signal)
+  assert.equal(first.verified, undefined)
+  await backend.build(first.target, signal)
+  const result = await backend.inspect(need, signal)
+  assert.deepEqual(result.target, first.target)
+  assert.ok(result.verified)
+  return result.verified
+}
+
+test('only exact local recipes are allowed, and missing capabilities cannot trigger speculative builds', async t => {
+  const { backend, root, profile } = await fixture(t)
+  assert.ok(backend.loaded('graphit_canvas_progress'))
+  assert.ok(!backend.loaded('Preview'))
+  await assert.rejects(backend.inspect(runtime('preview'), signal), /source registry/)
+  await assert.rejects(backend.inspect(artifact('Graphit.exe --release'), signal), /recipe/)
+  const foreign = desktopBuilds(dirname(root), root, profile)
+  const { target } = await backend.inspect(artifact('Graphit'), signal)
+  await assert.rejects(foreign.inspect(artifact('Graphit'), signal), /recipe/)
+  await assert.rejects(foreign.build(target, signal), /recipe/)
+  assert.equal(existsSync(profile), false)
+})
+
+test('sibling declarations share a verified desktop and its individual outputs without changing the live registry', async t => {
+  const { backend, sibling, root } = await fixture(t)
+  const first = await backend.inspect(runtime('Preview'), signal)
+  const second = await sibling.inspect(runtime('Compare'), signal)
+  assert.deepEqual(first.target, second.target)
+  await Promise.all([backend.build(first.target, signal), sibling.build(second.target, signal)])
+  const desktop = await sibling.inspect(artifact('Graphit'), signal)
+  assert.deepEqual(desktop.target, first.target)
+  assert.deepEqual(desktop.verified?.capabilities, ['Preview', 'Compare'])
+  assert.equal(backend.loaded('Preview'), false)
+  const entry = await backend.inspect(artifact('renderer.js'), signal)
+  assert.equal(entry.verified?.path, join(desktop.verified!.path, 'renderer.js'))
+  assert.equal(await readFile(join(root, 'requests'), 'utf8'), 'Graphit\n')
+  for (const path of ['release', 'dist']) assert.equal(existsSync(join(root, path)), false)
+})
+
+test('a partial bundle stays valid across unrelated edits but a changed dependency or output prevents reuse', async t => {
+  const { backend, sibling, write } = await fixture(t)
+  const need = artifact('preload.cjs')
+  const before = await build(backend, need.target)
+  await write('src/renderer.tsx', 'other edits')
+  assert.deepEqual((await sibling.inspect(need, signal)).verified, before)
+  await write('src/shared.ts', 'changed dependency')
+  assert.equal((await backend.inspect(need, signal)).verified, undefined)
+  const after = await build(backend, need.target)
+  assert.notEqual(before.path, after.path)
+  assert.ok(existsSync(before.path))
+  await writeFile(after.path, 'changed')
+  assert.equal((await sibling.inspect(need, signal)).verified, undefined)
+})
+
+test('packaging can reuse a desktop, preserves the original version and verifies the whole package', async t => {
+  const { backend, root, sibling } = await fixture(t)
+  const manifest = await readFile(join(root, 'package.json'), 'utf8')
+  await build(backend, 'Graphit')
+  const result = await build(sibling, 'Graphit.exe')
+  assert.ok(result.packaged)
+  assert.equal(basename(result.path), 'Graphit.exe')
+  assert.equal(await readFile(join(root, 'requests'), 'utf8'), 'Graphit\nGraphit.exe from desktop\n')
+  assert.equal(await readFile(join(root, 'package.json'), 'utf8'), manifest)
+  await writeFile(join(dirname(result.path), 'resources', 'app', 'dist', 'renderer.css'), 'broken')
+  assert.equal((await backend.inspect(artifact('Graphit.exe'), signal)).verified, undefined)
+})
+
+test('concurrent desktop and packaged requests use the same compiled desktop', async t => {
+  const { backend, root, sibling } = await fixture(t)
+  await Promise.all([build(backend, 'Graphit.exe'), build(sibling, 'Graphit')])
+  assert.equal(await readFile(join(root, 'requests'), 'utf8'), 'Graphit\nGraphit.exe from desktop\n')
+})
+
+test('a waiting canvas can stop independently while another canvas is still compiling', async t => {
+  const { backend, root, sibling, write } = await fixture(t, `
+    import { watch } from 'node:fs/promises'
+    const gate = watch('gate')
+    const next = gate.next()
+    await writeFile('started', 'yes')
+    await next
+    await gate.return()
+  `)
+  await write('gate/control', 'hold')
+  const { target } = await backend.inspect(artifact('Graphit'), signal)
+  const started = (async () => {
+    for await (const { filename } of watch(root)) if (filename === 'started') return
+  })()
+  const owner = backend.build(target, signal)
+  await Promise.race([started, owner])
+  const controller = new AbortController()
+  const waiting = sibling.build(target, controller.signal)
+  try {
+    assert.equal((await sibling.inspect(artifact('Graphit'), signal)).verified, undefined)
+    controller.abort()
+    await assert.rejects(waiting, { name: 'AbortError' })
+  } finally {
+    await write('gate/control', 'finish')
+    await owner
+  }
+  assert.ok((await sibling.inspect(artifact('Graphit'), signal)).verified)
+})
+
+test('a modified input list prevents a desktop from supplying incomplete packaging evidence', async t => {
+  const { backend, write } = await fixture(t)
+  const result = await build(backend, 'Graphit')
+  const inputs = join(dirname(result.path), 'inputs.json')
+  const list: string[] = JSON.parse(await readFile(inputs, 'utf8'))
+  await writeFile(inputs, JSON.stringify(list.filter(path => path !== 'src/shared.ts')))
+  assert.equal((await backend.inspect(artifact('Graphit'), signal)).verified, undefined)
+  await build(backend, 'Graphit.exe')
+  await write('src/shared.ts', 'changed dependency')
+  assert.equal((await backend.inspect(artifact('Graphit.exe'), signal)).verified, undefined)
+})
+
+test('an unrelated renderer edit during compilation does not invalidate a preload build', async t => {
+  const { backend } = await fixture(t, "await writeFile('src/renderer.tsx', 'unrelated edit')")
+  await build(backend, 'preload.cjs')
+})
+
+test('an edit made while compiling cannot publish evidence under the old fingerprint', async t => {
+  const { backend } = await fixture(t, "await writeFile('src/main.ts', 'concurrent edit')")
+  const need = runtime('Preview')
+  const { target } = await backend.inspect(need, signal)
+  await assert.rejects(backend.build(target, signal), /inputs changed/)
+  const now = await backend.inspect(need, signal)
+  assert.notEqual(now.target.inputKey, target.inputKey)
+  assert.equal(now.verified, undefined)
+})
+
+test('a replacement must prove that the requested runtime capability was compiled in', async t => {
+  const { backend } = await fixture(t, "await writeFile(join(dist, 'main.cjs'), 'old runtime')")
+  const need = runtime('Preview')
+  const { target } = await backend.inspect(need, signal)
+  await assert.rejects(backend.build(target, signal), /runtime capabilities/)
+  assert.equal((await backend.inspect(need, signal)).verified, undefined)
+})

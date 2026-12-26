@@ -1,3 +1,4 @@
+import { BuildNeeds, type BuildBackend, type BuildDecision } from './build-needs'
 import { stepReferences } from './canvas-mentions'
 import type { Live } from './codex'
 import type { CodexResponder } from './codex-request'
@@ -11,6 +12,8 @@ import { runTask, type TaskCheckout } from './task-runner'
 export { runTask }
 
 type Options = TaskCheckout & {
+  buildBackend?: BuildBackend
+  onBuildDecisions?: (decisions: BuildDecision[]) => void
   resolveProvider?: ResolveProvider
   mode?: RunMode
   progress?: Progress[]
@@ -30,12 +33,14 @@ export async function runGraph(
   respond: CodexResponder,
   {
     mode = 'run', progress = [], onUsage, atomicCheckpoints, onActivity, mentionContext, resolveProvider, preferences,
-    resultRevisions, verifyExperiment,
+    resultRevisions, verifyExperiment, buildBackend, onBuildDecisions,
   }: Options = {},
 ): Promise<void> {
   const dispatch = new AbortController()
+  const completed = new Set<string>()
   function checkpoint(event: Progress, attempt?: UsageAttempt) {
     results.set(event.nodeId, event)
+    if (event.status === 'completed') completed.add(event.nodeId)
     if (atomicCheckpoints) return emit(event, attempt)
     if (attempt) onUsage?.(attempt)
     emit(event)
@@ -49,9 +54,14 @@ export async function runGraph(
   const results = new Map<string, Progress>()
   const resumable = new Map<string, WorkHandoff>()
   for (const event of retained) {
+    if (event.status === 'completed') completed.add(event.nodeId)
     if (mode === 'resume' && event.handoff && event.status !== 'completed') resumable.set(event.nodeId, event.handoff)
     else results.set(event.nodeId, event)
   }
+  const needs = pending.some(node => node.needs?.length)
+    ? new BuildNeeds(graph, pending, completed, AbortSignal.any([signal, dispatch.signal]), buildBackend, onBuildDecisions)
+    : undefined
+  if (needs) await needs.start()
   const ancestors = upstreamOf(order, parents)
 
   // Siblings can reach their next tasks at different times. Include all peers
@@ -68,7 +78,10 @@ export async function runGraph(
     const upstream = ancestors.get(nodeId)!
     const inputs = parents.get(nodeId)!
     if (signal.aborted || dispatch.signal.aborted) return
-    if ([...inputs].some(id => results.get(id)?.status !== 'completed')) return
+    if ([...inputs].some(id => !completed.has(id))) return
+    // Let siblings share a build before taking any of the child's write paths.
+    const buildsReady = needs && node.needs?.length ? () => needs.ready(nodeId) : undefined
+    if (buildsReady && !(await buildsReady())) return
     const otherUserNodes = userNodes.filter(step => step.id !== nodeId)
     const siblings: string[] = []
     const children: string[] = []
@@ -104,6 +117,7 @@ export async function runGraph(
     const resume = resumable.get(nodeId)
     await runTask({
       node, workspace, prompt, signal, respond, live, onUsage, preferences, resume,
+      recheckBuildNeeds: buildsReady,
       resultRevisions, verifyExperiment,
       onActivity: onActivity && (activity => onActivity({ ...activity, nodeId })),
       resolveProvider: boundProvider(resolveProvider), dispatch,
@@ -128,7 +142,7 @@ export async function runGraph(
     })
   }
 
-  // Scope checks block dependent paths only. Other failures stop new dispatch
+  // Scope and build checks block dependent paths only. Other failures stop new dispatch
   // without abandoning any in-flight sibling or its checkpoint.
   const jobs = new Map<string, Promise<void>>()
   for (const node of pending) {

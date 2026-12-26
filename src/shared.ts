@@ -5,6 +5,7 @@ import type { TaskPreference } from './model-preferences'
 import type { ContextLinks } from './node-context'
 import type { PinDraft, PinKind, PinOrigin, PinScope, ProjectPin } from './project-pins'
 import type { ResultEvidence, ResultNote } from './result-evidence'
+import type { RunState } from './run-state'
 
 export type Addition = { title: string; description: string }
 export type Mention = { id: string; nodeId?: string; start: number; end: number }
@@ -200,7 +201,7 @@ export type CanvasDoc = {
   projectId: string
   lastInteractedAt?: number
   graph: Graph
-  run?: import('./run-state').RunState
+  run?: RunState
   progress: Progress[]
   usageAttempts?: UsageAttempt[]
   activity: Activity[]
@@ -211,6 +212,13 @@ export type Library = {
   canvases: CanvasDoc[]
   tabs: string[]
   activeId: string
+}
+
+// The first update establishes the local dispatch. Later ones need only its decisions.
+export type BuildPublication = RunState | Pick<RunState, 'canvasId' | 'dispatchId' | 'status' | 'buildDecisions'>
+
+export function buildDecisionsFor(canvas: CanvasDoc, nodeId: string) {
+  return canvas.run?.buildDecisions?.filter(d => d.childId === nodeId || d.need.producerIds.includes(nodeId)) ?? []
 }
 
 export function canvasName(doc: CanvasDoc, docs: CanvasDoc[]) {
@@ -244,7 +252,7 @@ export interface Graphit {
   setTabs(tabs: string[], activeId: string): Promise<void>
   interact?(canvasId: string): Promise<void>
   save(graph: Graph, canvasId: string): Promise<void>
-  run(graph: Graph, canvasId: string, mode: RunMode, preferences?: TaskPreference[]): Promise<void>
+  run(graph: Graph, canvasId: string, mode: RunMode, preferences?: TaskPreference[]): Promise<RunState | void>
   stop(canvasId: string): Promise<void>
   codexStatus(): Promise<CodexStatus>
   listModels(projectId: string, provider?: string): Promise<ModelCatalog>
@@ -262,6 +270,7 @@ export interface Graphit {
   onUsage(callback: (event: UsageAttempt, canvasId: string) => void): () => void
   onProgress(callback: (event: Progress, canvasId: string, graph?: Graph) => void): () => void
   onActivity(callback: (event: Activity, canvasId: string) => void): () => void
+  onBuildDecisions?(callback: (update: BuildPublication) => void): () => void
   onRunEnded?(callback: (canvasId: string, dispatchId: string, error?: string) => void): () => void
   onChatProgress(callback: (event: ChatProgress, chatId: string) => void): () => void
   onChatEnded?(callback: (chatId: string, status: 'completed' | 'error', reply: string) => void): () => void

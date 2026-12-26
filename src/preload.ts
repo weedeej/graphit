@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { Activity, CanvasDoc, ChatProgress, Graph, Graphit, Progress, Project, PromptRequest, SteerTarget, UsageAttempt } from './shared'
+import type {
+  Activity, BuildPublication, CanvasDoc, ChatProgress, Graph, Graphit, Progress, Project, PromptRequest, SteerTarget, UsageAttempt,
+} from './shared'
 
 function unwrap<T>(result: { error?: string; value: T }): T {
   if (result.error !== undefined) throw new Error(result.error)
@@ -87,6 +89,11 @@ const graphit: Graphit = {
     const receive = (_event: IpcRendererEvent, activity: Activity, canvasId: string) => callback(activity, canvasId)
     ipcRenderer.on('activity', receive)
     return () => ipcRenderer.removeListener('activity', receive)
+  },
+  onBuildDecisions(callback) {
+    const receive = (_event: IpcRendererEvent, update: BuildPublication) => callback(update)
+    ipcRenderer.on('build-decisions', receive)
+    return () => ipcRenderer.removeListener('build-decisions', receive)
   },
   onRunEnded(callback) {
     const receive = (_event: IpcRendererEvent, canvasId: string, dispatchId: string, error?: string) =>

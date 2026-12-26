@@ -184,6 +184,17 @@ export function useWorkspace(initial: DesktopSession) {
 
   useEffect(() => window.graphit.onPrompt?.(setPrompts), [])
 
+  useEffect(() => window.graphit.onBuildDecisions?.(event => {
+    const { canvasId, dispatchId } = event
+    const owner = active.current.get(canvasId)
+    if (!owner || (typeof owner === 'string' && owner !== dispatchId)) return
+    update(canvasId, doc => {
+      if (!doc.busy || (doc.run && doc.run.dispatchId !== dispatchId)) return doc
+      if ('graph' in event) return { ...doc, run: event }
+      return doc.run ? { ...doc, run: { ...doc.run, ...event } } : doc
+    })
+  }), [update])
+
   useEffect(() => window.graphit.onRunEnded?.((id, dispatchId, error) => {
     if (active.current.get(id) !== dispatchId) return
     active.current.delete(id)
@@ -251,9 +262,16 @@ export function useWorkspace(initial: DesktopSession) {
   function changeGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>) {
     if (doc.busy || doc.reviewing) return
     const progress = progressAfterEdit(doc.graph, graph, doc.progress)
+    let { run } = doc
+    if (run?.buildDecisions?.length) {
+      // A blocked child can have a decision without a worker checkpoint.
+      const children = run.buildDecisions.map(d => ({ nodeId: d.childId, status: 'running' as const }))
+      const valid = new Set(progressAfterEdit(doc.graph, graph, children).map(p => p.nodeId))
+      run = { ...run, buildDecisions: run.buildDecisions.filter(d => valid.has(d.childId)) }
+    }
     const lastInteractedAt = Date.now()
     update(doc.id, prev => ({
-      ...prev, ...history, graph, progress, activity: activityAfterEdit(graph, prev.activity), lastInteractedAt,
+      ...prev, ...history, graph, progress, run, activity: activityAfterEdit(graph, prev.activity), lastInteractedAt,
     }))
     warn('')
     saveGraph(graph, doc.id).catch(e => warn(message(e)))
@@ -281,11 +299,11 @@ export function useWorkspace(initial: DesktopSession) {
       const graph = { ...doc.graph, nodes }
       retained = progress
       update(id, prev => ({
-        ...prev, graph, progress, selection: null, showActivity: true, busy: true, stopping: false,
+        ...prev, graph, progress, run: undefined, selection: null, showActivity: true, busy: true, stopping: false,
       }))
       warn('')
-      await window.graphit.run(graph, id, mode, preferences)
-      update(id, prev => finishRun(prev, doc.graph))
+      const saved = await window.graphit.run(graph, id, mode, preferences)
+      update(id, prev => finishRun(saved ? { ...prev, run: saved } : prev, doc.graph))
     } catch (e) {
       // A rejected run can already have committed results. The invoke reply can
       // even arrive before progress, so also check for new saved attempts.
@@ -293,7 +311,7 @@ export function useWorkspace(initial: DesktopSession) {
         .then(library => library.canvases.find(canvas => canvas.id === id)).catch(() => undefined)
       const known = new Set(doc.usageAttempts?.map(attempt => attempt.attemptId))
       const newAttempt = saved?.run && saved.run.dispatchId !== doc.run?.dispatchId &&
-        saved.usageAttempts?.some(attempt => !known.has(attempt.attemptId))
+        (saved.run.buildDecisions || saved.usageAttempts?.some(attempt => !known.has(attempt.attemptId)))
       update(id, prev => {
         // No committed event means dispatch may have failed before saving local edits.
         const started = retained && (prev.progress !== retained || newAttempt)

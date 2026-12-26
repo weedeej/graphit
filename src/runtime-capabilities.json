@@ -1,5 +1,6 @@
 [
   "graphit_canvas_progress",
   "graphit_steer_node",
-  "graphit_propose_canvas"
+  "graphit_propose_canvas",
+  "graphit_build_decisions"
 ]

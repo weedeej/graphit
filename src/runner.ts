@@ -1,3 +1,4 @@
+import { agentBuildDecisions } from './agent-build-decisions'
 import { BuildNeeds, type BuildBackend, type BuildDecision } from './build-needs'
 import { stepReferences } from './canvas-mentions'
 import type { Live } from './codex'
@@ -58,8 +59,13 @@ export async function runGraph(
     if (mode === 'resume' && event.handoff && event.status !== 'completed') resumable.set(event.nodeId, event.handoff)
     else results.set(event.nodeId, event)
   }
+  let decisions: readonly BuildDecision[] = []
+  function publishBuildDecisions(next: BuildDecision[]) {
+    decisions = next
+    onBuildDecisions?.(next)
+  }
   const needs = pending.some(node => node.needs?.length)
-    ? new BuildNeeds(graph, pending, completed, AbortSignal.any([signal, dispatch.signal]), buildBackend, onBuildDecisions)
+    ? new BuildNeeds(graph, pending, completed, AbortSignal.any([signal, dispatch.signal]), buildBackend, publishBuildDecisions)
     : undefined
   if (needs) await needs.start()
   const ancestors = upstreamOf(order, parents)
@@ -97,16 +103,19 @@ export async function runGraph(
     let references: ReturnType<typeof nodeReferences> | undefined
     const parallelTasks = () => order.filter(({ id }) => id !== nodeId && !upstream.has(id) && !ancestors.get(id)!.has(nodeId))
       .map(({ id }) => ({ id, status: peerStatus(id) }))
+    // Snapshot selection never changes live access from explicit mentions.
+    const live = mentionContext?.live(nodeId, [...(node.mentions?.title ?? []), ...(node.mentions?.instruction ?? [])]) ?? {}
+    const readBuildDecisions = () => agentBuildDecisions(decisions, nodeId)
+    if (readBuildDecisions().length) live.buildDecisions = readBuildDecisions
     const prompt = () => JSON.stringify({
       graph: graph.title,
       currentNode: { id: nodeId, title: node.title, instruction: node.instruction },
       resultEvidence, graphPosition, references,
+      buildDecisions: live.buildDecisions?.(),
       otherUserNodes,
       parallelTasks: parallelTasks(),
       upstream: order.filter(({ id }) => upstream.has(id) && sendsOutput(node.context, id, inputs.has(id))).map(handoff),
     })
-    // Snapshot selection never changes live access from explicit mentions.
-    const live = mentionContext?.live(nodeId, [...(node.mentions?.title ?? []), ...(node.mentions?.instruction ?? [])]) ?? {}
     function ancestorOutput(id: string) {
       if (!upstream.has(id) || results.get(id)?.status !== 'completed') {
         throw new Error('Only completed ancestors of this task are available.')
@@ -136,6 +145,7 @@ export async function runGraph(
         if (upstream.size) live.ancestorOutput = ancestorOutput
         return {
           graphPosition, parallelTasks: parallelTasks(), references: stepReferences(references),
+          buildDecisions: live.buildDecisions?.(),
           resultEvidence,
         }
       },

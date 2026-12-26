@@ -6,6 +6,9 @@ import { resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { setImmediate as drain } from 'node:timers/promises'
+import type { AgentBuildDecision } from '../src/agent-build-decisions'
+import type { BuildBackend } from '../src/build-needs'
+import type { ChildNeed } from '../src/child-needs'
 import type { Live } from '../src/codex'
 import type { CodexResponder } from '../src/codex-request'
 import type { TaskPreference } from '../src/model-preferences'
@@ -34,6 +37,7 @@ const checkpoints: Progress[] = ['start', 'left', 'right', 'deeper', 'join'].map
 
 type Prompt = {
   currentNode: { id: string; title: string; instruction: string }
+  buildDecisions?: AgentBuildDecision[]
   resultEvidence?: ResultEvidence
   step?: { focus: string; summary: string }
   developerSteering?: string[]
@@ -52,6 +56,7 @@ type Turn = Prompt & {
   tools: string[]
   finish: (status?: string, output?: string) => void
   lookup: (nodeId: string) => Promise<ToolReply>
+  refreshBuilds: (args?: unknown) => Promise<ToolReply>
   handoff: (args: unknown) => Promise<ToolReply>
   patch: (file: ReturnType<typeof change>, options?: { status?: string; worker?: boolean }) => void
   requestPatch: (file: ReturnType<typeof change>) => Promise<unknown>
@@ -60,6 +65,7 @@ type Turn = Prompt & {
 // Hold each Codex turn open until the test returns its result. This exercises
 // concurrent work and joins without wall-clock thresholds or a real CLI.
 function harness(t: TestContext, canvas = graph, options: {
+  buildBackend?: BuildBackend
   checkpoint?: (event: Progress, attempt?: UsageAttempt) => void
   preferences?: TaskPreference[]
   resolveProvider?: ResolveProvider
@@ -121,6 +127,7 @@ function harness(t: TestContext, canvas = graph, options: {
           assert.ok(tools.includes('graphit_ancestor_output'))
           return call('graphit_ancestor_output', { nodeId })
         },
+        refreshBuilds: (args = {}) => call('graphit_build_decisions', args),
         handoff: args => call('graphit_handoff', args),
         patch(file, { status = 'completed', worker } = {}) {
           send({ method: 'item/completed', params: {
@@ -161,7 +168,7 @@ function harness(t: TestContext, canvas = graph, options: {
   const run = (mode: RunMode = 'run', progress: Progress[] = [], signal = controller.signal) =>
     runGraph(canvas, process.cwd(), options.checkpoint ?? (event => events.push(event)), signal,
       options.respond ?? (async () => assert.fail('Unexpected Codex request')), {
-        mode, progress, atomicCheckpoints: !!options.checkpoint,
+        mode, progress, atomicCheckpoints: !!options.checkpoint, buildBackend: options.buildBackend,
         preferences: options.preferences, resolveProvider: options.resolveProvider,
         onUsage: event => usage.push(event), onActivity: event => activity.push(event),
         mentionContext: {
@@ -189,6 +196,131 @@ const review: Graph = {
   ],
   edges: [{ source: 'check', target: 'report' }],
 }
+
+const previewBackend: BuildBackend = {
+  loaded: () => false,
+  async inspect() {
+    const target = { target: 'preview', inputKey: 'private-key', packaged: false }
+    return { target, verified: { ...target, capabilities: ['navigation'], path: 'private-path' } }
+  },
+  async build() { assert.fail('The preview is already verified') },
+}
+
+async function checkBuildContext(turn: Turn, expected: Omit<AgentBuildDecision, 'reason'>[]) {
+  assert.deepEqual(turn.buildDecisions?.map(({ reason, ...decision }) => decision), expected)
+  assert.doesNotMatch(turn.input.join('\n'), /private-key|private-path/)
+  const guidance = turn.input.slice(1).join('\n')
+  assert.match(guidance, /buildDecisions[^.]*informational/i)
+  assert.match(guidance, /scheduler[^.]*restart/i)
+  assert.ok(turn.tools.includes('graphit_build_decisions'))
+  const refreshed = await turn.refreshBuilds()
+  assert.equal(refreshed.success, true)
+  assert.deepEqual(JSON.parse(refreshed.contentItems[0].text), { buildDecisions: turn.buildDecisions })
+}
+
+test('build decisions at a join scope producer steps and show verified requirements when the child resumes', async t => {
+  const canvas = structuredClone(graph)
+  const preview: ChildNeed = {
+    kind: 'artifact', target: 'preview', producerIds: ['right', 'deeper'], reason: 'Inspect the combined preview.',
+  }
+  const navigation: ChildNeed = {
+    kind: 'runtime', target: 'navigation', producerIds: ['deeper'], reason: 'Exercise the new shortcuts.',
+  }
+  const source: ChildNeed = { kind: 'source', producerIds: ['right'], reason: 'Read the template changes.' }
+  const needs = [preview, navigation, source]
+  canvas.nodes.find(node => node.id === 'join')!.needs = needs
+  canvas.nodes.find(node => node.id === 'deeper')!.instruction = handoff.steps.join(' ')
+  canvas.edges.push({ source: 'left', target: 'join' })
+  let loaded = false
+  const { turns, history, events, run } = harness(t, canvas, {
+    buildBackend: { ...previewBackend, loaded: capability => loaded && capability === navigation.target },
+  })
+  const done = run('resume', [checkpoints[0]])
+  await drain()
+  const left = turns.get('left')!
+  assert.doesNotMatch(left.input.join('\n'), /buildDecisions|combined preview|new shortcuts|template changes/)
+  assert.ok(!left.tools.includes('graphit_build_decisions'))
+  assert.equal((await left.refreshBuilds()).success, false)
+  left.finish()
+  await drain()
+  const right = turns.get('right')!
+  const shared = { childId: 'join', need: preview, state: 'waiting' } as const
+  await checkBuildContext(right, [shared, { childId: 'join', need: source, state: 'satisfied' }])
+  assert.match(right.buildDecisions![0].reason, /verified artifact/i)
+  assert.match(right.buildDecisions![1].reason, /only source/i)
+  assert.doesNotMatch(right.input.join('\n'), /navigation|new shortcuts/)
+  assert.equal((await right.refreshBuilds({ nodeId: 'deeper' })).success, false)
+  const deeper = turns.get('deeper')!
+  const expected = [shared, { childId: 'join', need: navigation, state: 'anticipated' } as const]
+  await checkBuildContext(deeper, expected)
+  assert.match(deeper.buildDecisions![1].reason, /restart/i)
+  assert.ok((await deeper.handoff(handoff)).success)
+  right.finish()
+  deeper.finish()
+  for (const focus of handoff.steps) {
+    await drain()
+    const worker = turns.get('deeper')!
+    assert.equal(worker.step?.focus, focus)
+    await checkBuildContext(worker, expected)
+    assert.deepEqual(worker.buildDecisions, deeper.buildDecisions)
+    worker.finish()
+  }
+  await done
+  assert.ok(!turns.has('join'))
+
+  loaded = true
+  const beforeResume = history.length
+  const resumed = run('resume', [checkpoints[0], ...events])
+  await drain()
+  assert.deepEqual(history.slice(beforeResume).map(turn => turn.currentNode.id), ['join'])
+  const join = turns.get('join')!
+  await checkBuildContext(join, needs.map(need => ({ childId: 'join', need, state: 'satisfied' })))
+  assert.match(join.buildDecisions!.find(d => d.need.kind === 'runtime')!.reason, /running app/i)
+  join.finish()
+  await resumed
+})
+
+test('build decisions identify the verified requirement at child start and on fresh and resumed steps', async t => {
+  const canvas = structuredClone(review)
+  const preview: ChildNeed = {
+    kind: 'artifact', target: 'preview', producerIds: ['edit'], reason: 'Check the generated guide.',
+  }
+  canvas.nodes[0].needs = [preview]
+  canvas.nodes.unshift({ id: 'edit', title: 'Edit', instruction: 'Prepare the guide.', x: 0, y: 0 })
+  canvas.edges.unshift({ source: 'edit', target: 'check' })
+  const { turns, events, run } = harness(t, canvas, { buildBackend: previewBackend })
+  const stop = new AbortController()
+  const done = run('run', [], stop.signal)
+  await drain()
+  turns.get('edit')!.finish()
+  await drain()
+  const verified = { childId: 'check', need: preview, state: 'satisfied' } as const
+  const child = turns.get('check')!
+  await checkBuildContext(child, [verified])
+  assert.match(child.buildDecisions![0].reason, /verified artifact/i)
+  assert.ok((await child.handoff(handoff)).success)
+  child.finish()
+  await drain()
+  const guide = turns.get('check')!
+  assert.equal(guide.step?.focus, handoff.steps[0])
+  await checkBuildContext(guide, [verified])
+  guide.finish()
+  await drain()
+  stop.abort()
+  await done
+  const resumed = run('resume', [...events])
+  await drain()
+  const script = turns.get('check')!
+  assert.equal(script.step?.focus, handoff.steps[1])
+  await checkBuildContext(script, [verified])
+  script.finish()
+  await drain()
+  const report = turns.get('report')!
+  assert.equal(report.buildDecisions, undefined)
+  assert.ok(!report.tools.includes('graphit_build_decisions'))
+  report.finish()
+  await resumed
+})
 
 test('nodes and fresh handoff steps see only current pins as context', async t => {
   const pin: ProjectPin = {

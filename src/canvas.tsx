@@ -8,6 +8,8 @@ import {
   Check, Circle, CircleAlert, CircleQuestionMark, CircleStop, LoaderCircle, Maximize, Minus, Network, Play, Plus, Redo2, Undo2, Unlink2, X,
 } from 'lucide-react'
 import type { Edge, Graph, Progress, Step } from './shared'
+import type { BuildDecision } from './build-needs'
+import { connectionStatuses, ConnectionStatus, type WireStatus } from './connection-status'
 import { executionOrder, runPath, startNodeId } from './plan'
 import { arrangeGraph, width, height } from './layout'
 import { lastModelSettings } from './model-preferences'
@@ -36,7 +38,7 @@ export function Status({ event, rejected, waiting }: { event?: Progress; rejecte
 type TaskNode = Node<{
   step: Step; start: boolean; number?: number; blockedReason?: string; event?: Progress; waiting: boolean; dismiss?: () => void
 }, 'task'>
-type Wire = FlowEdge<{ remove: () => void }, 'wire'>
+type Wire = FlowEdge<{ remove: () => void; status?: WireStatus }, 'wire'>
 
 function taskTitle(step: Step, start: boolean) {
   return step.title.trim() || (start ? 'Start Node' : 'Untitled node')
@@ -78,10 +80,11 @@ function Connection({ selected, data, ...props }: EdgeProps<Wire>) {
   return (
     <>
       <BaseEdge id={props.id} path={path} style={props.style} markerEnd={props.markerEnd} />
+      {data?.status && <ConnectionStatus x={x} y={y} status={data.status} />}
       {selected && (
         <EdgeLabelRenderer>
           <button
-            className="disconnect nodrag nopan"
+            className={'disconnect nodrag nopan' + (data?.status ? ' with-status' : '')}
             style={{ transform: 'translate(-50%, -50%) translate(' + x + 'px,' + y + 'px)' }}
             aria-label="Remove connection" title="Remove connection"
             onClick={event => {
@@ -125,6 +128,7 @@ function fittedViewport(nodes: TaskNode[], w: number, h: number): Viewport {
 type Props = {
   projectId: string
   graph: Graph
+  buildDecisions?: BuildDecision[]
   events: Map<string, Progress>
   waiting: (nodeId: string) => boolean
   unread: ReadonlySet<string>
@@ -156,7 +160,7 @@ function ZoomControls({ onAdjust, onFit }: { onAdjust: () => void; onFit: () => 
   )
 }
 
-export function Canvas({ projectId, graph, events, waiting, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
+export function Canvas({ projectId, graph, buildDecisions, events, waiting, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
   initialViewport, onViewportChange, fitRequest }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const panelWidth = useStore(state => state.width)
@@ -197,6 +201,7 @@ export function Canvas({ projectId, graph, events, waiting, unread, dismissAddit
     domAttributes: waiting(step.id) ? { 'aria-description': waitingLabel }
       : step.pending || step.rejected ? { 'aria-description': step.pending ? 'Pending' : 'Rejected' } : undefined,
   }))
+  const statuses = useMemo(() => connectionStatuses(graph, numbers, buildDecisions), [graph, numbers, buildDecisions])
   const edges: Wire[] = graph.edges.map((edge) => {
     const selectable = tasks.has(edge.target)
     const disconnected = selectable && !numbers.has(edge.source)
@@ -208,7 +213,7 @@ export function Canvas({ projectId, graph, events, waiting, unread, dismissAddit
       : disconnected ? 'var(--outline)' : 'var(--wire)'
     return {
       ...edge, id: edge.source + ':' + edge.target, type: 'wire',
-      selected, selectable, focusable: selectable, animated: active, data: { remove },
+      selected, selectable, focusable: selectable, animated: active, data: { remove, status: statuses.get(edge) },
       style: { stroke: color, strokeWidth: selected || active ? 2.6 : 2, strokeDasharray: disconnected ? '5 5' : undefined },
       markerEnd: { type: MarkerType.ArrowClosed, color, markerUnits: 'userSpaceOnUse', width: 20, height: 20 },
     }

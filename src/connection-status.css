@@ -1,0 +1,45 @@
+/* Keep the hit target inside the edge, centered at the same Bezier point as its remove button. */
+.wire-status { width: 1px; height: 1px; overflow: visible; pointer-events: none; }
+.wire-marks { display: flex; gap: 4px; width: max-content; transform: translate(-50%, -50%); }
+button.disconnect.with-status { translate: 0 calc(100% + 6px); }
+.wire-mark {
+  pointer-events: auto;
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  color: var(--amber);
+  background: var(--attention);
+  box-shadow: var(--shadow);
+}
+.wire-mark:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.wire-mark.anticipated { background: var(--panel); color: var(--accent); }
+.wire-mark:is(.confirmed, .restarting) {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--panel);
+}
+.wire-mark.failed { background: var(--fail); color: var(--red); }
+.react-flow__edges .wire-mark svg { position: static; }
+.wire-mark.restarting svg { animation: spin 1s linear infinite reverse; }
+
+/* Render outside the scaled viewport so the text stays readable at any zoom. */
+.wire-tooltip {
+  position: fixed;
+  z-index: 9;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(300px, 100vw - 16px);
+  padding: 8px 12px;
+  border: 1px solid var(--outline);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.wire-tooltip strong { color: var(--ink); }

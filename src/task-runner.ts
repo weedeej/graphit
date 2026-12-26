@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { NodeRuntime } from './build-needs'
 import { runNode, type createChat, type Live } from './codex'
 import { redact } from './codex-activity'
 import type { CodexResponder } from './codex-request'
@@ -22,6 +23,7 @@ type Task = TaskCheckout & {
   // Stop queued work on a run failure without cancelling active siblings.
   dispatch?: AbortController
   recheckBuildNeeds?: () => Promise<boolean>
+  admitRuntime?: () => NodeRuntime | undefined | false
   respond: CodexResponder
   live?: Live
   resolveProvider?: ResolveProvider
@@ -95,7 +97,9 @@ export async function runTask(task: Task): Promise<Progress> {
       const ready = await task.recheckBuildNeeds()
       if (!ready || queued.aborted) return { nodeId, status: 'stopped' }
     }
-    return await executeTask(task, writes)
+    const runtime = task.admitRuntime?.()
+    if (runtime === false || queued.aborted) return { nodeId, status: 'stopped' }
+    return await executeTask(task, writes, runtime)
   } catch (error) {
     // A checkpoint write may throw. Cancel waiters before releasing their paths.
     dispatch?.abort()
@@ -107,9 +111,11 @@ export async function runTask(task: Task): Promise<Progress> {
 
 async function executeTask({
   node, workspace, prompt, signal, respond, live = {}, resolveProvider, onActivity, onUsage, checkpoint,
-  preferences, resume, chat: openChat, stepContext, dispatch, resultRevisions, verifyExperiment,
-}: Task, writes: Reservation): Promise<Progress> {
+  preferences, resume, chat: openChat, stepContext, dispatch, resultRevisions, verifyExperiment, admitRuntime,
+}: Task, writes: Reservation, runtime?: NodeRuntime): Promise<Progress> {
   const { id: nodeId, title, instruction } = node
+  // Pin the admitted worker for this node, including every fresh handoff thread.
+  const run = runtime ? runtime.runNode.bind(runtime) : runNode
   const readPins = live.projectPins
   if (readPins && node.context?.excludedPins?.length) {
     live.projectPins = () => selectedPins(readPins(), node.context)
@@ -134,6 +140,7 @@ async function executeTask({
   async function turn(input: Task['prompt'], settings: ModelSettings | undefined, usage: ReturnType<typeof startUsage>,
     hasMore: () => boolean) {
     let event: Progress
+    let invokingWorker = false
     try {
       // Let other admitted peers register their running checkpoints before
       // taking the prompt's snapshot. Conflicting waiters remain waiting.
@@ -151,9 +158,11 @@ async function executeTask({
       // Codex item IDs can repeat on each new thread, including within a single node.
       const activity: Task['onActivity'] = onActivity && (item =>
         onActivity({ ...item, id: usage.attemptId + ':' + item.id }))
+      invokingWorker = !!runtime
       event = chat && !live.step
         ? { nodeId, status: 'completed', output: await chat.send(input, settings, live, usage.update) }
-        : { nodeId, ...await runNode(workspace, input, signal, respond, activity, settings, live, resolveProvider, usage.update) }
+        : { nodeId, ...await run(workspace, input, signal, respond, activity, settings, live, resolveProvider, usage.update) }
+      invokingWorker = false
       // Keep handoff steps on the same reservation and record only the final
       // result's revision, before admitting another writer.
       if (resultRevisions && event.output && !signal.aborted && (event.status === 'failed' || !hasMore())) {
@@ -165,7 +174,10 @@ async function executeTask({
       writes.check()
       verifyExperiment?.()
     } catch (error) {
-      event = failed(error)
+      // A lost worker interrupts only its dependents. Provider errors on a
+      // healthy worker and failures in local checks still fail the task.
+      const lostWorker = invokingWorker && !signal.aborted && !dispatch?.signal.aborted && admitRuntime?.() !== runtime
+      event = lostWorker ? { nodeId, status: 'stopped' } : failed(error)
     }
     const attempt = usage.finish(event.status)
     // Quick Chat has no graph checkpoint to carry the final usage snapshot.
@@ -221,7 +233,7 @@ async function executeTask({
   live.step = true
   for (const [index, { focus, status }] of handoff.steps.entries()) {
     if (status === 'completed') continue
-    if (signal.aborted || dispatch?.signal.aborted) return publish(result('stopped'))
+    if (signal.aborted || dispatch?.signal.aborted || admitRuntime?.() !== runtime) return publish(result('stopped'))
     try {
       writes.check()
     } catch (error) {

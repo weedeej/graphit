@@ -15,6 +15,7 @@ const runtime = (target: string) => ({ ...artifact(target), kind: 'runtime' as c
 // A disposable desktop recipe reports only the inputs used by each target.
 // It never invokes the project's compiler, packaging script or release commands.
 const recipe = `
+import { existsSync } from 'node:fs'
 import { appendFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 const [flag, stage, target, reuse] = process.argv.slice(2)
@@ -44,6 +45,12 @@ if (reuse) {
   if (full) {
     inputs.push('src/index.html', '../graphit/assets/icon.svg')
     for (const path of ['index.html', 'icon.svg', 'icon.png']) await writeFile(join(dist, path), path)
+    if (existsSync('src/node-runtime.ts')) {
+      inputs.push('src/node-runtime.ts')
+      const registry = await readFile('src/runtime-capabilities.json', 'utf8')
+      const worker = await readFile('src/node-runtime.ts', 'utf8')
+      await writeFile(join(dist, 'node-runtime.cjs'), '// Graphit runtime capabilities: ' + registry + '\\n' + worker)
+    }
   }
 }
 if (target === 'Graphit.exe') {
@@ -214,4 +221,64 @@ test('a replacement must prove that the requested runtime capability was compile
   const { target } = await backend.inspect(need, signal)
   await assert.rejects(backend.build(target, signal), /runtime capabilities/)
   assert.equal((await backend.inspect(need, signal)).verified, undefined)
+})
+
+async function replacement(t: TestContext, capabilities = ['Preview', 'Compare'], editOnStartup = false) {
+  const setup = await fixture(t)
+  const marker = join(setup.root, 'launched')
+  const source = join(setup.root, 'src/node-runtime.ts')
+  await setup.write('src/node-runtime.ts', `
+    const { parentPort } = require('node:worker_threads')
+    const { writeFileSync } = require('node:fs')
+    writeFileSync(${JSON.stringify(marker)}, 'yes')
+    if (${editOnStartup}) writeFileSync(${JSON.stringify(source)}, 'changed during startup')
+    parentPort.on('message', () => parentPort.postMessage({ capabilities: ${JSON.stringify(capabilities)} }))
+  `)
+  await build(setup.backend, 'Graphit')
+  const { verified } = await setup.backend.inspect(runtime('Preview'), signal)
+  assert.ok(verified)
+  return { ...setup, verified, marker }
+}
+
+test('a desktop without a worker can serve artifacts but must be rebuilt once the worker becomes available', async t => {
+  const { backend, write } = await fixture(t)
+  const verified = await build(backend, 'Graphit')
+  await assert.rejects(backend.restart!(verified, ['Preview'], signal), /could not be verified/)
+  await write('src/node-runtime.ts', 'new entry')
+  const replacement = await build(backend, 'Graphit')
+  assert.ok(existsSync(join(replacement.path, 'node-runtime.cjs')))
+})
+
+test('only the locally inspected desktop can supply a worker for all requested capabilities', async t => {
+  const { backend, root, profile, verified, marker } = await replacement(t)
+  const foreign = desktopBuilds(dirname(root), root, profile)
+  await assert.rejects(foreign.restart!(verified, ['Preview'], signal), /recipe/)
+  await assert.rejects(backend.restart!(structuredClone(verified), ['Preview'], signal), /could not be verified/)
+  await assert.rejects(backend.restart!(verified, ['Preview', 'Missing'], signal), /could not be verified/)
+  await assert.rejects(backend.restart!(verified, ['Preview'], AbortSignal.abort()), { name: 'AbortError' })
+  assert.equal(existsSync(marker), false)
+  const worker = await backend.restart!(verified, ['Preview', 'Compare'], signal)
+  t.after(() => worker.close())
+  assert.ok(worker.loaded('Preview') && worker.loaded('Compare'))
+  assert.equal(backend.loaded('Preview'), false)
+  assert.equal(await readFile(join(root, 'requests'), 'utf8'), 'Graphit\n')
+})
+
+test('changes to either build inputs or worker bytes block launch after inspection', async t => {
+  const { backend, verified, write, marker } = await replacement(t)
+  await write('src/shared.ts', 'changed')
+  await assert.rejects(backend.restart!(verified, ['Preview'], signal), /could not be verified/)
+  await write('src/shared.ts', 'src/shared.ts')
+  const worker = join(verified.path, 'node-runtime.cjs')
+  await writeFile(worker, (await readFile(worker, 'utf8')) + '\n// modified')
+  await assert.rejects(backend.restart!(verified, ['Preview'], signal), /could not be verified/)
+  assert.equal(existsSync(marker), false)
+})
+
+test('a new worker must demonstrate every required capability and retain current inputs through startup', async t => {
+  const partial = await replacement(t, ['Preview'])
+  await assert.rejects(partial.backend.restart!(partial.verified, ['Preview', 'Compare'], signal), /lacks a required capability/)
+  const changed = await replacement(t, ['Preview'], true)
+  await assert.rejects(changed.backend.restart!(changed.verified, ['Preview'], signal), /could not be verified/)
+  assert.equal(existsSync(changed.marker), true)
 })

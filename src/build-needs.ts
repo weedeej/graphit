@@ -4,10 +4,16 @@ import type { Graph, Step } from './shared'
 type OutputNeed = Exclude<ChildNeed, { kind: 'source' }>
 export type BuildTarget = { target: string; inputKey: string; packaged: boolean }
 export type VerifiedBuild = BuildTarget & { path: string; capabilities: string[] }
+export type NodeRuntime = {
+  loaded: (capability: string) => boolean
+  runNode: typeof import('./codex').runNode
+  close: () => void
+}
 export type BuildBackend = {
   loaded: (capability: string) => boolean
   inspect: (need: OutputNeed, signal: AbortSignal) => Promise<{ target: BuildTarget; verified?: VerifiedBuild }>
   build: (target: BuildTarget, signal: AbortSignal) => Promise<void>
+  restart?: (build: VerifiedBuild, required: string[], signal: AbortSignal) => Promise<NodeRuntime>
 }
 
 // Only explicit, user-facing diagnostics can be shared with the canvas and agents.
@@ -15,7 +21,7 @@ export class BuildError extends Error {}
 
 type Request = { childId: string; need: ChildNeed }
 export type BuildDecision = Request & {
-  state: 'waiting' | 'build' | 'building' | 'anticipated' | 'confirmed' | 'satisfied' | 'failed'
+  state: 'waiting' | 'build' | 'building' | 'anticipated' | 'confirmed' | 'restarting' | 'satisfied' | 'failed'
   reason: string
   build?: VerifiedBuild
 }
@@ -39,8 +45,14 @@ function key({ target, inputKey, packaged }: BuildTarget) {
   return JSON.stringify([target, inputKey, packaged])
 }
 
+function runtimeKey(build: VerifiedBuild) {
+  return JSON.stringify([build.target, build.inputKey, build.packaged, build.path])
+}
+
 type Check = Omit<BuildDecision, keyof Request> & { target?: BuildTarget }
 type Job = { result: Promise<void>; finished?: number }
+type Batch = { checks: AbortController; builds: Promise<void>[] }
+type Restart = { result: Promise<NodeRuntime>; runtime?: NodeRuntime }
 const loaded: Check = { state: 'satisfied', reason: 'The running app already has this capability. No restart needed.' }
 
 function failure(error: unknown, reason: string): Check {
@@ -51,6 +63,8 @@ export class BuildNeeds {
   private readonly requests: Request[]
   private readonly decisions = new Map<Request, BuildDecision>()
   private readonly jobs = new Map<string, Job>()
+  private readonly restarts = new Map<string, Restart>()
+  private readonly selected = new Map<string, NodeRuntime>()
   private generation = 0
 
   constructor(
@@ -65,20 +79,22 @@ export class BuildNeeds {
     return need.producerIds.every(id => this.completed.has(id))
   }
 
-  private async inspect(need: ChildNeed, expected?: BuildTarget): Promise<Check> {
+  private async inspect(need: ChildNeed, expected?: BuildTarget,
+    { replacement = false, signal = this.signal } = {}): Promise<Check> {
     if (need.kind === 'source') return { state: 'satisfied', reason: 'Only source is required. No build needed.' }
-    const { backend, signal } = this
+    const { backend } = this
     if (!backend) return { state: 'failed', reason: 'No build provider is available for this workspace.' }
     const pending = !this.producersReady(need)
     try {
-      if (need.kind === 'runtime') {
+      if (need.kind === 'runtime' && !replacement) {
         if (backend.loaded(need.target)) return loaded
         if (pending) return {
           state: 'anticipated', reason: 'This capability is missing. A restart is expected after the producers finish.',
         }
       }
       const { target, verified } = await backend.inspect(need, signal)
-      if (need.kind === 'runtime' && backend.loaded(need.target)) return loaded
+      signal.throwIfAborted()
+      if (need.kind === 'runtime' && !replacement && backend.loaded(need.target)) return loaded
       if (!validTarget(target)) return { state: 'failed', reason: 'The build target could not be identified.' }
       if (expected && key(target) !== key(expected)) {
         return { state: 'failed', reason: 'The target or its inputs changed during the build.' }
@@ -125,7 +141,12 @@ export class BuildNeeds {
   }
 
   private emit() {
-    if (!this.signal.aborted && this.decisions.size) this.publish?.([...this.decisions.values()])
+    if (this.signal.aborted || !this.decisions.size) return
+    try {
+      this.publish?.(structuredClone([...this.decisions.values()]))
+    } catch {
+      throw new BuildError('Unable to save and publish the build decisions.')
+    }
   }
 
   async start() {
@@ -152,45 +173,178 @@ export class BuildNeeds {
     job.finished = ++this.generation
   }
 
-  private async prepare(request: Request): Promise<Check> {
+  private async prepare(request: Request, batch: Batch): Promise<Check> {
     const { need } = request
+    const signal = AbortSignal.any([this.signal, batch.checks.signal])
     const inspectedAt = this.generation
-    const check = await this.inspect(need)
-    if (!check.target || !this.producersReady(need) || this.signal.aborted) return check
+    const check = await this.inspect(need, undefined, { signal })
+    if (!check.target || !this.producersReady(need) || signal.aborted) return check
     this.record(request, { state: 'building', reason: 'Building and verifying the requested target.' })
-    this.emit()
-    if (this.signal.aborted) return check
     try {
-      await this.build(check.target, inspectedAt)
+      this.emit()
+    } catch (error) {
+      // Stop this child's inspections before they can schedule more work.
+      // Drain only builds already requested, which other branches may share.
+      batch.checks.abort()
+      await Promise.allSettled(batch.builds)
+      throw error
+    }
+    if (signal.aborted) return check
+    try {
+      const build = this.build(check.target, inspectedAt)
+      batch.builds.push(build)
+      await build
     } catch (error) {
       return failure(error, 'The requested build failed.')
     }
-    if (this.signal.aborted) return check
-    return this.inspect(need, check.target)
+    if (signal.aborted) return check
+    return this.inspect(need, check.target, { signal })
+  }
+
+  private async verify(requests: Request[]) {
+    const batch: Batch = { checks: new AbortController(), builds: [] }
+    const checks = await Promise.all(requests.map(request => this.prepare(request, batch)))
+    if (this.signal.aborted) return
+    // Another build may have displaced a capability. Prepare its replacement
+    // before the final verification pass, which can also catch stale artifacts.
+    if (requests.filter(({ need }) => need.kind !== 'source').length > 1) {
+      await Promise.all(requests.map(async (request, i) => {
+        if (request.need.kind === 'runtime' && checks[i].state === 'satisfied') {
+          checks[i] = await this.prepare(request, batch)
+        }
+      }))
+      if (this.signal.aborted) return
+      await Promise.all(requests.map(async ({ need }, i) => {
+        const { build } = checks[i]
+        if (build) checks[i] = await this.inspect(need, build)
+      }))
+      if (this.signal.aborted) return
+    }
+    return checks
+  }
+
+  private block(requests: Request[], error: unknown): false {
+    if (this.signal.aborted) return false
+    const failed = failure(error, 'The replacement runtime could not be started or verified. Resume to try again.')
+    for (const request of requests) {
+      if (request.need.kind === 'runtime' || this.decisions.get(request)?.state === 'building') this.record(request, failed)
+    }
+    this.emit()
+    return false
+  }
+
+  // A child must run on one runtime providing its entire set of capabilities.
+  // Share the launch by immutable output, but verify every consumer separately.
+  private async handoff(requests: Request[], build: VerifiedBuild) {
+    const required = [...new Set(requests.flatMap(({ need }) => need.kind === 'runtime' ? [need.target] : []))]
+    const id = runtimeKey(build)
+    const confirmed = requests.filter(request => this.decisions.get(request)?.state === 'confirmed')
+    let job = this.restarts.get(id)
+    const stillNeeded = () => {
+      this.emit()
+      this.signal.throwIfAborted()
+      if (!required.every(name => this.backend!.loaded(name))) return true
+      for (const request of requests) if (request.need.kind === 'runtime') this.record(request, loaded)
+      return false
+    }
+    if (!job?.runtime && !stillNeeded()) return
+    if (!required.every(name => build.capabilities.includes(name)) ||
+      confirmed.some(request => runtimeKey(this.decisions.get(request)!.build!) !== id)) {
+      throw new BuildError('No single verified replacement provides all required capabilities.')
+    }
+    if (!job?.runtime) {
+      for (const request of confirmed) {
+        this.record(request, { state: 'restarting', reason: 'Starting the verified replacement runtime.', build })
+      }
+      if (!stillNeeded()) return
+    }
+    if (!job) {
+      const launch = async () => this.backend!.restart!(build, required, this.signal)
+      job = { result: launch() }
+      this.restarts.set(id, job)
+    }
+    const runtime = await job.result
+    job.runtime = runtime
+    this.signal.throwIfAborted()
+
+    // Inputs and artifacts may have changed while the replacement started.
+    const checks = await Promise.all(requests.map(async request => {
+      const expected = this.decisions.get(request)?.build
+      if (expected) return this.inspect(request.need, expected, { replacement: true })
+    }))
+    this.signal.throwIfAborted()
+    requests.forEach((request, i) => {
+      if (request.need.kind === 'artifact' && checks[i]) this.record(request, checks[i])
+    })
+    if (checks.some((check, i) => {
+      if (!check) return false
+      if (requests[i].need.kind === 'artifact') return check.state !== 'satisfied'
+      const { build } = check
+      return !build || runtimeKey(build) !== id || !required.every(name => build.capabilities.includes(name))
+    })) throw new BuildError('The required build could not be verified after the restart.')
+    if (!required.every(name => runtime.loaded(name))) {
+      throw new BuildError('The replacement runtime does not provide all required capabilities.')
+    }
+    for (const request of requests) {
+      if (request.need.kind === 'runtime') {
+        this.record(request, { state: 'satisfied', reason: 'The replacement runtime provides this capability.' })
+      }
+    }
+    return runtime
   }
 
   async ready(childId: string) {
     if (this.signal.aborted) return false
     const requests = this.requests.filter(request => request.childId === childId)
     if (!requests.length) return true
-    const checks = await Promise.all(requests.map(request => this.prepare(request)))
-    if (this.signal.aborted) return false
-    // Another build may have displaced a capability. Prepare its replacement
-    // before the final verification pass, which can also catch stale artifacts.
-    if (requests.filter(({ need }) => need.kind !== 'source').length > 1) {
-      await Promise.all(requests.map(async (request, i) => {
-        if (request.need.kind === 'runtime' && checks[i].state === 'satisfied') checks[i] = await this.prepare(request)
-      }))
-      if (this.signal.aborted) return false
-      await Promise.all(requests.map(async ({ need }, i) => {
-        const { build } = checks[i]
-        if (build) checks[i] = await this.inspect(need, build)
-      }))
-      if (this.signal.aborted) return false
+    this.selected.delete(childId)
+    try {
+      const checks = await this.verify(requests)
+      if (!checks || this.signal.aborted) return false
+      requests.forEach((request, i) => this.record(request, this.checkLive(request.need, checks[i])))
+      const decisions = requests.map(request => this.decisions.get(request)!)
+      const replacement = decisions.find(d => d.state === 'confirmed')?.build
+      const ready = decisions.every(d => this.producersReady(d.need) &&
+        (d.state === 'satisfied' || d.state === 'confirmed'))
+      const runtime = ready && replacement && this.backend?.restart
+        ? await this.handoff(requests, replacement) : undefined
+      this.emit()
+      if (this.signal.aborted || !ready || requests.some(request => this.decisions.get(request)?.state !== 'satisfied')) {
+        return false
+      }
+      if (runtime) this.selected.set(childId, runtime)
+      return true
+    } catch (error) {
+      if (!this.backend?.restart || !requests.some(request => request.need.kind === 'runtime')) throw error
+      return this.block(requests, error)
     }
-    requests.forEach((request, i) => this.record(request, this.checkLive(request.need, checks[i])))
-    this.emit()
-    return !this.signal.aborted && requests.every(request =>
-      this.producersReady(request.need) && this.decisions.get(request)?.state === 'satisfied')
+  }
+
+  // Check synchronously at the dispatch boundary, including after a write wait.
+  // Undefined selects the built-in runner. False leaves the checkpoint untouched.
+  admit(childId: string): NodeRuntime | undefined | false {
+    const requests = this.requests.filter(request => request.childId === childId)
+    if (this.signal.aborted || requests.some(request => !this.producersReady(request.need) ||
+      this.decisions.get(request)?.state !== 'satisfied')) return false
+    const runtime = this.selected.get(childId)
+    try {
+      for (const { need } of requests) {
+        if (need.kind === 'runtime' && !(runtime ?? this.backend)?.loaded(need.target)) {
+          throw new BuildError('The runtime lost a required capability. Resume to check again.')
+        }
+      }
+      return runtime
+    } catch (error) {
+      return this.block(requests, error)
+    }
+  }
+
+  // The runner disposes only after all in-flight nodes have settled.
+  dispose() {
+    this.selected.clear()
+    for (const { runtime } of this.restarts.values()) {
+      try { runtime?.close() } catch { /* Do not lose checkpoints on teardown. */ }
+    }
+    this.restarts.clear()
   }
 }

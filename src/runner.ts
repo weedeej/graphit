@@ -67,7 +67,6 @@ export async function runGraph(
   const needs = pending.some(node => node.needs?.length)
     ? new BuildNeeds(graph, pending, completed, AbortSignal.any([signal, dispatch.signal]), buildBackend, publishBuildDecisions)
     : undefined
-  if (needs) await needs.start()
   const ancestors = upstreamOf(order, parents)
 
   // Siblings can reach their next tasks at different times. Include all peers
@@ -88,6 +87,7 @@ export async function runGraph(
     // Let siblings share a build before taking any of the child's write paths.
     const buildsReady = needs && node.needs?.length ? () => needs.ready(nodeId) : undefined
     if (buildsReady && !(await buildsReady())) return
+    const admitRuntime = needs && node.needs?.some(need => need.kind === 'runtime') ? () => needs.admit(nodeId) : undefined
     const otherUserNodes = userNodes.filter(step => step.id !== nodeId)
     const siblings: string[] = []
     const children: string[] = []
@@ -126,7 +126,7 @@ export async function runGraph(
     const resume = resumable.get(nodeId)
     await runTask({
       node, workspace, prompt, signal, respond, live, onUsage, preferences, resume,
-      recheckBuildNeeds: buildsReady,
+      recheckBuildNeeds: buildsReady, admitRuntime,
       resultRevisions, verifyExperiment,
       onActivity: onActivity && (activity => onActivity({ ...activity, nodeId })),
       resolveProvider: boundProvider(resolveProvider), dispatch,
@@ -154,14 +154,19 @@ export async function runGraph(
 
   // Scope and build checks block dependent paths only. Other failures stop new dispatch
   // without abandoning any in-flight sibling or its checkpoint.
-  const jobs = new Map<string, Promise<void>>()
-  for (const node of pending) {
-    const inputs = [...parents.get(node.id)!].map(parent => jobs.get(parent))
-    jobs.set(node.id, Promise.all(inputs).then(() => execute(node)).catch(error => {
-      dispatch.abort()
-      throw error
-    }))
+  try {
+    if (needs) await needs.start()
+    const jobs = new Map<string, Promise<void>>()
+    for (const node of pending) {
+      const inputs = [...parents.get(node.id)!].map(parent => jobs.get(parent))
+      jobs.set(node.id, Promise.all(inputs).then(() => execute(node)).catch(error => {
+        dispatch.abort()
+        throw error
+      }))
+    }
+    const settled = await Promise.allSettled(jobs.values())
+    for (const job of settled) if (job.status === 'rejected') throw job.reason
+  } finally {
+    needs?.dispose()
   }
-  const settled = await Promise.allSettled(jobs.values())
-  for (const job of settled) if (job.status === 'rejected') throw job.reason
 }

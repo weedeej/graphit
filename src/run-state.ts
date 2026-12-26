@@ -72,6 +72,7 @@ export function validBuildDecisions(run: RunState, decisions: BuildDecision[]) {
       (d.build !== undefined && !validVerifiedBuild(d.build))) return false
     const ready = d.need.producerIds.every(id => tasks.get(id) === 'completed')
     switch (d.state) {
+      case 'restarting':
       case 'confirmed': return ready && d.need.kind === 'runtime' && !!d.build?.capabilities.includes(d.need.target)
       case 'satisfied': return d.need.kind === 'artifact' ? ready && !!d.build : !d.build
       case 'anticipated': return d.need.kind === 'runtime' && !d.build
@@ -225,13 +226,31 @@ export function settleRun(run: RunState, stop: boolean): RunState {
   const scheduled = run.nodes.filter(node => retry === undefined || node.nodeId === retry)
   const complete = scheduled.every(node => node.status === 'completed')
   const failed = scheduled.some(node => node.status === 'failed')
+  const waiting = new Set(run.buildDecisions?.filter(d =>
+    d.need.kind === 'runtime' && d.state !== 'satisfied').map(d => d.childId))
+  const buildDecisions = stop ? [] : run.buildDecisions?.flatMap<BuildDecision>(decision => {
+    const { childId, need, state } = decision
+    // A launch in flight at shutdown is neither a live runtime nor permission
+    // to start another. An explicit resume will verify current inputs afresh.
+    if (state === 'restarting') return [{
+      childId, need, state: 'failed', reason: 'The runtime restart was interrupted. Resume to check again.',
+    }]
+    return state === 'confirmed' || state === 'satisfied' || state === 'failed' ? [decision] : []
+  })
   return {
     ...run,
     status: stop ? 'stopped' : complete ? 'completed' : failed ? 'failed' : 'interrupted',
     pendingDecisions: stop ? [] : run.pendingDecisions,
-    ...(run.buildDecisions && { buildDecisions: stop ? [] : run.buildDecisions.filter(d =>
-      d.state === 'confirmed' || d.state === 'satisfied' || d.state === 'failed') }),
-    nodes: run.nodes.map(node => node.status === 'running' ||
-      (stop && (node.status === 'ready' || node.status === 'waiting')) ? { ...node, status: 'stopped' } : node),
+    ...(run.buildDecisions && { buildDecisions }),
+    nodes: run.nodes.map(node => {
+      if (!stop && waiting.has(node.nodeId) &&
+        (node.status === 'ready' || node.status === 'running' || node.status === 'stopped')) {
+        return { ...node, status: 'waiting' }
+      }
+      if (node.status === 'running' || (stop && (node.status === 'ready' || node.status === 'waiting'))) {
+        return { ...node, status: 'stopped' }
+      }
+      return node
+    }),
   }
 }

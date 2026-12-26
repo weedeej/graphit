@@ -26,7 +26,7 @@ if (reuse) {
 } else {
   await mkdir(outdir, { recursive: !staging })
   if (desktop) await copyAssets()
-  const entries = ['main', 'preload'].filter(name => desktop || target === name + '.cjs')
+  const entries = ['main', 'preload', 'node-runtime'].filter(name => desktop || target === name + '.cjs')
   if (entries.length) await buildNode(entries)
   if (desktop || target === 'renderer.js') {
     await bundle({
@@ -87,7 +87,7 @@ async function buildNode(entries) {
     }],
   })
   for (const file of outputFiles) {
-    if (basename(file.path) === 'main.cjs') {
+    if (['main.cjs', 'node-runtime.cjs'].includes(basename(file.path))) {
       if (!Array.isArray(capabilities) || !capabilities.every(name => typeof name === 'string')) {
         throw new Error('Missing or invalid bundled Graphit runtime capabilities.')
       }

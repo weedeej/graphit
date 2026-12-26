@@ -1,14 +1,17 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { createReadStream, existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, realpath, rename, writeFile } from 'node:fs/promises'
 import { basename, join, relative } from 'node:path'
-import { promisify } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 import { BuildError, type BuildBackend, type BuildTarget, type VerifiedBuild } from './build-needs'
 import runtimeCapabilities from './runtime-capabilities.json'
+import { startRuntime } from './runtime-host'
 
 const execute = promisify(execFile)
 const registry = 'src/runtime-capabilities.json'
+const runtimeEntry = 'src/node-runtime.ts'
+const runtimeBundle = 'node-runtime.cjs'
 const desktop = 'Graphit'
 const executable = 'Graphit.exe'
 const targets = [desktop, executable, 'main.cjs', 'preload.cjs', 'renderer.js']
@@ -50,9 +53,12 @@ async function files(root: string) {
   return names.sort()
 }
 
-function fixedInputs(target: string) {
+function fixedInputs(root: string, target: string) {
   const paths = [...shared]
-  if (target === desktop || target === executable) paths.push(icon, 'src/index.html')
+  if (target === desktop || target === executable) {
+    paths.push(icon, 'src/index.html')
+    if (existsSync(join(root, runtimeEntry))) paths.push(runtimeEntry)
+  }
   if (target === executable) paths.push('scripts/package.mjs')
   if (target !== 'renderer.js' && target !== 'preload.cjs') paths.push('src/main.ts', registry)
   if (target !== 'main.cjs' && target !== 'renderer.js') paths.push('src/preload.ts')
@@ -65,7 +71,7 @@ type Snapshot = { key: string; hashes: Map<string, string> }
 // The first build discovers its dependency graph. Capture candidate files before
 // it starts, then compare only those that esbuild actually used.
 async function snapshot(root: string, target: string, signal: AbortSignal, paths?: string[]): Promise<Snapshot> {
-  const required = fixedInputs(target)
+  const required = fixedInputs(root, target)
   if (!paths) {
     paths = [...new Set([...required, ...(await files(join(root, 'src'))).map(path => 'src/' + path)])].sort()
   } else if (!Array.isArray(paths) || required.some(path => !paths?.includes(path)) ||
@@ -84,20 +90,18 @@ function layout(stage: string, target: string) {
   return { dist, app, output: target === executable ? app : dist }
 }
 
-async function verifyOutputs(root: string, stage: string, target: string, signal: AbortSignal) {
+async function verifyOutputs(root: string, stage: string, target: string, paths: string[], signal: AbortSignal) {
   const { output, dist, app } = layout(stage, target)
   const full = target === desktop || target === executable
   const expected = full
     ? ['main.cjs', 'preload.cjs', 'renderer.js', 'renderer.css', 'index.html', 'icon.svg', 'icon.png']
     : target === 'renderer.js' ? ['renderer.js', 'renderer.css'] : [target]
   const required = new Set(expected.map(path => join(dist, path)))
+  const main = join(dist, 'main.cjs')
+  const worker = join(dist, runtimeBundle)
+  if (full && paths.includes(runtimeEntry)) required.add(worker)
   const capabilities = full || target === 'main.cjs' ? await readCapabilities(root) : []
-  if (full || target === 'main.cjs') {
-    const main = await readFile(join(dist, 'main.cjs'), 'utf8')
-    if (!main.startsWith('// Graphit runtime capabilities: ' + JSON.stringify(capabilities) + '\n')) {
-      throw new BuildError('The built Graphit runtime capabilities do not match the source registry.')
-    }
-  }
+  let code: string | undefined
   if (target === executable) {
     required.add(join(app, executable))
     required.add(join(app, 'THIRD-PARTY-NOTICES.txt'))
@@ -111,6 +115,20 @@ async function verifyOutputs(root: string, stage: string, target: string, signal
   const hashes = []
   for (const path of await files(output)) {
     const file = join(output, path)
+    if (file === main || file === worker) {
+      if (!required.has(file)) throw new BuildError('The Graphit runtime has no matching build input.')
+      // Check the header and digest on the very bytes that will run. Never
+      // reopen an on-disk script by path after verification.
+      const bytes = await readFile(file, { signal })
+      const text = bytes.toString('utf8')
+      if (!text.startsWith('// Graphit runtime capabilities: ' + JSON.stringify(capabilities) + '\n')) {
+        throw new BuildError('The built Graphit runtime capabilities do not match the source registry.')
+      }
+      if (file === worker) code = text
+      hashes.push([path, hash(bytes)])
+      required.delete(file)
+      continue
+    }
     const digest = createHash('sha256')
     const stream = createReadStream(file, { signal })
     for await (const chunk of stream) digest.update(chunk)
@@ -122,7 +140,7 @@ async function verifyOutputs(root: string, stage: string, target: string, signal
   const bundle = target === executable
     ? hashes.filter(([path]) => path.startsWith(appDist)).map(([path, digest]) => [path.slice(appDist.length), digest])
     : hashes
-  return { capabilities, outputs: hash(JSON.stringify(hashes)), bundle: hash(JSON.stringify(bundle)) }
+  return { capabilities, code, outputs: hash(JSON.stringify(hashes)), bundle: hash(JSON.stringify(bundle)) }
 }
 
 type Evidence = { directory: string; inputKey: string; paths: string[]; inputs: string; outputs: string }
@@ -136,24 +154,26 @@ async function verified(root: string, cache: string, target: string, signal: Abo
     if (relative(stage, await realpath(stage)) || !Array.isArray(record.paths)) return
     const paths = JSON.parse(await readFile(join(stage, 'inputs.json'), 'utf8'))
     if (JSON.stringify(paths) !== JSON.stringify(record.paths)) return
-    const { capabilities, outputs } = await verifyOutputs(root, stage, target, signal)
+    const { capabilities, outputs, code } = await verifyOutputs(root, stage, target, record.paths, signal)
     if (outputs !== record.outputs || (await snapshot(root, target, signal, record.paths)).key !== record.inputs) return
-    return { stage, capabilities, outputs, paths: record.paths, inputKey: record.inputKey }
+    const proof = hash(JSON.stringify(record))
+    return { stage, capabilities, outputs, code, paths: record.paths, inputKey: record.inputKey, proof }
   } catch {
     signal.throwIfAborted()
     // Missing, incomplete, changed or unreadable evidence cannot authorize reuse.
   }
 }
 
-async function lookup(root: string, cache: string, target: string, signal: AbortSignal): Promise<VerifiedBuild | undefined> {
+async function lookup(root: string, cache: string, target: string, signal: AbortSignal) {
   const candidates = target === executable ? [target] : target === desktop ? [target, executable] : [target, desktop, executable]
   for (const candidate of candidates) {
     const match = await verified(root, cache, candidate, signal)
     if (!match) continue
     const { app, dist } = layout(match.stage, candidate)
     const path = target === executable ? join(app, executable) : target === desktop ? dist : join(dist, target)
-    return { target, packaged: target === executable, inputKey: match.inputKey, path,
+    const build: VerifiedBuild = { target, packaged: target === executable, inputKey: match.inputKey, path,
       capabilities: target === desktop || target === executable || target === 'main.cjs' ? match.capabilities : [] }
+    return { build, proof: match.proof, code: match.code }
   }
 }
 
@@ -174,7 +194,7 @@ async function build(root: string, cache: string, target: string, before: Snapsh
     cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, signal,
   })
   const paths: string[] = JSON.parse(await readFile(join(stage, 'inputs.json'), 'utf8'))
-  const { outputs, bundle } = await verifyOutputs(root, stage, target, signal)
+  const { outputs, bundle } = await verifyOutputs(root, stage, target, paths, signal)
   const after = await snapshot(root, target, signal, paths)
   if (reuse && (bundle !== reuse.outputs || reuse.paths.some(path => !after.hashes.has(path)))) {
     throw new BuildError('The packaged files do not match the verified Graphit desktop.')
@@ -226,6 +246,22 @@ async function share(root: string, cache: string, target: string, before: Snapsh
 export function desktopBuilds(folder: string, root: string, userData: string): BuildBackend {
   const cache = join(userData, 'intermediate-builds', hash(root))
   const pending = new WeakMap<BuildTarget, Snapshot>()
+  // A published decision describes a build, but only a fresh local inspection
+  // can authorize execution. Pin its evidence even if the cache is rewritten.
+  const inspected = new WeakMap<VerifiedBuild, string>()
+
+  async function verifyRuntime(build: VerifiedBuild, required: string[], signal: AbortSignal) {
+    signal.throwIfAborted()
+    await checkWorkspace(folder, root)
+    const match = await lookup(root, cache, desktop, signal)
+    signal.throwIfAborted()
+    if (!match?.code || inspected.get(build) !== match.proof || !isDeepStrictEqual(build, match.build) ||
+      !required.length || required.some(name => !match.build.capabilities.includes(name))) {
+      throw new BuildError('The Graphit runtime could not be verified for the requested capabilities.')
+    }
+    return match.code
+  }
+
   return {
     loaded: capability => runtimeCapabilities.includes(capability),
     async inspect(need, signal) {
@@ -236,9 +272,13 @@ export function desktopBuilds(folder: string, root: string, userData: string): B
       if (need.kind === 'runtime' && !(await readCapabilities(root)).includes(need.target)) {
         throw new BuildError('The requested capability is missing from the Graphit source registry.')
       }
-      const verified = await lookup(root, cache, target, signal)
+      const match = await lookup(root, cache, target, signal)
       const packaged = target === executable
-      if (verified) return { target: { target, inputKey: verified.inputKey, packaged }, verified }
+      if (match) {
+        const verified = match.build
+        if (target === desktop && match.code) inspected.set(verified, match.proof)
+        return { target: { target, inputKey: verified.inputKey, packaged }, verified }
+      }
       const before = await snapshot(root, target, signal)
       const request = { target, inputKey: before.key, packaged }
       pending.set(request, before)
@@ -251,6 +291,21 @@ export function desktopBuilds(folder: string, root: string, userData: string): B
       const before = pending.get(request) ?? await snapshot(root, request.target, signal)
       if (before.key !== request.inputKey) throw new BuildError('The Graphit build inputs changed.')
       await share(root, cache, request.target, before, signal)
+    },
+    async restart(build, required, signal) {
+      const names = [...required]
+      const code = await verifyRuntime(build, names, signal)
+      const runtime = await startRuntime(code, signal)
+      try {
+        await verifyRuntime(build, names, signal)
+        if (!names.every(name => runtime.loaded(name))) {
+          throw new BuildError('The replacement Graphit runtime lacks a required capability.')
+        }
+        return runtime
+      } catch (error) {
+        runtime.close()
+        throw error
+      }
     },
   }
 }

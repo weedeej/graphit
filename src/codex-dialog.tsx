@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { Square } from 'lucide-react'
 import type { CodexField } from './codex-request'
 import type { PromptRequest } from './shared'
@@ -43,7 +43,7 @@ function Field({ field, name }: { field: CodexField; name: string }) {
             <datalist id={list}>{choices}</datalist>
           </>
         ) : (
-          <input {...attrs} type={type} min={field.min} max={field.max}
+          <input {...attrs} type={type} min={field.min} max={field.max} autoComplete={type === 'password' ? 'new-password' : undefined}
             step={field.integer ? 1 : 'any'} minLength={minLength} maxLength={maxLength} />
         )}
     </label>
@@ -72,20 +72,14 @@ function readFields(form: HTMLFormElement, fields: CodexField[]) {
   }))
 }
 
-type DialogProps = { request: PromptRequest; stop: () => void; stopping: boolean }
+type PromptProps = { request: PromptRequest; stop: () => void; stopping: boolean }
 
-export function CodexDialog({ request, stop, stopping }: DialogProps) {
+export function CodexPromptForm({ request, stop, stopping }: PromptProps) {
   const { title, detail, fields = [], actions } = request.prompt
-  const dialog = useRef<HTMLDialogElement>(null)
+  const titleId = useId()
   const form = useRef<HTMLFormElement>(null)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
-  useLayoutEffect(() => {
-    const element = dialog.current!
-    element.showModal()
-    element.querySelector('h2')?.focus()
-    return () => element.close()
-  }, [])
 
   async function reply(action?: string, submit = false) {
     if (sending || stopping) return
@@ -93,7 +87,7 @@ export function CodexDialog({ request, stop, stopping }: DialogProps) {
     if (submit && !form.current!.reportValidity()) return
     setSending(true)
     try {
-      await window.graphit.answerPrompt(request.id, action ? { action, values } : null)
+      await window.graphit.answerPrompt(request.id, request.attemptId, action ? { action, values } : null)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       setSending(false)
@@ -101,26 +95,30 @@ export function CodexDialog({ request, stop, stopping }: DialogProps) {
   }
 
   return (
-    <dialog ref={dialog} className="codex-dialog" aria-labelledby="codex-title"
-      onKeyDown={event => event.stopPropagation()}
-      onCancel={event => { event.preventDefault(); void reply() }}
+    <form ref={form} className="codex-prompt" aria-labelledby={titleId} autoComplete="off"
+      onSubmit={event => event.preventDefault()}
+      onKeyDown={event => {
+        event.stopPropagation()
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing && !event.repeat) {
+          event.preventDefault()
+          void reply()
+        }
+      }}
     >
-      <h2 id="codex-title" tabIndex={-1}>{title}</h2>
-      <form ref={form} autoComplete="off" onSubmit={event => event.preventDefault()}>
-        {detail && <div className="output">{detail}</div>}
-        {fields.map((field, index) => <Field key={field.id} field={field} name={String(index)} />)}
-        {error && <div role="alert">{error}</div>}
-      </form>
+      <h3 id={titleId}>{title}</h3>
+      {detail && <div className="output">{detail}</div>}
+      {fields.map((field, index) => <Field key={field.id} field={field} name={String(index)} />)}
+      {error && <div role="alert">{error}</div>}
       <footer>
-        <button className="stop" disabled={stopping} onClick={stop}>
+        <button type="button" className="stop" disabled={stopping || sending} onClick={stop}>
           <Square fill="currentColor" />{stopping ? 'Stopping' : 'Stop'}
         </button>
         {actions.map(action => (
-          <button key={action.id} className={action.primary ? 'run' : undefined} disabled={sending || stopping}
-            onClick={() => reply(action.id, action.primary)}
+          <button key={action.id} type="button" className={action.primary ? 'run' : undefined} disabled={sending || stopping}
+            onClick={event => { if (event.detail <= 1) void reply(action.id, action.primary) }}
           >{action.label}</button>
         ))}
       </footer>
-    </dialog>
+    </form>
   )
 }

@@ -19,7 +19,8 @@ export type CodexField = {
 }
 export type CodexPrompt = { title: string; detail?: string; fields?: CodexField[]; actions: Action[] }
 export type CodexAnswer = { action: string; values: Record<string, string> }
-export type CodexResponder = (method: string, params: Params, signal: AbortSignal) => Promise<unknown>
+export type CodexAttempt = { nodeId: string; attemptId: string }
+export type CodexResponder = (method: string, params: Params, signal: AbortSignal, attempt?: CodexAttempt) => Promise<unknown>
 type Ask = (prompt: CodexPrompt, signal: AbortSignal) => Promise<CodexAnswer | null>
 
 const accept = { id: 'accept', label: 'Allow once', primary: true }

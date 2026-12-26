@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, type MouseEventHandler, type ReactNode } from 'react'
 import { Check, CircleAlert, Flag, LoaderCircle, RotateCcw, SquareTerminal, Trash2, X } from 'lucide-react'
 import { AgentReply } from './agent-reply'
-import { Status } from './canvas'
+import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
 import { useMentionPicker, type MentionSource } from './mention-picker'
@@ -36,12 +36,13 @@ export function ActivityEntry({ item, active }: { item: Omit<Activity, 'nodeId'>
 
 type ActivityProps = {
   doc: Document
+  waiting: (nodeId: string) => boolean
   select: (id: string) => void
   close: () => void
   results: Map<string, Progress>
 }
 
-export function ActivityPanel({ doc, results, select, close }: ActivityProps) {
+export function ActivityPanel({ doc, results, waiting, select, close }: ActivityProps) {
   const feed = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const { activity, progress, graph } = doc
@@ -57,8 +58,9 @@ export function ActivityPanel({ doc, results, select, close }: ActivityProps) {
     const node = nodes.get(id)
     const title = node?.title.trim() || (id === start ? 'Start Node' : 'Untitled node')
     return (
-      <button className="activity-node" key={id} aria-label={'Show ' + title} onClick={() => select(id)}>
-        <Status event={results.get(id)} />
+      <button className="activity-node" key={id} aria-label={'Show ' + title} onClick={() => select(id)}
+        aria-description={waiting(id) ? waitingLabel : undefined}>
+        <Status event={results.get(id)} waiting={waiting(id)} />
         <span>{title}</span>
       </button>
     )
@@ -75,7 +77,7 @@ export function ActivityPanel({ doc, results, select, close }: ActivityProps) {
         {activity.map((item, index) => (
           <div className="activity-item" key={JSON.stringify([item.nodeId, item.id])}>
             {item.nodeId !== activity[index - 1]?.nodeId && link(item.nodeId)}
-            <ActivityEntry item={item} active={results.get(item.nodeId)?.status === 'running'} />
+            <ActivityEntry item={item} active={results.get(item.nodeId)?.status === 'running' && !waiting(item.nodeId)} />
           </div>
         ))}
         {progress.filter(event => !logged.has(event.nodeId)).map(event => link(event.nodeId))}
@@ -96,12 +98,13 @@ type InspectorProps = {
   close: () => void
   remove?: () => void
   review?: ReactNode
+  questions?: ReactNode
   start?: MouseEventHandler<HTMLButtonElement>
   retry?: () => void
 }
 
 export function Inspector({ doc, node, event, activity, locked, source, changeComposer,
-  update, close, remove, review, start, retry }: InspectorProps) {
+  update, close, remove, review, questions, start, retry }: InspectorProps) {
   function updateDraft(field: 'title' | 'instruction', draft: Draft) {
     const updated = { ...node, [field]: draft.text }
     const mentions = { ...node.mentions }
@@ -144,6 +147,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
             <input autoFocus={!node.title && !node.instruction} placeholder="Untitled node" {...title.field} />
           </label>
           {title.list}
+          {questions}
           <label>Instructions
             <textarea aria-label="Instructions" placeholder="What should Codex do?" {...instruction.field} />
           </label>
@@ -156,9 +160,9 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       )}
       {event && (
         <section aria-live="polite">
-          <h3><Status event={event} />{event.status === 'failed' ? 'Error'
+          <h3><Status event={event} waiting={!!questions} />{questions ? waitingLabel : event.status === 'failed' ? 'Error'
             : event.status === 'running' ? 'Running' : event.status === 'stopped' ? 'Stopped' : 'Output'}</h3>
-          {event.status === 'running' && changeComposer && (
+          {event.status === 'running' && changeComposer && !questions && (
             <ChatComposer {...source} excludeNodeId={node.id} steerId={event.steerId}
               state={event.composer} change={state => changeComposer(event, state)} />
           )}
@@ -175,7 +179,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       {activity.length > 0 && (
         <section role="log">
           <h3>Activity</h3>
-          {activity.map(item => <ActivityEntry key={item.id} item={item} active={event?.status === 'running'} />)}
+          {activity.map(item => <ActivityEntry key={item.id} item={item} active={event?.status === 'running' && !questions} />)}
         </section>
       )}
     </aside>

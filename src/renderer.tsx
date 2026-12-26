@@ -9,7 +9,7 @@ import '@xyflow/react/dist/style.css'
 import './editor.css'
 import './shell.css'
 import { Canvas, sameEdge, Status, type Selection } from './canvas'
-import { CodexDialog } from './codex-dialog'
+import { CodexPromptForm } from './codex-dialog'
 import { folderName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { runOrder, startNodeId } from './plan'
@@ -45,7 +45,9 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
   const results = useMemo(() => new Map(progress.map(p => [p.nodeId, p])), [progress])
   const completed = order.filter(node => results.get(node.id)?.status === 'completed').length
   const resumable = !!progress.length && completed < order.length
-  const current = progress.find(p => p.status === 'running') ?? progress.find(p => p.status === 'failed')
+  const prompts = workspace.prompts.filter(request => request.canvasId === id)
+  const waiting = (nodeId: string) => prompts.some(request => request.nodeId === nodeId)
+  const current = progress.find(p => waiting(p.nodeId)) ?? progress.find(p => p.status === 'running') ?? progress.find(p => p.status === 'failed')
     ?? progress.find(p => p.status === 'stopped') ?? progress.at(-1)
   const title = canvasName(doc, workspace.documents)
   const activityOpen = doc.showActivity && !selected
@@ -117,7 +119,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
 
   useEffect(() => {
     function key(event: KeyboardEvent) {
-      if (event.defaultPrevented || workspace.request || event.target instanceof Element
+      if (event.defaultPrevented || event.target instanceof Element
         && event.target.closest('input, textarea, select, dialog, [contenteditable], nav, [role=tablist]')) return
       if (event.key === 'Escape') {
         if (menu) setMenu(false)
@@ -206,7 +208,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
         {current && (
           <button className={'progress ' + current.status} onClick={() => select(current.nodeId)}
             title={current.output && current.status === 'failed' ? current.output : 'Show node'}>
-            <Status event={current} />
+            <Status event={current} waiting={waiting(current.nodeId)} />
             {current.status === 'failed' ? 'Failed' : current.status === 'stopped' ? 'Stopped' : completed + ' / ' + order.length}
           </button>
         )}
@@ -234,7 +236,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
       </header>
       <div className="workspace-body">
         <Canvas projectId={doc.projectId} graph={graph} locked={structureLocked} events={results} selection={selection}
-          unread={doc.unread} dismissAddition={dismissAddition}
+          unread={doc.unread} dismissAddition={dismissAddition} waiting={waiting}
           initialViewport={viewports.get(id)} fitRequest={fitRequest}
           onViewportChange={viewport => viewport ? viewports.set(id, viewport) : viewports.delete(id)}
           edit={edit} select={select} remove={remove} warn={warn}
@@ -243,6 +245,11 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
         />
         {selected && (
           <Inspector key={selected.id} doc={doc} node={selected} event={results.get(selected.id)} locked={locked || !!selected.pending}
+            questions={waiting(selected.id) && <div className="node-prompts">
+              {prompts.filter(request => request.nodeId === selected.id).map(request => (
+                <CodexPromptForm key={request.id} request={request} stop={() => workspace.stop(id)} stopping={stopping} />
+              ))}
+            </div>}
             review={selected.pending || selected.rejected ? reviewActions(selected) : undefined}
             source={{ workspace, projectId: doc.projectId, canvasName }}
             changeComposer={busy && !stopping
@@ -258,7 +265,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
             }}
           />
         )}
-        {activityOpen && <ActivityPanel doc={doc} results={results} select={select} close={() => select(null)} />}
+        {activityOpen && <ActivityPanel doc={doc} results={results} waiting={waiting} select={select} close={() => select(null)} />}
       </div>
     </div>
   )
@@ -268,7 +275,7 @@ const compact = matchMedia('(max-width: 1000px)')
 
 function App({ initial }: { initial: Library }) {
   const workspace = useWorkspace(initial)
-  const { projects, documents, activeId, request, error, warn } = workspace
+  const { projects, documents, activeId, error, warn } = workspace
   const doc = documents.find(d => d.id === activeId)
   const project = projects.find(p => p.id === doc?.projectId)
   const viewports = useRef(new Map<string, Viewport>())
@@ -315,11 +322,6 @@ function App({ initial }: { initial: Library }) {
           </div>
         )}
       </div>
-      {request && (request.canvasId !== undefined || chats.list.some(chat => chat.id === request.chatId)) && (
-        <CodexDialog key={request.id} request={request}
-          stop={() => request.canvasId !== undefined ? workspace.stop(request.canvasId) : chats.close(request.chatId)}
-          stopping={!!documents.find(d => d.id === request.canvasId)?.stopping} />
-      )}
       {error && (
         <div className="alert" role="alert">
           <CircleAlert />{error}<button title="Dismiss" aria-label="Dismiss" onClick={() => warn('')}><X /></button>

@@ -64,6 +64,9 @@ export async function runTask({
     let event: Progress
     try {
       signal.throwIfAborted()
+      // A retained Quick Chat session can serve a different attempt on every message.
+      const scope = { nodeId, attemptId: usage.attemptId }
+      live.respond = (method, params, requestSignal) => respond(method, params, requestSignal, scope)
       // Codex item IDs can repeat on each new thread, including within a single node.
       const activity: Task['onActivity'] = onActivity && (item =>
         onActivity({ ...item, id: usage.attemptId + ':' + item.id }))

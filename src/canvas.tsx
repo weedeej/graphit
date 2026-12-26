@@ -5,7 +5,7 @@ import {
   type Edge as FlowEdge, type EdgeProps, type Node, type NodeProps, type Viewport, type XYPosition,
 } from '@xyflow/react'
 import {
-  Check, Circle, CircleAlert, CircleStop, LoaderCircle, Maximize, Minus, Network, Play, Plus, Redo2, Undo2, Unlink2, X,
+  Check, Circle, CircleAlert, CircleQuestionMark, CircleStop, LoaderCircle, Maximize, Minus, Network, Play, Plus, Redo2, Undo2, Unlink2, X,
 } from 'lucide-react'
 import type { Edge, Graph, Progress, Step } from './shared'
 import { executionOrder, runPath, startNodeId } from './plan'
@@ -14,11 +14,16 @@ import { lastModelSettings } from './model-preferences'
 
 const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
 const minZoom = 0.1
-const labels = { running: 'In progress', completed: 'Completed', failed: 'Failed', stopped: 'Stopped', rejected: 'Rejected' }
-const symbols = { running: LoaderCircle, completed: Check, failed: CircleAlert, stopped: CircleStop, rejected: CircleAlert }
+export const waitingLabel = 'Waiting for input'
+const labels = {
+  running: 'In progress', waiting: waitingLabel, completed: 'Completed', failed: 'Failed', stopped: 'Stopped', rejected: 'Rejected',
+}
+const symbols = {
+  running: LoaderCircle, waiting: CircleQuestionMark, completed: Check, failed: CircleAlert, stopped: CircleStop, rejected: CircleAlert,
+}
 
-export function Status({ event, rejected }: { event?: Progress; rejected?: boolean }) {
-  const status = rejected ? 'rejected' : event?.status
+export function Status({ event, rejected, waiting }: { event?: Progress; rejected?: boolean; waiting?: boolean }) {
+  const status = rejected ? 'rejected' : waiting ? 'waiting' : event?.status
   const Icon = status ? symbols[status] : Circle
   const label = status ? labels[status] : 'Ready'
   return (
@@ -29,7 +34,7 @@ export function Status({ event, rejected }: { event?: Progress; rejected?: boole
 }
 
 type TaskNode = Node<{
-  step: Step; start: boolean; number?: number; blocked: boolean; event?: Progress; dismiss?: () => void
+  step: Step; start: boolean; number?: number; blocked: boolean; event?: Progress; waiting: boolean; dismiss?: () => void
 }, 'task'>
 type Wire = FlowEdge<{ remove: () => void }, 'wire'>
 
@@ -37,12 +42,12 @@ function taskTitle(step: Step, start: boolean) {
   return step.title.trim() || (start ? 'Start Node' : 'Untitled node')
 }
 
-function Task({ data: { step, start, number, blocked, event, dismiss }, isConnectable }: NodeProps<TaskNode>) {
+function Task({ data: { step, start, number, blocked, event, waiting, dismiss }, isConnectable }: NodeProps<TaskNode>) {
   const addition = !!step.additionOf
   const title = taskTitle(step, start)
   const disconnected = !addition && !step.rejected && number === undefined
     ? blocked ? 'Blocked by a rejected node' : 'Outside the start path' : undefined
-  const state = addition ? 'addition' : step.pending ? 'pending' : step.rejected ? 'rejected' : event?.status
+  const state = addition ? 'addition' : step.pending ? 'pending' : step.rejected ? 'rejected' : waiting ? 'waiting' : event?.status
   const startTitle = start && title.toLowerCase() === 'start node'
   return (
     <article
@@ -60,7 +65,7 @@ function Task({ data: { step, start, number, blocked, event, dismiss }, isConnec
           </span>
         )}
         <h2>{title}</h2>
-        {!addition && !disconnected && !step.pending && <Status event={event} rejected={step.rejected} />}
+        {!addition && !disconnected && !step.pending && <Status event={event} rejected={step.rejected} waiting={waiting} />}
       </div>
       {step.instruction && <p>{step.instruction}</p>}
       {!addition && <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />}
@@ -116,6 +121,7 @@ type Props = {
   projectId: string
   graph: Graph
   events: Map<string, Progress>
+  waiting: (nodeId: string) => boolean
   unread: ReadonlySet<string>
   dismissAddition: (id: string) => void
   locked: boolean
@@ -145,7 +151,7 @@ function ZoomControls({ onAdjust, onFit }: { onAdjust: () => void; onFit: () => 
   )
 }
 
-export function Canvas({ projectId, graph, events, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
+export function Canvas({ projectId, graph, events, waiting, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
   initialViewport, onViewportChange, fitRequest }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const panelWidth = useStore(state => state.width)
@@ -177,11 +183,12 @@ export function Canvas({ projectId, graph, events, unread, dismissAddition, lock
     connectable: step.additionOf ? false : undefined,
     data: {
       step, start: step.id === startId, number: numbers.get(step.id), blocked: blocked.has(step.id), event: events.get(step.id),
-      dismiss: unread.has(step.id) ? () => dismissAddition(step.id) : undefined,
+      waiting: waiting(step.id), dismiss: unread.has(step.id) ? () => dismissAddition(step.id) : undefined,
     },
     ariaLabel: taskTitle(step, step.id === startId),
     ariaRole: 'button',
-    domAttributes: step.pending || step.rejected ? { 'aria-description': step.pending ? 'Pending' : 'Rejected' } : undefined,
+    domAttributes: waiting(step.id) ? { 'aria-description': waitingLabel }
+      : step.pending || step.rejected ? { 'aria-description': step.pending ? 'Pending' : 'Rejected' } : undefined,
   }))
   const edges: Wire[] = graph.edges.map((edge) => {
     const selectable = tasks.has(edge.target)
@@ -189,7 +196,7 @@ export function Canvas({ projectId, graph, events, unread, dismissAddition, lock
     const selected = selectable && !!selection && typeof selection !== 'string' && !(selection instanceof Set) && sameEdge(selection, edge)
     const from = events.get(edge.source)?.status
     const to = events.get(edge.target)?.status
-    const active = from === 'completed' && to === 'running'
+    const active = from === 'completed' && to === 'running' && !waiting(edge.target)
     const color = selected || active ? 'var(--focus)' : from === 'completed' ? 'var(--green)'
       : disconnected ? 'var(--outline)' : 'var(--wire)'
     return {
@@ -301,9 +308,9 @@ export function Canvas({ projectId, graph, events, unread, dismissAddition, lock
 
   return (
     <div className="canvas" ref={frame} onKeyDown={event => {
-      // React Flow's keyboard selection alone does not open the review inspector.
+      // React Flow's keyboard selection alone does not open the inspector.
       if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLElement &&
-        event.target.matches('.react-flow__node:has(.task.pending, .task.rejected)')) {
+        event.target.matches('.react-flow__node:has(.task.pending, .task.rejected, .task.waiting)')) {
         event.preventDefault()
         event.target.click()
       }

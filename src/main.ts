@@ -7,15 +7,15 @@ import { isDeepStrictEqual } from 'node:util'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
 import { steerActivity } from './codex-activity'
-import { createResponder, type CodexAnswer } from './codex-request'
 import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
 import { validTaskPreference, type TaskPreference } from './model-preferences'
+import { PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore, type ResolveProvider } from './providers'
 import { runGraph, runTask } from './runner'
-import { isManagedProvider, type Activity, type Mention, type Progress, type PromptRequest,
-  type PromptSource, type RunMode, type SteerTarget, type UsageAttempt } from './shared'
+import { isManagedProvider, type Activity, type Mention, type Progress, type RunMode,
+  type SteerTarget, type UsageAttempt } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
 declare const GRAPHIT_SOURCE_ROOT: string
@@ -140,42 +140,8 @@ function openCanvas() {
     }
     store.edit(canvas.id, graph)
   })
-  // Only the visible request can be answered. Never reuse its ID across runs or chats.
-  let nextId = 0
-  const waiting: { request: PromptRequest; finish: (answer: CodexAnswer | null) => void }[] = []
-  function displayPrompt() {
-    send('prompt', waiting[0]?.request ?? null)
-  }
-  handle('answer-prompt', (id, answer) => {
-    const current = waiting[0]
-    if (!current || current.request.id !== id) return
-    if (answer !== null && (
-      typeof answer !== 'object' || !('action' in answer) || !('values' in answer) ||
-      !current.request.prompt.actions.some(action => action.id === answer.action) ||
-      !answer.values || typeof answer.values !== 'object' || Array.isArray(answer.values) ||
-      !Object.values(answer.values).every(value => typeof value === 'string')
-    )) throw new Error('Invalid Codex response.')
-    current.finish(answer as CodexAnswer | null)
-  })
-  function responder(source: PromptSource, owner: AbortSignal) {
-    return createResponder((prompt, signal) => new Promise(resolve => {
-      const ended = AbortSignal.any([signal, owner])
-      if (ended.aborted) return resolve(null)
-      const request = { id: ++nextId, ...source, prompt }
-      const cancel = () => finish(null)
-      function finish(answer: CodexAnswer | null) {
-        ended.removeEventListener('abort', cancel)
-        const index = waiting.findIndex(entry => entry.request === request)
-        if (index < 0) return
-        waiting.splice(index, 1)
-        if (index === 0) displayPrompt()
-        resolve(answer)
-      }
-      ended.addEventListener('abort', cancel)
-      waiting.push({ request, finish })
-      if (waiting.length === 1) displayPrompt()
-    }))
-  }
+  const prompts = new PromptRegistry(requests => send('prompt', requests))
+  handle('answer-prompt', (id, attemptId, answer) => prompts.answer(id, attemptId, answer))
   function recordActivity(canvasId: string, event: Activity) {
     const item = store.activity(canvasId, event)
     send('activity', item, canvasId)
@@ -242,7 +208,7 @@ function openCanvas() {
       send('usage', event, canvasId)
     }
     const onActivity = (event: Activity) => recordActivity(canvasId, event)
-    const respond = responder({ canvasId }, controller.signal)
+    const respond = prompts.responder({ canvasId }, controller.signal)
     try {
       const mentionContext = {
         projectId, canvases: store.data.canvases,
@@ -322,7 +288,7 @@ function openCanvas() {
       }
       if (settings?.provider !== chat.provider) throw new Error('Start a new Quick Chat to change model providers.')
       chat.busy = true
-      const respond = responder({ chatId }, controller.signal)
+      const respond = prompts.responder({ chatId }, controller.signal)
       chat.session ??= createChat(folder, controller.signal, respond,
         event => send('chat-progress', event, chatId), chat.resolveProvider)
       const draft = { text: message, mentions: mentions ?? [] }

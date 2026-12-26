@@ -90,6 +90,7 @@ const instructions = [
 
 type RequestId = number | string
 export type Live = {
+  respond?: CodexResponder
   call?: CanvasCall
   onSteer?: (steer: Steer) => () => void
   ancestorOutput?: (nodeId: string) => unknown
@@ -373,7 +374,10 @@ function openSession(
   const guidance = prototypeGuidance(cwd)
   const server = openServer(cwd)
   const { child, send, request } = server
-  const pending = new Map<RequestId, AbortController>()
+  const pending = new Map<RequestId, { controller: AbortController; threadId: unknown; turnId: unknown }>()
+  // Workers have their own turn IDs. Remember which ones ended with an earlier chat message.
+  const retired = new Set<string>()
+  const requestTurns = new Set<string>()
   const patches = new Map<string, unknown>()
   let threadId: string | undefined
   let initial: Session
@@ -384,6 +388,7 @@ function openSession(
   let provider: ReturnType<ResolveProvider> | undefined
   let turn: {
     id?: string
+    respond: CodexResponder
     usage: UsageSnapshot
     onUsage?: OnUsage
     totals: UsageSnapshot
@@ -398,6 +403,13 @@ function openSession(
     reject: (error: Error) => void
   } | undefined
   let closed: Error | undefined
+  function clearRequests() {
+    for (const { controller } of pending.values()) controller.abort()
+    pending.clear()
+    patches.clear()
+    for (const key of requestTurns) retired.add(key)
+    requestTurns.clear()
+  }
   const close = (reason?: unknown) => {
     if (closed) return
     closed = reason instanceof Error ? reason :
@@ -418,9 +430,7 @@ function openSession(
     turn?.unregister?.()
     turn?.reject(closed)
     turn = undefined
-    for (const controller of pending.values()) controller.abort()
-    pending.clear()
-    patches.clear()
+    clearRequests()
     server.close()
   }
   const stop = () => {
@@ -468,19 +478,18 @@ function openSession(
   }
 
   async function reply(id: RequestId, method: string, params: Record<string, unknown>) {
-    pending.get(id)?.abort()
     const controller = new AbortController()
-    pending.set(id, controller)
+    pending.set(id, { controller, threadId: params.threadId ?? threadId, turnId: params.turnId })
     try {
       const result = method === 'item/tool/call'
-        ? await callCanvas(params) : await respond(method, params, controller.signal)
+        ? await callCanvas(params) : await turn!.respond(method, params, controller.signal)
       if (!controller.signal.aborted) send({ id, result })
     } catch (error) {
       if (!controller.signal.aborted) {
         send({ id, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } })
       }
     } finally {
-      if (pending.get(id) === controller) pending.delete(id)
+      if (pending.get(id)?.controller === controller) pending.delete(id)
     }
   }
 
@@ -568,14 +577,35 @@ function openSession(
         }
         continue
       }
+      const turnId = params?.turnId ?? params?.turn?.id
       if (id !== undefined) {
+        // A late packet must never replace a live decision with the same server ID.
+        const existing = pending.get(id)
+        if (existing && !existing.controller.signal.aborted) continue
+        if (method !== 'item/tool/call') {
+          const source = params?.threadId ?? threadId
+          const key = turnId && JSON.stringify([source, turnId])
+          if (!turn || !threadId || (key && retired.has(key)) ||
+              (source === threadId && turn.id && turnId && turnId !== turn.id)) {
+            send({ id, error: { code: -32603, message: 'This turn is no longer running.' } })
+            continue
+          }
+          if (key) requestTurns.add(key)
+        }
         const changes = method === 'item/fileChange/requestApproval'
           ? patches.get(JSON.stringify([params.threadId, params.itemId])) : undefined
         // Continue reading while the user decides. Codex can resolve a question on its own.
         void reply(id, method, changes ? { ...params, changes } : params)
         continue
       }
-      if (method === 'serverRequest/resolved') pending.get(params.requestId)?.abort()
+      if (method === 'serverRequest/resolved') {
+        const request = pending.get(params.requestId)
+        if (request && (!params.threadId || request.threadId === params.threadId) &&
+            (!turnId || (request.turnId ?? turn?.id) === turnId)) {
+          request.controller.abort()
+        }
+        continue
+      }
       if (method === 'item/fileChange/patchUpdated') {
         patches.set(JSON.stringify([params.threadId, params.itemId]), params.changes)
       }
@@ -584,8 +614,21 @@ function openSession(
         if (method === 'item/started') patches.set(key, params.item.changes)
         if (method === 'item/completed') patches.delete(key)
       }
+      if (params?.threadId !== threadId && (method === 'turn/started' || method === 'turn/completed')) {
+        const key = turnId && JSON.stringify([params.threadId, turnId])
+        if (method === 'turn/started') {
+          if (turn && key) requestTurns.add(key)
+          continue
+        }
+        if (key && retired.has(key)) continue
+        if (key) retired.add(key)
+        for (const request of pending.values()) {
+          if (request.threadId === params.threadId && (!request.turnId || !turnId || request.turnId === turnId)) {
+            request.controller.abort()
+          }
+        }
+      }
       if (!turn || !threadId || params?.threadId !== threadId) continue
-      const turnId = params.turnId ?? params.turn?.id
       if (turn.id && turnId && turnId !== turn.id) continue
       if (method === 'turn/started') identifyTurn(turnId, params.turn?.status)
       if (method === 'model/rerouted' && typeof params.toModel === 'string') {
@@ -619,6 +662,8 @@ function openSession(
         if (status !== 'completed') throw new Error(error?.message || 'Codex turn ' + status)
         if (kind === 'chat' && !turn.answer?.trim()) throw new Error('Codex returned no reply.')
         turn.unregister?.()
+        if (turnId ?? turn.id) retired.add(JSON.stringify([threadId, turnId ?? turn.id]))
+        clearRequests()
         server.endTurn()
         baseline = turn.totals
         turn.resolve(turn.answer)
@@ -659,7 +704,8 @@ function openSession(
         input.push('If graphit_handoff succeeds, your part is complete. Immediately return a successful final response ' +
           'with a brief report of results already obtained. Omit coordination details and do not wait for the steps.')
       }
-      turn = { input, notify, settings, live, onUsage, usage: {}, totals: {}, answer: '', resolve, reject }
+      turn = { input, notify, settings, live, onUsage, respond: live?.respond ?? respond,
+        usage: {}, totals: {}, answer: '', resolve, reject }
       if (threadId) startTurn()
       else server.initialize()
     })

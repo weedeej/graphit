@@ -92,9 +92,10 @@ export const example: Graph = {
   ],
 }
 
-export type PromptSource = { canvasId: string; chatId?: never } | { chatId: string; canvasId?: never }
 export type SteerTarget = { chatId: string } | { canvasId: string; nodeId: string }
-export type PromptRequest = PromptSource & { id: number; prompt: CodexPrompt }
+export type PromptRequest = { id: number; attemptId: string; prompt: CodexPrompt } & (
+  { canvasId: string; nodeId: string; chatId?: never } | { chatId: string; canvasId?: never; nodeId?: never }
+)
 export type WorkHandoff = {
   summary: string
   output?: string
@@ -199,8 +200,8 @@ export interface Graphit {
   closeChat(chatId: string): Promise<void>
   steer(steerId: string, message: string, mentions?: Mention[]): Promise<void>
   onSteerReady(callback: (target: SteerTarget, steerId: string) => void): () => void
-  answerPrompt(id: number, answer: CodexAnswer | null): Promise<void>
-  onPrompt(callback: (request: PromptRequest | null) => void): () => void
+  answerPrompt(id: number, attemptId: string, answer: CodexAnswer | null): Promise<void>
+  onPrompt(callback: (requests: PromptRequest[]) => void): () => void
   onUsage(callback: (event: UsageAttempt, canvasId: string) => void): () => void
   onProgress(callback: (event: Progress, canvasId: string, graph?: Graph) => void): () => void
   onActivity(callback: (event: Activity, canvasId: string) => void): () => void

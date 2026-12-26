@@ -4,7 +4,10 @@ import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
-import { runGraph } from '../src/runner'
+import { setImmediate as drain } from 'node:timers/promises'
+import { createChat } from '../src/codex'
+import type { CodexAttempt } from '../src/codex-request'
+import { runGraph, runTask } from '../src/runner'
 import type { Graph, Progress } from '../src/shared'
 
 const graph: Graph = {
@@ -21,7 +24,7 @@ const config = {
 }
 
 // Simulate a configured provider that works without a ChatGPT account.
-function appServer(t: TestContext, sandbox: object, requests: object[] = []) {
+function appServer(t: TestContext, sandbox: object, requests: object[] | null = []) {
   const previous = process.env.GRAPHIT_CODEX
   process.env.GRAPHIT_CODEX = process.execPath
   t.after(() => {
@@ -45,7 +48,7 @@ function appServer(t: TestContext, sandbox: object, requests: object[] = []) {
       if (id === undefined) return
       if (!method) {
         responses[id] = error ?? result
-        if (Object.keys(responses).length === requests.length) finish()
+        if (requests && Object.keys(responses).length === requests.length) finish()
         return
       }
       if (method === 'thread/start' || method === 'turn/start') {
@@ -62,7 +65,7 @@ function appServer(t: TestContext, sandbox: object, requests: object[] = []) {
         'thread/start': { thread: { id: threadId }, cwd: workspace, sandbox, approvalPolicy: 'on-request' },
       }
       send({ id, result: replies[method] ?? {} })
-      if (method === 'turn/start') {
+      if (method === 'turn/start' && requests) {
         if (requests.length) requests.forEach(send)
         else finish()
       }
@@ -133,3 +136,79 @@ for (const stopped of [false, true]) {
     assert.equal(events.at(-1)?.status, stopped ? 'stopped' : 'completed')
   })
 }
+
+test('a worker question on a resumed handoff belongs to the new step attempt', async t => {
+  const { responses } = appServer(t, { type: 'readOnly' }, [
+    { id: 'ask', method: 'item/tool/requestUserInput', params: { threadId: 'worker', turnId: 'worker-turn' } },
+  ])
+  const node = { ...graph.nodes[0], instruction: 'Check access. Check tools.' }
+  const answer = { answers: { tools: { answers: ['Local'] } } }
+  let scope: CodexAttempt | undefined
+  const result = await runTask({
+    node, workspace, prompt: node.instruction, signal: new AbortController().signal,
+    resume: { summary: 'Access checked.', steps: [
+      { focus: 'Check access.', status: 'completed', output: 'Read only' },
+      { focus: 'Check tools.', status: 'stopped', attemptId: 'previous' },
+    ] },
+    respond: async (_method, _params, _signal, attempt) => {
+      scope = attempt
+      return answer
+    },
+  })
+  assert.equal(result.status, 'completed', result.output)
+  const attemptId = result.handoff?.steps[1].attemptId
+  assert.ok(attemptId && attemptId !== 'previous')
+  assert.deepEqual(scope, { nodeId: node.id, attemptId })
+  assert.deepEqual(responses, { ask: answer })
+})
+
+test('Quick Chat retires questions with their root or worker turn and isolates later attempts', async t => {
+  const { send, finish, responses } = appServer(t, { type: 'readOnly' }, null)
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const chat = createChat(workspace, controller.signal, async () => assert.fail('Missing per-message responder'))
+  const seen: { prompt: string; signal: AbortSignal; item: unknown }[] = []
+  const message = (prompt: string) => chat.send(prompt, undefined, {
+    respond: async (_method, params, signal) => {
+      seen.push({ prompt, signal, item: params.itemId })
+      return new Promise(resolve => signal.addEventListener('abort', () => resolve({ answers: {} }), { once: true }))
+    },
+  })
+  const start = (id: string) => send({ method: 'turn/started', params: { threadId, turn: { id } } })
+  const ask = (id: string, turnId: string, thread = threadId) => send({
+    id, method: 'item/tool/requestUserInput', params: { threadId: thread, turnId, itemId: id },
+  })
+
+  const first = message('First')
+  await drain()
+  start('first')
+  ask('worker', 'child', 'worker')
+  ask('root', 'first')
+  send({ method: 'turn/completed', params: { threadId: 'worker', turn: { id: 'child', status: 'completed' } } })
+  await drain()
+  assert.deepEqual(seen.map(entry => entry.signal.aborted), [true, false])
+  finish()
+  await first
+  assert.ok(seen[1].signal.aborted)
+  ask('idle', 'first')
+  await drain()
+
+  const second = message('Second')
+  await drain()
+  ask('late', 'first')
+  start('second')
+  ask('wrong-turn', 'unknown')
+  ask('late-worker', 'child', 'worker')
+  ask('root', 'second')
+  send({ method: 'serverRequest/resolved', params: { threadId, turnId: 'first', requestId: 'root' } })
+  send({ id: 'root', method: 'item/tool/call', params: { threadId, turnId: 'first', tool: 'graphit_handoff' } })
+  await drain()
+  assert.deepEqual(seen.map(entry => entry.item), ['worker', 'root', 'root'])
+  assert.equal(seen[2].signal.aborted, false)
+  finish()
+  await second
+  assert.ok(seen[2].signal.aborted)
+  assert.equal(responses.root, undefined)
+  assert.equal(responses.worker, undefined)
+  assert.deepEqual(seen.map(entry => entry.prompt), ['First', 'First', 'Second'])
+})

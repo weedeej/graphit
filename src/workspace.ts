@@ -50,7 +50,7 @@ export function useWorkspace(initial: Library) {
   const [documents, setDocuments] = useState(() => initial.canvases.map(openDocument))
   const [navigation, navigate] = useState({ tabs: initial.tabs, activeId: initial.activeId })
   const [choosing, setChoosing] = useState(false)
-  const [request, setRequest] = useState<PromptRequest | null>(null)
+  const [prompts, setPrompts] = useState<PromptRequest[]>([])
   const [error, warn] = useState('')
   const { tabs, activeId } = navigation
 
@@ -151,10 +151,7 @@ export function useWorkspace(initial: Library) {
     }
   }
 
-  useEffect(() => window.graphit.onPrompt?.(prompt => {
-    if (prompt?.canvasId) open(prompt.canvasId)
-    setRequest(prompt)
-  }), [open])
+  useEffect(() => window.graphit.onPrompt?.(setPrompts), [])
 
   useEffect(() => window.graphit.onUsage?.((event, id) => {
     update(id, doc => !doc.busy && event.status === 'running' ? doc
@@ -296,7 +293,7 @@ export function useWorkspace(initial: Library) {
 
   return {
     projects, documents, tabs, activeId, open, close, choose, choosing,
-    request, error, warn, update, interact, changeGraph, changeComposer, review, run, stop,
+    prompts, error, warn, update, interact, changeGraph, changeComposer, review, run, stop,
   }
 }
 

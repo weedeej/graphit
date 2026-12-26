@@ -294,21 +294,21 @@ button.run svg { width: 15px; }
 .status.completed svg { width: 13px; stroke-width: 3; }
 .status.running { color: var(--accent); animation: spin 1s linear infinite; }
 .status.failed { color: var(--red); }
-.status.rejected { color: var(--amber); }
+.status.rejected, .status.waiting { color: var(--amber); }
 .status.stopped { color: var(--soft); }
 @keyframes spin { to { transform: rotate(360deg); } }
 .task.running { --state: var(--focus); --tint: var(--wash); }
 .task.completed { --state: var(--green); --tint: var(--success); }
 .task.failed { --state: var(--red); --tint: var(--fail); }
-.task.rejected { --state: var(--amber); --tint: var(--attention); }
-.task.rejected .start-label { background: var(--amber); }
+.task.rejected, .task.waiting { --state: var(--amber); --tint: var(--attention); }
+.task:is(.rejected, .waiting) .start-label { background: var(--amber); }
 .task.stopped { --state: var(--soft); --tint: var(--hover); }
-.task:is(.completed, .running, .failed, .stopped, .rejected) {
+.task:is(.completed, .running, .waiting, .failed, .stopped, .rejected) {
   border-color: var(--state);
   background: color-mix(in srgb, var(--tint) 55%, var(--panel));
 }
 .task.running { box-shadow: 0 0 0 1px var(--focus), 0 0 0 6px var(--halo), 0 6px 18px var(--halo); }
-.task:is(.completed,.running,.failed,.stopped) .number { background: var(--state); color: var(--panel); }
+.task:is(.completed,.running,.waiting,.failed,.stopped) .number { background: var(--state); color: var(--panel); }
 .react-flow__node.selected .task {
   border-color: var(--focus);
   box-shadow: 0 0 0 1px var(--focus), 0 0 0 5px var(--halo), var(--shadow);
@@ -395,9 +395,9 @@ aside {
 .inspector-head { display: flex; align-items: center; margin: -3px -6px 22px 0; color: var(--text); }
 .inspector-head h2 { margin: 0 auto 0 0; font-weight: 660; font-size: 17px; color: var(--ink); letter-spacing: -.03em; }
 .inspector-head button.delete:hover:not(:disabled) { background: var(--fail); color: var(--red); }
-aside label, aside h3, .codex-dialog label { display: block; margin: 0 0 18px; font-weight: 600; font-size: 13px; color: var(--text); }
+aside label, aside h3, :is(.codex-dialog, .codex-prompt) label { display: block; margin: 0 0 18px; font-weight: 600; font-size: 13px; color: var(--text); }
 aside h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-aside input, aside label textarea, .codex-dialog :is(input:not([type=checkbox]), textarea, select) {
+aside input, aside label textarea, :is(.codex-dialog, .codex-prompt) :is(input:not([type=checkbox]), textarea, select) {
   display: block;
   width: 100%;
   margin-top: 8px;
@@ -436,14 +436,10 @@ aside section { margin-top: 22px; border-top: 1px solid var(--line); padding-top
 .codex-dialog h2 { margin: 20px 22px 0; font-size: 17px; font-weight: 660; letter-spacing: -.03em; }
 .codex-dialog form { padding: 16px 22px 20px; overflow-y: auto; }
 .codex-dialog form:empty { padding: 8px 0; }
-.codex-dialog .output { background: var(--canvas); border-radius: 8px; padding: 12px; font-size: 13px; }
-.codex-dialog .output + label { margin-top: 18px; }
-.codex-dialog label { line-height: 1.5; white-space: pre-wrap; }
-.codex-dialog label:last-child { margin-bottom: 0; }
-.codex-dialog .check { display: flex; align-items: center; gap: 8px; }
-.codex-dialog input[type=checkbox] { margin: 0; accent-color: var(--focus); }
-.codex-dialog textarea { min-height: 7em; resize: vertical; }
-.codex-dialog footer {
+:is(.codex-dialog, .codex-prompt) label { line-height: 1.5; white-space: pre-wrap; }
+:is(.codex-dialog, .codex-prompt) .check { display: flex; align-items: center; gap: 8px; }
+:is(.codex-dialog, .codex-prompt) input[type=checkbox] { width: auto; margin: 0; padding: 0; accent-color: var(--focus); }
+:is(.codex-dialog, .codex-prompt) footer {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -453,12 +449,33 @@ aside section { margin-top: 22px; border-top: 1px solid var(--line); padding-top
   padding: 12px 14px;
   overflow-y: auto;
 }
-.codex-dialog footer button { font-size: 13px; white-space: normal; height: auto; min-height: 34px; padding: 8px 10px; }
-.codex-dialog footer .run { min-width: 0; padding-inline: 14px; }
-.codex-dialog .stop { margin-right: auto; }
-.codex-dialog .stop, .codex-dialog [role=alert] { color: var(--red); }
-.codex-dialog .stop svg { width: 13px; }
-.codex-dialog .stop:hover:not(:disabled) { background: var(--fail); }
+:is(.codex-dialog, .codex-prompt) footer button { font-size: 13px; white-space: normal; height: auto; min-height: 34px; padding: 8px 10px; }
+:is(.codex-dialog, .codex-prompt) footer .run { min-width: 0; padding-inline: 14px; }
+:is(.codex-dialog, .codex-prompt) .stop { margin-right: auto; }
+:is(.codex-dialog, .codex-prompt) :is(.stop, [role=alert]) { color: var(--red); }
+:is(.codex-dialog, .codex-prompt) .stop svg { width: 13px; }
+:is(.codex-dialog, .codex-prompt) .stop:hover:not(:disabled) { background: var(--fail); }
+.codex-prompt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--outline);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.codex-prompt + .codex-prompt { margin-top: 10px; }
+.codex-prompt h3 { display: block; margin: 0; color: var(--ink); font-size: 13px; font-weight: 620; }
+.codex-prompt .output { background: var(--canvas); border-radius: 8px; padding: 8px; font-size: 12px; }
+.codex-prompt label { margin: 0; font-size: 12px; }
+.codex-prompt :is(input:not([type=checkbox]), textarea, select) { margin-top: 6px; padding: 6px 8px; font-size: 13px; }
+.codex-prompt select[multiple] option { white-space: normal; }
+.codex-prompt textarea { height: 7em; min-height: 7em; resize: vertical; }
+.codex-prompt footer { padding: 8px 0 0; overflow: visible; }
+.workbench form.codex-prompt footer button { max-width: 100%; height: auto; min-height: 30px; padding: 6px 8px; font-size: 12px; }
 .alert {
   position: fixed;
   top: 84px;

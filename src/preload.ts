@@ -50,9 +50,9 @@ const graphit: Graphit = {
     ipcRenderer.on('steer-ready', receive)
     return () => ipcRenderer.removeListener('steer-ready', receive)
   },
-  answerPrompt: (id, answer) => invoke('answer-prompt', id, answer),
+  answerPrompt: (id, attemptId, answer) => invoke('answer-prompt', id, attemptId, answer),
   onPrompt(callback) {
-    const receive = (_event: IpcRendererEvent, request: PromptRequest | null) => callback(request)
+    const receive = (_event: IpcRendererEvent, requests: PromptRequest[]) => callback(requests)
     ipcRenderer.on('prompt', receive)
     return () => ipcRenderer.removeListener('prompt', receive)
   },

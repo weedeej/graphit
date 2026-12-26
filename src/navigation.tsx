@@ -4,9 +4,10 @@ import {
   PanelLeft, Plus, Settings, Workflow, X,
 } from 'lucide-react'
 import { AgentReply } from './agent-reply'
-import { Status } from './canvas'
+import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
+import { CodexPromptForm } from './codex-dialog'
 import { interactionTime, minute } from './interaction-time'
 import { lastModelSettings, matchPreference, taskPreferences } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
@@ -20,7 +21,8 @@ export function folderName(folder: string) {
   return folder.split(/[\\/]/).pop() || folder || 'Choose folder'
 }
 
-function CanvasIcon({ doc }: { doc: Document }) {
+function CanvasIcon({ doc, waiting }: { doc: Document; waiting: boolean }) {
+  if (waiting) return <Status waiting />
   const event = doc.progress.find(p => p.status === 'running') ?? doc.progress.find(p => p.status === 'failed')
   return event ? <Status event={event} /> : <Workflow />
 }
@@ -33,9 +35,10 @@ type NavigationProps = {
   choose: (projectId?: string) => void
 }
 
-function SidebarToggle({ visible, toggle }: Pick<NavigationProps, 'visible' | 'toggle'>) {
+function SidebarToggle({ visible, toggle, waiting }: Pick<NavigationProps, 'visible' | 'toggle'> & { waiting?: boolean }) {
   const label = visible ? 'Hide sidebar' : 'Show sidebar'
-  return <button title={label} aria-label={label} onClick={toggle}><PanelLeft /></button>
+  return <button title={label} aria-label={label} aria-description={waiting ? waitingLabel : undefined}
+    className={waiting ? 'waiting' : undefined} onClick={toggle}><PanelLeft /></button>
 }
 
 type Chat = { id: string; project: Project }
@@ -94,7 +97,9 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
   const [manual, setManual] = useState(false)
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
-  const runningTool = waiting && current.activity.findLast(item => item.kind === 'tool' && item.status === 'running')
+  const prompts = workspace.prompts.filter(request => request.chatId === id)
+  const running = waiting && !prompts.length
+  const runningTool = running && current.activity.findLast(item => item.kind === 'tool' && item.status === 'running')
   const waitingStatus = { role: 'status', 'aria-label': 'Waiting for reply' }
   const log = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
@@ -167,7 +172,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
   return (
     <section id={'quick-chat-' + id} className="quick-chat" aria-label={'Quick Chat for ' + label} hidden={!visible}>
       <div className="inspector-head">
-        <MessageCircleMore />
+        {prompts.length ? <Status waiting /> : <MessageCircleMore />}
         <h2 title={project.folder}>{label}</h2>
         {visible && <UsageButton turns={turns} />}
         {visible && <ModelSettingsButton projectId={project.id} value={modelSettings}
@@ -190,18 +195,24 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
             <div className="output user">{text}</div>
             {activity.map(item => (
               <div key={item.id} {...(item === runningTool && waitingStatus)}>
-                <ActivityEntry item={item} active={status === 'waiting'} />
+                <ActivityEntry item={item} active={status === 'waiting' && running} />
               </div>
             ))}
             {status === 'error' ? <div className="output error" role="alert">{reply}</div>
               : reply && <div className="output agent"><AgentReply text={reply} /></div>}
           </Fragment>
         ))}
-        {waiting && !runningTool && <span className="status running" {...waitingStatus}><LoaderCircle /></span>}
+        {running && !runningTool && <span className="status running" {...waitingStatus}><LoaderCircle /></span>}
       </div>
-      <ChatComposer input={visible ? input : undefined} workspace={workspace} projectId={project.id}
-        canvasName={canvasName} state={composer} change={setComposer}
-        send={waiting ? undefined : send} steerId={waiting ? current.steerId : undefined} />
+      {prompts.length ? (
+        <div className="chat-prompts">
+          {prompts.map(request => <CodexPromptForm key={request.id} request={request} stop={close} stopping={false} />)}
+        </div>
+      ) : (
+        <ChatComposer input={visible ? input : undefined} workspace={workspace} projectId={project.id}
+          canvasName={canvasName} state={composer} change={setComposer}
+          send={waiting ? undefined : send} steerId={waiting ? current.steerId : undefined} />
+      )}
     </section>
   )
 }
@@ -209,7 +220,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
 type SidebarProps = NavigationProps & { chats: ReturnType<typeof useChats> }
 
 export function Sidebar({ workspace, visible, toggle, activate, choose, chats }: SidebarProps) {
-  const { documents, projects, activeId, choosing } = workspace
+  const { documents, projects, activeId, choosing, prompts } = workspace
   const [collapsed, setCollapsed] = useState(new Set<string>())
   const [now, setNow] = useState(() => new Date())
   const chatInput = useRef<HTMLTextAreaElement>(null)
@@ -254,11 +265,16 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
             const label = folderName(folder)
             const expanded = !collapsed.has(id)
             const chat = chats.list.find(item => item.project.id === id)
+            const chatWaiting = chat && prompts.some(request => request.chatId === chat.id)
+            const canvases = documents.filter(doc => doc.projectId === id)
+            const waiting = (doc: Document) => prompts.some(request => request.canvasId === doc.id)
+            const hiddenQuestion = !expanded && canvases.some(waiting)
             return (
               <div key={id} className="project-group">
                 <div className="project-row">
                   <button
                     aria-expanded={expanded} title={folder} className="project-folder"
+                    aria-description={hiddenQuestion ? waitingLabel : undefined}
                     onClick={() => setCollapsed(previous => {
                       const next = new Set(previous)
                       if (expanded) next.add(id)
@@ -267,30 +283,31 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
                     })}
                   >
                     {expanded ? <ChevronDown /> : <ChevronRight />}
-                    {expanded ? <FolderOpen /> : <Folder />}
+                    {expanded ? <FolderOpen /> : hiddenQuestion ? <Status waiting /> : <Folder />}
                     <span>{label}</span>
                   </button>
                   <button title="Quick Chat" aria-label={'Quick Chat for ' + label}
+                    aria-description={chatWaiting ? waitingLabel : undefined}
                     aria-pressed={!!chat}
                     onClick={() => {
                       if (chat && chat.id === chats.expandedId) chatInput.current?.focus()
                       else chats.open(project)
                     }}>
-                    <MessageCircleMore />
+                    {chatWaiting ? <Status waiting /> : <MessageCircleMore />}
                   </button>
                   <button title="Add canvas" aria-label={'Add canvas to ' + label} disabled={choosing} onClick={() => choose(id)}>
                     <Plus />
                   </button>
                 </div>
                 {expanded && <div className="project-canvases">
-                  {documents.filter(doc => doc.projectId === id).map(doc => {
+                  {canvases.map(doc => {
                     const name = canvasName(doc, documents)
                     const pending = hasPending(doc.graph)
                     const time = visible ? interactionTime(doc.lastInteractedAt, now) : undefined
                     return (
                       <button key={doc.id} title={name} aria-current={doc.id === activeId ? 'page' : undefined}
-                        aria-description={pending ? 'Pending' : time?.description} onClick={() => activate(doc.id)}>
-                        <CanvasIcon doc={doc} /><span>{name}</span>
+                        aria-description={pending ? 'Pending' : waiting(doc) ? waitingLabel : time?.description} onClick={() => activate(doc.id)}>
+                        <CanvasIcon doc={doc} waiting={waiting(doc)} /><span>{name}</span>
                         {pending ? <span className="pending-badge" aria-hidden="true">Pending</span>
                           : time && <time dateTime={time.dateTime} aria-hidden="true">{time.label}</time>}
                       </button>
@@ -306,11 +323,13 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
             {chats.list.map(({ id, project }) => {
               const expanded = id === chats.expandedId
               const label = folderName(project.folder)
+              const waiting = prompts.some(request => request.chatId === id)
               return (
                 <button key={id} ref={expanded ? chatEntry : undefined} title={project.folder} aria-label={'Chat for ' + label}
                   aria-expanded={expanded} aria-controls={'quick-chat-' + id}
+                  aria-description={waiting ? waitingLabel : undefined}
                   onClick={() => chats.expand(expanded ? undefined : id)}>
-                  <MessageCircleMore /><span>{label}</span>
+                  {waiting ? <Status waiting /> : <MessageCircleMore />}<span>{label}</span>
                 </button>
               )
             })}
@@ -338,20 +357,22 @@ export function Tabs({ workspace, visible, toggle, activate, choose }: Navigatio
   }, [activeId, visible])
   return (
     <div className="tabs-row">
-      {!visible && <SidebarToggle visible={visible} toggle={toggle} />}
+      {!visible && <SidebarToggle visible={visible} toggle={toggle}
+        waiting={workspace.prompts.some(request => !request.canvasId || !tabs.includes(request.canvasId))} />}
       <div className="tabs" role="tablist" aria-label="Open canvases" ref={list}
         onWheel={event => { if (!event.deltaX) event.currentTarget.scrollLeft += event.deltaY }}>
         {tabs.map((id, index) => {
           const doc = documents.find(d => d.id === id)!
           const name = canvasName(doc, documents)
           const pending = hasPending(doc.graph)
+          const waiting = workspace.prompts.some(request => request.canvasId === id)
           const folder = workspace.projects.find(p => p.id === doc.projectId)!.folder
           return (
             <div key={id} className={'tab' + (id === activeId ? ' active' : '')}
               onAuxClick={event => { if (event.button === 1) close(id) }}>
               <button
                 role="tab" aria-selected={id === activeId} aria-label={name} title={name + '\n' + folder}
-                aria-description={pending ? 'Pending' : undefined}
+                aria-description={pending ? 'Pending' : waiting ? waitingLabel : undefined}
                 tabIndex={id === activeId ? 0 : -1}
                 onClick={() => activate(id)}
                 onKeyDown={event => {
@@ -365,7 +386,7 @@ export function Tabs({ workspace, visible, toggle, activate, choose }: Navigatio
                   list.current?.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus()
                 }}
               >
-                <CanvasIcon doc={doc} /><span>{name}</span>
+                <CanvasIcon doc={doc} waiting={waiting} /><span>{name}</span>
                 {pending && <span className="pending-badge">Pending</span>}
               </button>
               <button className="close-tab" aria-label={'Close ' + name} title="Close tab" onClick={() => close(id)}>

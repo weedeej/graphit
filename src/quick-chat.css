@@ -40,3 +40,15 @@
 .quick-chat .answer-choices { font-size: 14px; }
 .quick-chat .message-field > textarea,
 .quick-chat .message-actions button.run { font-size: 16px; }
+
+/* Keep the draft and Send answer visible together in short windows. */
+@media (max-height: 540px) {
+  .quick-chat .answer-prompt { gap: 10px; }
+  .quick-chat .answer-prompt .answer-question { font-size: 19px; }
+  .quick-chat .answer-prompt .message-field:has(> textarea) {
+    gap: 2px;
+    padding: 6px;
+    border-radius: 9px;
+  }
+  .quick-chat .answer-prompt .message-field > textarea { min-height: 1lh; }
+}

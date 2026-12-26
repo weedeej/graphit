@@ -9,7 +9,7 @@ function reference(key: number, token: Token, label: ReactNode[]) {
   const url = token.attrGet('href') || token.attrGet('src')
   const showUrl = url && token.info !== 'auto' && label[0] !== url
   return (
-    <span key={key} className="reply-reference">
+    <span key={key} className="reply-reference" data-source={url}>
       {label}{showUrl && (label.length ? ' (' + url + ')' : url)}
     </span>
   )

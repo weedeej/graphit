@@ -7,16 +7,25 @@ import { ChatComposer, type ComposerState } from './chat-composer'
 import { useMentionPicker, type MentionSource } from './mention-picker'
 import { ModelSettingsButton } from './model-settings'
 import { startNodeId } from './plan'
+import { EvidenceQuote, FailedCheckAction, ResultOutput } from './result-actions'
+import type { ResultNote } from './result-evidence'
 import type { Activity, Progress, Step } from './shared'
 import { UsageButton } from './usage-inspector'
-import type { Document, NodeProgress } from './workspace'
+import type { Document, NodeProgress, Workspace } from './workspace'
 import { WriteScopeEditor } from './write-scope-editor'
 
 function Close({ onClick }: { onClick: () => void }) {
   return <button onClick={onClick} title="Close" aria-label="Close"><X /></button>
 }
 
-export function ActivityEntry({ item, active }: { item: Omit<Activity, 'nodeId'>; active: boolean }) {
+type ActivityEntryProps = {
+  item: Omit<Activity, 'nodeId'>
+  active: boolean
+  projectId: string
+  source: string
+}
+
+export function ActivityEntry({ item, active, projectId, source }: ActivityEntryProps) {
   if (item.kind === 'commentary') return <div className="output commentary"><AgentReply text={item.text} /></div>
   if (item.kind === 'steer') return (
     <div className={item.sender ? 'output steer' : 'output steer user'}>
@@ -25,25 +34,29 @@ export function ActivityEntry({ item, active }: { item: Omit<Activity, 'nodeId'>
     </div>
   )
   return (
-    <div className="tool-entry">
-      <SquareTerminal />
-      <span className="output">{item.text}</span>
-      {active && item.status === 'running' && <LoaderCircle aria-label="Running" />}
-      {item.status === 'completed' && <Check aria-label="Completed" />}
-      {item.status === 'failed' && <CircleAlert aria-label="Failed" />}
-    </div>
+    <>
+      <div className="tool-entry">
+        <SquareTerminal />
+        <span className="output">{item.text}</span>
+        {active && item.status === 'running' && <LoaderCircle aria-label="Running" />}
+        {item.status === 'completed' && <Check aria-label="Completed" />}
+        {item.status === 'failed' && <CircleAlert aria-label="Failed" />}
+      </div>
+      {item.status === 'failed' && <FailedCheckAction projectId={projectId} source={source} text={item.text} draftKey={item} />}
+    </>
   )
 }
 
 type ActivityProps = {
   doc: Document
+  title: string
   waiting: (nodeId: string) => boolean
   select: (id: string) => void
   close: () => void
   results: Map<string, Progress>
 }
 
-export function ActivityPanel({ doc, results, waiting, select, close }: ActivityProps) {
+export function ActivityPanel({ doc, title: canvasTitle, results, waiting, select, close }: ActivityProps) {
   const feed = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const { activity, progress, graph } = doc
@@ -55,9 +68,11 @@ export function ActivityPanel({ doc, results, waiting, select, close }: Activity
   const logged = new Set(activity.map(item => item.nodeId))
   const nodes = new Map(graph.nodes.map(node => [node.id, node]))
   const start = startNodeId(graph)
+  function nodeName(id: string) {
+    return nodes.get(id)?.title.trim() || (id === start ? 'Start Node' : 'Untitled node')
+  }
   function link(id: string) {
-    const node = nodes.get(id)
-    const title = node?.title.trim() || (id === start ? 'Start Node' : 'Untitled node')
+    const title = nodeName(id)
     return (
       <button className="activity-node" key={id} aria-label={'Show ' + title} onClick={() => select(id)}
         aria-description={waiting(id) ? waitingLabel : undefined}>
@@ -78,7 +93,8 @@ export function ActivityPanel({ doc, results, waiting, select, close }: Activity
         {activity.map((item, index) => (
           <div className="activity-item" key={JSON.stringify([item.nodeId, item.id])}>
             {item.nodeId !== activity[index - 1]?.nodeId && link(item.nodeId)}
-            <ActivityEntry item={item} active={results.get(item.nodeId)?.status === 'running' && !waiting(item.nodeId)} />
+            <ActivityEntry item={item} active={results.get(item.nodeId)?.status === 'running' && !waiting(item.nodeId)}
+              projectId={doc.projectId} source={canvasTitle + ' · ' + nodeName(item.nodeId)} />
           </div>
         ))}
         {progress.filter(event => !logged.has(event.nodeId)).map(event => link(event.nodeId))}
@@ -94,7 +110,7 @@ type InspectorProps = {
   changeComposer?: (turn: NodeProgress, state: ComposerState) => void
   activity: Activity[]
   locked: boolean
-  source: MentionSource
+  source: MentionSource & { workspace: Pick<Workspace, 'update'> }
   update: (node: Step, field?: 'title' | 'instruction') => void
   close: () => void
   remove?: () => void
@@ -106,6 +122,27 @@ type InspectorProps = {
 
 export function Inspector({ doc, node, event, activity, locked, source, changeComposer,
   update, close, remove, review, questions, start, retry }: InspectorProps) {
+  const name = node.title.trim() || (node.id === startNodeId(doc.graph) ? 'Start Node' : 'Untitled node')
+  const origin = source.canvasName(doc, source.workspace.documents) + ' · ' + name
+  const latestAttempt = (canvas: Document) => canvas.usageAttempts?.findLast(attempt => attempt.nodeId === node.id)?.attemptId
+  const attemptId = latestAttempt(doc)
+
+  async function saveNotes(notes: ResultNote[]) {
+    if (!event?.output) return
+    await window.graphit.saveResultNotes(doc.id, node.id, event.output, notes, attemptId)
+    source.workspace.update(doc.id, current => {
+      // A retry may have replaced this result while the write was in flight.
+      const index = current.progress.findIndex(result => result.nodeId === node.id)
+      const result = current.progress[index]
+      if (!result || latestAttempt(current) !== attemptId || result.output !== event.output ||
+        result.status !== event.status || (!attemptId && result !== event)) return current
+      const updated = { ...result }
+      if (notes.length) updated.resultNotes = notes
+      else delete updated.resultNotes
+      return { ...current, progress: current.progress.with(index, updated) }
+    })
+  }
+
   function updateDraft(field: 'title' | 'instruction', draft: Draft) {
     const updated = { ...node, [field]: draft.text }
     const mentions = { ...node.mentions }
@@ -159,6 +196,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
             <textarea aria-label="Instructions" placeholder="What should Codex do?" {...instruction.field} />
           </label>
           {instruction.list}
+          {node.resultEvidence && <EvidenceQuote evidence={node.resultEvidence} />}
           {review ?? ((retry || start) && <div className="node-actions">
             {retry && <button onClick={retry} disabled={locked} className="retry"><RotateCcw /> Retry node</button>}
             {start && <button onClick={start} disabled={locked}><Flag /> Set as Start Node</button>}
@@ -176,17 +214,18 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
           {event.status !== 'running' && event.composer?.error && (
             <div className="output composer-error" role="alert">{event.composer.error}{'\n'}{event.composer.text}</div>
           )}
-          {event.output && (
-            <div className="output">
-              {event.status === 'completed' ? <AgentReply text={event.output} /> : event.output}
-            </div>
-          )}
+          {event.output && (event.status === 'running' ? <div className="output">{event.output}</div> : (
+            <ResultOutput key={attemptId ?? event.output} draftKey={event} projectId={doc.projectId} source={origin}
+              text={event.output} failed={event.status === 'failed'} plain={event.status === 'stopped'}
+              notes={event.resultNotes} saveNotes={saveNotes} />
+          ))}
         </section>
       )}
       {activity.length > 0 && (
         <section role="log">
           <h3>Activity</h3>
-          {activity.map(item => <ActivityEntry key={item.id} item={item} active={event?.status === 'running' && !questions} />)}
+          {activity.map(item => <ActivityEntry key={item.id} item={item} active={event?.status === 'running' && !questions}
+            projectId={doc.projectId} source={origin} />)}
         </section>
       )}
     </aside>

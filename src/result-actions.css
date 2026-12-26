@@ -1,0 +1,93 @@
+.result-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  color: var(--text);
+  margin: 4px -4px 0;
+}
+.workbench .result-tools button {
+  gap: 5px;
+  height: 28px;
+  padding-inline: 7px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+.workbench .result-tools .lucide, .result-evidence .lucide { width: 15px; height: 15px; }
+.result-tools button:last-child { margin-left: auto; color: var(--accent); }
+.result-tools button:last-child:hover:not(:disabled, .run) { background: var(--wash); }
+.result-check .result-tools { margin-top: 0; }
+.result-tools button[title="Delete annotation"]:hover:not(:disabled) { color: var(--red); background: var(--fail); }
+.result-editor, .result-source, .result-targets {
+  margin-top: 6px;
+  padding: 9px;
+  border: 1px solid var(--outline);
+  border-radius: 9px;
+  background: var(--panel);
+}
+.result-note, .result-evidence {
+  margin: 8px 0 0;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.result-note { padding-top: 8px; border-top: 1px solid var(--line); }
+.node-inspector > .result-evidence { margin-bottom: 18px; }
+.result-evidence figcaption { display: flex; gap: 5px; align-items: center; color: var(--text); font-size: 12px; }
+.result-evidence .lucide { color: var(--red); }
+:is(.result-editor, .result-note, .result-evidence) blockquote {
+  margin: 6px 0;
+  border-left: 3px solid var(--accent);
+  padding-left: 8px;
+  color: var(--text);
+  max-height: 12vh;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.result-editor > :first-child, .result-note > :first-child { margin-top: 0; }
+.result-editor textarea {
+  display: block;
+  width: 100%;
+  resize: vertical;
+  field-sizing: content;
+  min-height: 4em;
+  max-height: 15vh;
+  border: 1px solid var(--outline);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--ink);
+  margin-top: 8px;
+  padding: 6px 8px;
+}
+.result-editor .result-tools { justify-content: flex-end; gap: 6px; margin: 8px 0 0; }
+.result-editor .result-tools button.run { margin: 0; padding-inline: 10px; color: white; }
+.result-source .result-tools { margin-top: -5px; margin-left: 0; flex-wrap: nowrap; }
+.result-source strong { overflow-wrap: anywhere; font: 12px var(--mono); user-select: text; }
+.result-source pre {
+  background: var(--canvas);
+  color: var(--ink);
+  overflow: auto;
+  user-select: text;
+  font: 12px/1.5 var(--mono);
+  padding: 6px;
+  margin: 2px 0 0;
+  max-height: 25vh;
+}
+.result-source mark { color: var(--accent); background: var(--wash); }
+.result-targets { max-height: 25vh; overflow: auto; padding: 4px; }
+.workbench .result-targets button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: start;
+  white-space: normal;
+  height: auto;
+  padding: 6px;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.result-targets button:last-child { color: var(--text); }
+.result-output .composer-error, .result-check .composer-error { white-space: pre-wrap; overflow-wrap: anywhere; }

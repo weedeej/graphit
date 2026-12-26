@@ -14,6 +14,9 @@ const graphit: Graphit = {
   load: () => invoke('load'),
   chooseWorkspace: () => invoke('choose-workspace'),
   newCanvas: (projectId, settings) => invoke('new-canvas', projectId, settings),
+  saveResultNotes: (...args) => invoke('save-result-notes', ...args),
+  proposeFollowUp: (...args) => invoke('propose-follow-up', ...args),
+  openResultSource: (...args) => invoke('open-result-source', ...args),
   onCanvasProposed(callback) {
     const receive = (_event: IpcRendererEvent, canvas: CanvasDoc) => callback(canvas)
     ipcRenderer.on('canvas-proposed', receive)

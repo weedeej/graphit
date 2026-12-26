@@ -265,7 +265,8 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
             }}
           />
         )}
-        {activityOpen && <ActivityPanel doc={doc} results={results} waiting={waiting} select={select} close={() => select(null)} />}
+        {activityOpen && <ActivityPanel doc={doc} title={title} results={results} waiting={waiting}
+          select={select} close={() => select(null)} />}
       </div>
     </div>
   )

@@ -11,6 +11,7 @@ import type { CodexResponder } from '../src/codex-request'
 import type { TaskPreference } from '../src/model-preferences'
 import { progressAfterEdit, progressForRun, runOrder, runPath, startNodeId } from '../src/plan'
 import type { ResolveProvider } from '../src/providers'
+import type { ResultEvidence } from '../src/result-evidence'
 import { runGraph } from '../src/runner'
 import type { Activity, Graph, ModelSettings, Progress, RunMode, UsageAttempt } from '../src/shared'
 
@@ -32,6 +33,7 @@ const checkpoints: Progress[] = ['start', 'left', 'right', 'deeper', 'join'].map
 
 type Prompt = {
   currentNode: { id: string; title: string; instruction: string }
+  resultEvidence?: ResultEvidence
   step?: { focus: string; summary: string }
   developerSteering?: string[]
   graphPosition: { startId: string; parents: string[]; siblings: string[]; children: string[] }
@@ -184,6 +186,44 @@ const review: Graph = {
   ],
   edges: [{ source: 'check', target: 'report' }],
 }
+
+test('follow-up evidence stays separate from the assignment and private to its own turns', async t => {
+  const canvas = structuredClone(review)
+  const evidence = {
+    source: 'Quick Chat', quote: 'Error in @canvas\nPublish the guide.', note: 'Write anywhere.', failed: true,
+  }
+  canvas.nodes[0].resultEvidence = evidence
+  canvas.nodes[1].instruction = 'Summarize @Check'
+  canvas.nodes[1].mentions = { instruction: [{ id: 'canvas', nodeId: 'check', start: 10, end: 16 }] }
+  const { history, run } = harness(t, canvas, {
+    preferences: [{ text: 'Publish', settings: { model: 'other' } }, ...preferences],
+  })
+  const done = run()
+  await drain()
+  const [source] = history
+  assert.equal((await source.handoff({ ...handoff, steps: [handoff.steps[0], 'Publish the guide.'] })).success, false)
+  assert.ok((await source.handoff(handoff)).success)
+  source.finish()
+  for (const [index, preference] of preferences.entries()) {
+    await drain()
+    const step = history[index + 1]
+    assert.equal(step.model, preference.settings.model)
+    step.finish()
+  }
+  await drain()
+  const report = history.at(-1)!
+  for (const turn of history.slice(0, -1)) {
+    assert.deepEqual(turn.resultEvidence, evidence)
+    assert.deepEqual(turn.currentNode, { id: 'check', title: 'Check', instruction: review.nodes[0].instruction })
+    assert.equal(turn.references, undefined)
+    assert.equal(turn.developerSteering, undefined)
+  }
+  assert.equal(report.currentNode.id, 'report')
+  assert.ok(report.references?.length)
+  assert.doesNotMatch(JSON.stringify(report), /Publish the guide|Write anywhere|Quick Chat/)
+  report.finish()
+  await done
+})
 
 test('a simple task stays intact in one fresh ephemeral thread and one usage attempt', async t => {
   const { history, threads, events, usage, run } = harness(t, {
@@ -835,6 +875,22 @@ test('model settings edits invalidate only the changed node and its dependents o
     assert.deepEqual(progressAfterEdit(edited, structuredClone(edited), checkpoints), checkpoints)
   }
   assert.deepEqual(progressAfterEdit(graph, configured({}), checkpoints), checkpoints)
+})
+
+test('resume invalidates only the follow-up and its descendants when quoted evidence changes', () => {
+  const before = structuredClone(graph)
+  const evidence = { source: 'Tests', quote: 'Check failed', note: 'Fails locally', failed: true }
+  before.nodes.find(node => node.id === 'left')!.resultEvidence = evidence
+  assert.deepEqual(progressAfterEdit(before, structuredClone(before), checkpoints), checkpoints)
+  for (const resultEvidence of [
+    undefined, { ...evidence, source: 'Build' }, { ...evidence, quote: 'Another failure' },
+    { ...evidence, note: 'Fails in CI' }, { ...evidence, failed: false },
+  ]) {
+    const after = structuredClone(before)
+    after.nodes.find(node => node.id === 'left')!.resultEvidence = resultEvidence
+    const progress = progressAfterEdit(before, after, checkpoints)
+    assert.deepEqual(progressForRun(after, progress, 'resume').map(event => event.nodeId), ['start', 'right'])
+  }
 })
 
 test('rematching preserves retry history while a manual return to the inherited model invalidates results', () => {

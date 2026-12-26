@@ -102,6 +102,7 @@ export async function runGraph(
     const prompt = () => JSON.stringify({
       graph: graph.title,
       currentNode: { id: nodeId, title: node.title, instruction: node.instruction },
+      resultEvidence: node.resultEvidence,
       graphPosition, references,
       otherUserNodes,
       parallelTasks: parallelTasks(),
@@ -130,7 +131,10 @@ export async function runGraph(
         // Keep large outputs and canvas snapshots out of every fresh prompt.
         // Steps can still look up completed parents and explicitly linked canvases.
         if (upstream.size) live.ancestorOutput = ancestorOutput
-        return { graphPosition, parallelTasks: parallelTasks(), references: stepReferences(references) }
+        return {
+          graphPosition, parallelTasks: parallelTasks(), references: stepReferences(references),
+          resultEvidence: node.resultEvidence,
+        }
       },
     })
   }

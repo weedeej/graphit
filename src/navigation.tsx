@@ -13,6 +13,8 @@ import { lastModelSettings, matchPreference, taskPreferences } from './model-pre
 import { ModelSettingsButton } from './model-settings'
 import { ActivityEntry } from './panels'
 import { ProviderSettings } from './provider-settings'
+import { ResultOutput } from './result-actions'
+import type { ResultNote } from './result-evidence'
 import { canvasName, hasPending, updateUsage, type Activity, type Project, type UsageAttempt } from './shared'
 import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
@@ -72,6 +74,7 @@ export function useChats() {
 
 type ChatTurn = {
   usageAttempts?: UsageAttempt[]
+  resultNotes?: ResultNote[]
   text: string
   activity: Omit<Activity, 'nodeId'>[]
   steerId?: string
@@ -193,18 +196,25 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
           if (visible) follow.current = element.scrollTop + element.clientHeight >= element.scrollHeight - 1
         }}
       >
-        {turns.map(({ text, activity, reply, status }, index) => (
-          <Fragment key={index}>
-            <div className="output user">{text}</div>
-            {activity.map(item => (
-              <div key={item.id} {...(item === runningTool && waitingStatus)}>
-                <ActivityEntry item={item} active={status === 'waiting' && running} />
-              </div>
-            ))}
-            {status === 'error' ? <div className="output error" role="alert">{reply}</div>
-              : reply && <div className="output agent"><AgentReply text={reply} /></div>}
-          </Fragment>
-        ))}
+        {turns.map(({ text, activity, reply, status, resultNotes }, index) => {
+          const source = 'Quick Chat · Turn ' + (index + 1)
+          return (
+            <Fragment key={index}>
+              <div className="output user">{text}</div>
+              {activity.map(item => (
+                <div key={item.id} {...(item === runningTool && waitingStatus)}>
+                  <ActivityEntry item={item} active={status === 'waiting' && running} projectId={project.id} source={source} />
+                </div>
+              ))}
+              {reply && (status === 'waiting' ? <div className="output agent"><AgentReply text={reply} /></div> : (
+                <ResultOutput projectId={project.id} source={source} text={reply} failed={status === 'error'}
+                  className={status === 'error' ? 'error' : 'agent'} notes={resultNotes} saveNotes={async notes => {
+                    setTurns(prev => prev.with(index, { ...prev[index], resultNotes: notes }))
+                  }} />
+              ))}
+            </Fragment>
+          )
+        })}
         {running && !runningTool && <span className="status running" {...waitingStatus}><LoaderCircle /></span>}
       </div>
       {prompts.length ? (

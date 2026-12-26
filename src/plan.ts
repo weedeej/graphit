@@ -84,6 +84,11 @@ function sameMentions(before: Mention[] = [], after: Mention[] = []) {
     id === after[i].id && nodeId === after[i].nodeId && start === after[i].start && end === after[i].end)
 }
 
+function sameResultEvidence(before: Step['resultEvidence'], after: Step['resultEvidence']) {
+  return before?.source === after?.source && before?.quote === after?.quote &&
+    before?.note === after?.note && before?.failed === after?.failed
+}
+
 function sameWriteScope(before?: string[], after?: string[]) {
   if (before === after) return true
   if (!before || !after) return false
@@ -115,6 +120,7 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
     const { id, title, instruction, mentions } = node
     const old = nodes.get(id)
     if (!old || old.title !== title || old.instruction !== instruction) continue
+    if (!sameResultEvidence(old.resultEvidence, node.resultEvidence)) continue
     if (!sameWriteScope(old.writeScope, node.writeScope)) continue
     // Rematching a preference at dispatch must not erase the attempt being retried.
     if (!sameSelection(old, node)) continue

@@ -14,6 +14,7 @@ import { LiveCanvases } from './live-canvases'
 import { validTaskPreference, type TaskPreference } from './model-preferences'
 import { PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore, type ResolveProvider } from './providers'
+import { openResultSource } from './result-source'
 import { runGraph, runTask } from './runner'
 import { isManagedProvider, validWriteScope, type Activity, type Mention, type Progress, type RunMode,
   type SteerTarget, type UsageAttempt } from './shared'
@@ -125,6 +126,16 @@ function openCanvas() {
   handle('new-canvas', (projectId, settings) => {
     if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
     return store.newCanvas(projectId, settings)
+  })
+  handle('save-result-notes', (id, nodeId, output, notes, attemptId) =>
+    store.saveResultNotes(id, nodeId, output, notes, attemptId))
+  handle('propose-follow-up', (projectId, instruction, evidence) => {
+    checkProjectId(projectId)
+    send('canvas-proposed', store.proposeFollowUp(projectId, instruction, evidence))
+  })
+  handle('open-result-source', (projectId, target) => {
+    checkProjectId(projectId)
+    return openResultSource(store.projectFolder(projectId), target)
   })
   handle('review-canvas', (id, decision, nodeId, settings) => {
     if (!validModelSettings(settings)) throw new Error('Invalid model settings.')

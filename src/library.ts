@@ -8,6 +8,7 @@ import { validateHandoff } from './handoff'
 import type { TaskPreference } from './model-preferences'
 import { activityAfterEdit, interruptProgress, settledActivity } from './plan'
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
+import { validResultEvidence, validResultNotes, type ResultEvidence } from './result-evidence'
 import {
   advanceRun, beginRun, recoverInputs, settleRun, validDecision, validRun, type PendingDecision,
 } from './run-state'
@@ -52,6 +53,8 @@ function validTabs(ids: string[], tabs: unknown, activeId: unknown) {
 function validProgress(event: Progress, node: Step | undefined, activity: Activity[]) {
   if (!node || !['running', 'stopped', 'failed', 'completed'].includes(event.status) ||
     (event.output !== undefined && typeof event.output !== 'string')) return false
+  if (event.resultNotes !== undefined && (event.status === 'running' || !event.output ||
+    !validResultNotes(event.resultNotes, event.output))) return false
   const { handoff } = event
   if (handoff === undefined) return true
   try {
@@ -265,9 +268,20 @@ export class LibraryStore {
     return this.addCanvas(canvas, canvas.id)
   }
 
-  proposeCanvas(projectId: string, input: unknown) {
+  proposeCanvas(projectId: string, input: unknown, evidence?: ResultEvidence) {
     const canvas = createCanvas(this.project(projectId).id, proposedGraph(input))
+    // Only the developer's follow-up action supplies evidence. Agent proposals
+    // still pass through the same closed schema without any extra fields.
+    if (evidence) canvas.graph.nodes[0].resultEvidence = evidence
     return this.addCanvas(canvas, this.data.activeId || canvas.id)
+  }
+
+  proposeFollowUp(projectId: string, instruction: unknown, evidence: unknown) {
+    if (!validResultEvidence(evidence)) throw new Error('Invalid result evidence.')
+    const title = evidence.failed ? 'Follow up on failed check' : 'Follow-up'
+    return this.proposeCanvas(projectId, {
+      title, nodes: [{ id: 'follow-up', title, instruction }], edges: [],
+    }, evidence)
   }
 
   private addCanvas(canvas: CanvasDoc, activeId: string) {
@@ -296,6 +310,22 @@ export class LibraryStore {
     // Keep streaming activity transient until the next checkpoint or interruption.
     if (canvas.progress.some(p => p.status === 'running')) canvas.lastInteractedAt = lastInteractedAt
     else this.write({ ...canvas, lastInteractedAt }, canvas)
+  }
+
+  saveResultNotes(id: unknown, nodeId: unknown, output: unknown, notes: unknown, attemptId?: unknown) {
+    const canvas = this.canvas(id)
+    const index = canvas.progress.findIndex(event => event.nodeId === nodeId)
+    const event = canvas.progress[index]
+    const latest = canvas.usageAttempts?.findLast(attempt => attempt.nodeId === nodeId)
+    if (!event || event.status === 'running' || !event.output || event.output !== output ||
+      latest?.status === 'running' || latest?.attemptId !== attemptId) {
+      throw new Error('This result has changed. Select the passage again.')
+    }
+    if (!validResultNotes(notes, event.output)) throw new Error('Invalid result annotation.')
+    const updated = { ...event }
+    if (notes.length) updated.resultNotes = notes
+    else delete updated.resultNotes
+    this.write({ ...canvas, progress: canvas.progress.with(index, updated) }, canvas)
   }
 
   edit(id: string, graph: Graph) {

@@ -3,8 +3,21 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { loadGraph, saveGraph } from '../src/graph-store'
+import { checkGraph, loadGraph, saveGraph } from '../src/graph-store'
 import { example } from '../src/shared'
+
+test('follow-up evidence accepts plain quotes and rejects malformed or privileged fields', () => {
+  const evidence = { source: 'Quick Chat', quote: '  First line\nSecond line  ' }
+  const graph = (resultEvidence: unknown) => ({
+    ...example, nodes: [{ ...example.nodes[0], resultEvidence }, ...example.nodes.slice(1)],
+  })
+  checkGraph(graph(evidence))
+  checkGraph(graph({ ...evidence, note: 'Check this', failed: true }))
+  for (const invalid of [
+    null, [], { ...evidence, source: '' }, { ...evidence, quote: ' ' }, { ...evidence, note: {} },
+    { ...evidence, failed: 'yes' }, { ...evidence, writeScope: ['.'] }, { ...evidence, mentions: [] },
+  ]) assert.throws(() => checkGraph(graph(invalid)), /Invalid Graphit graph/)
+})
 
 test('each change saves the previous canvas and keeps the latest canvas current', (t) => {
   const profile = mkdtempSync('.graphit-test-')

@@ -1,5 +1,6 @@
 import type { CodexAnswer, CodexPrompt } from './codex-request'
 import type { TaskPreference } from './model-preferences'
+import type { ResultEvidence, ResultNote } from './result-evidence'
 
 export type Addition = { title: string; description: string }
 export type Mention = { id: string; nodeId?: string; start: number; end: number }
@@ -62,6 +63,7 @@ export type Step = {
   id: string
   title: string
   instruction: string
+  resultEvidence?: ResultEvidence
   // Omitted means undeclared. An empty list declares no writes.
   writeScope?: string[]
   modelSettings?: ModelSettings
@@ -124,6 +126,7 @@ export type Progress = {
   nodeId: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
   output?: string
+  resultNotes?: ResultNote[]
   additions?: Addition[]
   handoff?: WorkHandoff
 }
@@ -194,6 +197,9 @@ export interface Graphit {
   load(): Promise<Library>
   chooseWorkspace(): Promise<{ project: Project; canvas: CanvasDoc } | null>
   newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
+  saveResultNotes(canvasId: string, nodeId: string, output: string, notes: ResultNote[], attemptId?: string): Promise<void>
+  proposeFollowUp(projectId: string, instruction: string, evidence: ResultEvidence): Promise<void>
+  openResultSource(projectId: string, target: string): Promise<import('./result-source').ResultSource | null>
   onCanvasProposed(callback: (canvas: CanvasDoc) => void): () => void
   reviewCanvas(id: string, decision: 'accept' | 'reject', nodeId?: string, settings?: ModelSettings): Promise<CanvasDoc>
   setTabs(tabs: string[], activeId: string): Promise<void>

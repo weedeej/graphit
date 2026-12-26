@@ -201,6 +201,8 @@ export function canvasName(doc: CanvasDoc, docs: CanvasDoc[]) {
 
 export interface Graphit {
   load(): Promise<Library>
+  connect?(): Promise<import('./background').DesktopSession>
+  connected?(): Promise<void>
   chooseWorkspace(): Promise<{ project: Project; canvas: CanvasDoc } | null>
   newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
   gitChanges(target: GitTarget): Promise<GitRepository[]>
@@ -226,6 +228,7 @@ export interface Graphit {
   sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[],
     preferences?: TaskPreference[], defaults?: ModelSettings, writeScope?: string[]): Promise<string>
   closeChat(chatId: string): Promise<void>
+  saveChatResultNotes?(chatId: string, index: number, output: string, notes: ResultNote[]): Promise<void>
   steer(steerId: string, message: string, mentions?: Mention[]): Promise<void>
   onSteerReady(callback: (target: SteerTarget, steerId: string) => void): () => void
   answerPrompt(id: number, attemptId: string, answer: CodexAnswer | null, pins?: ChoicePin[]): Promise<void>
@@ -233,7 +236,9 @@ export interface Graphit {
   onUsage(callback: (event: UsageAttempt, canvasId: string) => void): () => void
   onProgress(callback: (event: Progress, canvasId: string, graph?: Graph) => void): () => void
   onActivity(callback: (event: Activity, canvasId: string) => void): () => void
+  onRunEnded?(callback: (canvasId: string, dispatchId: string, error?: string) => void): () => void
   onChatProgress(callback: (event: ChatProgress, chatId: string) => void): () => void
+  onChatEnded?(callback: (chatId: string, status: 'completed' | 'error', reply: string) => void): () => void
 }
 
 declare global {

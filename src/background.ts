@@ -1,0 +1,45 @@
+import type { ResultNote } from './result-evidence'
+import {
+  updateUsage, type Activity, type ChatProgress, type Library, type ModelSettings,
+  type PromptRequest, type SteerTarget, type UsageAttempt,
+} from './shared'
+
+export type ChatTurn = {
+  usageAttempts?: UsageAttempt[]
+  resultNotes?: ResultNote[]
+  text: string
+  activity: Omit<Activity, 'nodeId'>[]
+  steerId?: string
+  reply: string
+  status: 'waiting' | 'completed' | 'error'
+}
+
+export type LiveChat = {
+  id: string
+  projectId: string
+  turns: ChatTurn[]
+  settings?: ModelSettings
+  defaults?: ModelSettings
+  manual: boolean
+  writeScope?: string[]
+}
+
+export type DesktopSession = Library & {
+  live?: {
+    runs: { canvasId: string; dispatchId: string; stopping: boolean }[]
+    prompts: PromptRequest[]
+    steers: { target: SteerTarget; steerId: string }[]
+    chats: LiveChat[]
+  }
+}
+
+export function applyChatProgress(turn: ChatTurn, event: ChatProgress): ChatTurn {
+  if (event.kind === 'usage') return { ...turn, usageAttempts: updateUsage(turn.usageAttempts, event.attempt) }
+  if (event.kind === 'answer') return { ...turn, reply: event.text }
+  if (event.kind === 'commentary' && !event.text) {
+    return { ...turn, activity: turn.activity.filter(item => item.id !== event.id) }
+  }
+  const row = turn.activity.findIndex(item => item.id === event.id)
+  const activity = row < 0 ? [...turn.activity, event] : turn.activity.with(row, event)
+  return { ...turn, activity }
+}

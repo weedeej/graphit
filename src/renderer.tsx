@@ -8,12 +8,13 @@ import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
 import './editor.css'
 import './shell.css'
+import type { DesktopSession } from './background'
 import { Canvas, sameEdge, Status, type Selection } from './canvas'
 import { CodexPromptForm } from './codex-dialog'
 import { folderName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { runOrder, startNodeId } from './plan'
-import { canvasName, example, hasPending, type Graph, type Library, type RunMode, type Step } from './shared'
+import { canvasName, example, hasPending, type Graph, type RunMode, type Step } from './shared'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
 
 type EditorProps = {
@@ -283,14 +284,19 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
 
 const compact = matchMedia('(max-width: 1000px)')
 
-function App({ initial }: { initial: Library }) {
+function App({ initial }: { initial: DesktopSession }) {
   const workspace = useWorkspace(initial)
   const { projects, documents, activeId, error, warn } = workspace
   const doc = documents.find(d => d.id === activeId)
   const project = projects.find(p => p.id === doc?.projectId)
   const viewports = useRef(new Map<string, Viewport>())
   const [visible, setVisible] = useState(!compact.matches)
-  const chats = useChats()
+  const chats = useChats(initial)
+
+  // Release events queued since the snapshot only after both sets of listeners mount.
+  useEffect(() => {
+    window.graphit.connected?.().catch(e => warn(message(e)))
+  }, [warn])
 
   useEffect(() => {
     const adapt = () => setVisible(!compact.matches)
@@ -342,6 +348,7 @@ function App({ initial }: { initial: Library }) {
 }
 
 const root = createRoot(document.getElementById('root')!)
-window.graphit.load().then(initial => {
+const session = window.graphit.connect?.() ?? window.graphit.load()
+session.then(initial => {
   root.render(<App initial={initial} />)
 }).catch(e => root.render(<div className="alert" role="alert">{message(e)}</div>))

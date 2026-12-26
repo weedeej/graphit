@@ -4,6 +4,7 @@ import {
   PanelLeft, Plus, Settings, Workflow, X,
 } from 'lucide-react'
 import { AgentReply } from './agent-reply'
+import { applyChatProgress, type ChatTurn, type DesktopSession, type LiveChat } from './background'
 import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
@@ -16,8 +17,7 @@ import { ActivityEntry } from './panels'
 import { PinResultButton, ProjectPinsButton } from './pin-editor'
 import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
-import type { ResultNote } from './result-evidence'
-import { canvasName, hasPending, updateUsage, type Activity, type Project, type UsageAttempt } from './shared'
+import { canvasName, hasPending, type Project } from './shared'
 import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
 import { WriteScopeEditor } from './write-scope-editor'
@@ -46,10 +46,18 @@ function SidebarToggle({ visible, toggle, waiting }: Pick<NavigationProps, 'visi
     className={waiting ? 'waiting' : undefined} onClick={toggle}><PanelLeft /></button>
 }
 
-type Chat = { id: string; project: Project }
+type Chat = { id: string; project: Project; restored?: LiveChat }
 
-export function useChats() {
-  const [chats, setChats] = useState<{ list: Chat[]; expandedId?: string }>({ list: [] })
+export function useChats({ projects, live }: DesktopSession) {
+  const [chats, setChats] = useState<{ list: Chat[]; expandedId?: string }>(() => ({
+    list: live?.chats.map(chat => {
+      const project = projects.find(p => p.id === chat.projectId)!
+      const steerId = live.steers.find(({ target }) => 'chatId' in target && target.chatId === chat.id)?.steerId
+      const turn = chat.turns.at(-1)
+      const turns = turn?.status === 'waiting' ? chat.turns.with(-1, { ...turn, steerId }) : chat.turns
+      return { id: chat.id, project, restored: { ...chat, turns } }
+    }) ?? [],
+  }))
 
   function open(project: Project) {
     const id = crypto.randomUUID()
@@ -74,15 +82,6 @@ export function useChats() {
   return { ...chats, expand, open, close }
 }
 
-type ChatTurn = {
-  usageAttempts?: UsageAttempt[]
-  resultNotes?: ResultNote[]
-  text: string
-  activity: Omit<Activity, 'nodeId'>[]
-  steerId?: string
-  reply: string
-  status: 'waiting' | 'completed' | 'error'
-}
 type ChatProps = {
   chat: Chat
   input: RefObject<HTMLTextAreaElement | null>
@@ -92,16 +91,16 @@ type ChatProps = {
   workspace: Workspace
 }
 
-function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatProps) {
-  const { id, project } = chat
+function QuickChat({ chat, input, visible, minimize, close: dismiss, workspace }: ChatProps) {
+  const { id, project, restored } = chat
   const { warn } = workspace
   const label = folderName(project.folder)
-  const [turns, setTurns] = useState<ChatTurn[]>([])
+  const [turns, setTurns] = useState<ChatTurn[]>(restored?.turns ?? [])
   const [composer, setComposer] = useState<ComposerState>()
-  const [modelSettings, setModelSettings] = useState(() => lastModelSettings(project.id))
-  const [writeScope, setWriteScope] = useState<string[]>()
-  const defaults = useRef(modelSettings)
-  const [manual, setManual] = useState(false)
+  const [modelSettings, setModelSettings] = useState(() => restored ? restored.settings : lastModelSettings(project.id))
+  const [writeScope, setWriteScope] = useState(restored?.writeScope)
+  const defaults = useRef(restored ? restored.defaults : modelSettings)
+  const [manual, setManual] = useState(restored?.manual ?? false)
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
   const prompts = workspace.prompts.filter(request => request.chatId === id)
@@ -111,9 +110,10 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
   const log = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
 
-  useEffect(() => () => {
+  function close() {
     window.graphit.closeChat(id).catch(e => warn(message(e)))
-  }, [id, warn])
+    dismiss()
+  }
 
   useLayoutEffect(() => {
     if (visible) input.current?.focus()
@@ -133,14 +133,12 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
     if (visible && follow.current) element.scrollTop = element.scrollHeight
   }, [turns, visible])
 
-  async function send(draft: Draft) {
-    follow.current = true
-    const index = turns.length
-    const text = draft.text.trim()
-    setTurns(prev => [...prev, { text, activity: [], reply: '', status: 'waiting' }])
-
+  useEffect(() => {
     function update(change: (turn: ChatTurn) => ChatTurn) {
-      setTurns(prev => prev.with(index, change(prev[index])))
+      setTurns(prev => {
+        const turn = prev.at(-1)
+        return turn?.status === 'waiting' ? prev.with(-1, change(turn)) : prev
+      })
     }
 
     const unsubscribeSteer = window.graphit.onSteerReady?.((target, steerId) => {
@@ -149,30 +147,41 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
     const unsubscribe = window.graphit.onChatProgress((event, chatId) => {
       if (chatId !== id) return
       if (event.kind === 'steer' && !event.sender) follow.current = true
-      update(turn => {
-        if (event.kind === 'usage') return { ...turn, usageAttempts: updateUsage(turn.usageAttempts, event.attempt) }
-        if (event.kind === 'answer') return { ...turn, reply: event.text }
-        if (event.kind === 'commentary' && !event.text) {
-          return { ...turn, activity: turn.activity.filter(item => item.id !== event.id) }
-        }
-        const row = turn.activity.findIndex(item => item.id === event.id)
-        const activity = row < 0 ? [...turn.activity, event] : turn.activity.with(row, event)
-        return { ...turn, activity }
-      })
+      update(turn => applyChatProgress(turn, event))
     })
+    return () => {
+      unsubscribe()
+      unsubscribeSteer?.()
+    }
+  }, [id])
+
+  function finish(index: number, status: 'completed' | 'error', reply: string) {
+    setTurns(prev => prev.with(index, { ...prev[index], reply, status }))
+  }
+
+  // The previous window owned the send promise for this turn.
+  useEffect(() => {
+    if (!waiting || turns.length !== restored?.turns.length) return
+    return window.graphit.onChatEnded?.((chatId, status, reply) => {
+      if (chatId === id) finish(turns.length - 1, status, reply)
+    })
+  }, [id, waiting, turns.length, restored])
+
+  async function send(draft: Draft) {
+    follow.current = true
+    const index = turns.length
+    const text = draft.text.trim()
+    setTurns(prev => [...prev, { text, activity: [], reply: '', status: 'waiting' }])
     try {
       const preferences = manual ? undefined : taskPreferences(project.id)
       const matched = !index && preferences ? matchPreference(preferences, text, modelSettings) : undefined
       if (matched) setModelSettings(matched)
       const reply = await window.graphit.sendChat(id, project.id, draft.text, matched ?? modelSettings, draft.mentions,
         preferences, defaults.current, ...(writeScope ? [writeScope] : []))
-      update(turn => ({ ...turn, reply, status: 'completed' }))
+      finish(index, 'completed', reply)
     } catch (e) {
       const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)
-      update(turn => ({ ...turn, reply, status: 'error' }))
-    } finally {
-      unsubscribe()
-      unsubscribeSteer?.()
+      finish(index, 'error', reply)
     }
   }
 
@@ -214,6 +223,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
                   extraAction={result => status === 'completed' && <PinResultButton {...result}
                     origin={{ chatId: id, turn: index + 1, attemptId: turns[index].usageAttempts?.at(-1)?.attemptId }} />}
                   className={status === 'error' ? 'error' : 'agent'} notes={resultNotes} saveNotes={async notes => {
+                    await window.graphit.saveChatResultNotes?.(id, index, reply, notes)
                     setTurns(prev => prev.with(index, { ...prev[index], resultNotes: notes }))
                   }} />
               ))}

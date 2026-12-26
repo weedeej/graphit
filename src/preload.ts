@@ -12,6 +12,8 @@ async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
 
 const graphit: Graphit = {
   load: () => invoke('load'),
+  connect: () => invoke('connect'),
+  connected: () => invoke('connected'),
   chooseWorkspace: () => invoke('choose-workspace'),
   newCanvas: (projectId, settings) => invoke('new-canvas', projectId, settings),
   gitChanges: target => invoke('git-changes', target),
@@ -52,6 +54,7 @@ const graphit: Graphit = {
     }
   },
   closeChat: (chatId) => invoke('close-chat', chatId),
+  saveChatResultNotes: (...args) => invoke('save-chat-result-notes', ...args),
   steer: (steerId, message, mentions) => invoke('steer', steerId, message, mentions),
   onSteerReady(callback) {
     const receive = (_event: IpcRendererEvent, target: SteerTarget, steerId: string) => callback(target, steerId)
@@ -80,10 +83,22 @@ const graphit: Graphit = {
     ipcRenderer.on('activity', receive)
     return () => ipcRenderer.removeListener('activity', receive)
   },
+  onRunEnded(callback) {
+    const receive = (_event: IpcRendererEvent, canvasId: string, dispatchId: string, error?: string) =>
+      callback(canvasId, dispatchId, error)
+    ipcRenderer.on('run-ended', receive)
+    return () => ipcRenderer.removeListener('run-ended', receive)
+  },
   onChatProgress(callback) {
     const receive = (_event: IpcRendererEvent, progress: ChatProgress, chatId: string) => callback(progress, chatId)
     ipcRenderer.on('chat-progress', receive)
     return () => ipcRenderer.removeListener('chat-progress', receive)
+  },
+  onChatEnded(callback) {
+    const receive = (_event: IpcRendererEvent, chatId: string, status: 'completed' | 'error', reply: string) =>
+      callback(chatId, status, reply)
+    ipcRenderer.on('chat-ended', receive)
+    return () => ipcRenderer.removeListener('chat-ended', receive)
   },
 }
 

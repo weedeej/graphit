@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { DesktopSession } from './background'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
 import { lastModelSettings, matchPreference, taskPreferences } from './model-preferences'
 import { activityAfterEdit, interruptProgress, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
-  hasPending, interruptedUsage, updateUsage, type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
+  hasPending, interruptedUsage, updateUsage, type CanvasDoc, type Graph, type Progress, type PromptRequest, type RunMode,
 } from './shared'
 
 // Keep drafts with the attempt when switching nodes or tabs.
@@ -26,10 +27,33 @@ export type Document = Omit<CanvasDoc, 'progress'> & {
   unread: Set<string>
 }
 
-function openDocument(canvas: CanvasDoc): Document {
+function openDocument(canvas: CanvasDoc, live?: DesktopSession['live']): Document {
+  const run = live?.runs.find(run => run.canvasId === canvas.id)
+  const progress = run ? canvas.progress.map(event => {
+    if (event.status !== 'running') return event
+    const steer = live?.steers.find(({ target }) =>
+      'canvasId' in target && target.canvasId === canvas.id && target.nodeId === event.nodeId)
+    return steer ? { ...event, steerId: steer.steerId } : event
+  }) : canvas.progress
   return {
-    ...canvas, past: [], future: [], selection: null, showActivity: false,
-    busy: false, reviewing: false, stopping: false, unread: new Set(),
+    ...canvas, progress, past: [], future: [], selection: null, showActivity: !!run,
+    busy: !!run, reviewing: false, stopping: run?.stopping ?? false, unread: new Set(),
+  }
+}
+
+function finishRun(doc: Document, before: Graph, failed = false): Document {
+  const unread = new Set(doc.unread)
+  if (!failed && doc.progress.every(event => event.status === 'completed')) {
+    const existing = new Set(before.nodes.map(node => node.id))
+    for (const node of doc.graph.nodes) {
+      if (node.additionOf && !existing.has(node.id)) unread.add(node.id)
+    }
+  }
+  return {
+    ...doc, unread, busy: false, stopping: false, activity: settledActivity(doc.activity),
+    progress: failed ? doc.progress.map(interruptProgress) : doc.progress,
+    usageAttempts: interruptedUsage(doc.usageAttempts),
+    showActivity: !failed && doc.showActivity && !!doc.activity.length,
   }
 }
 
@@ -45,14 +69,16 @@ async function saveGraph(graph: Graph, id: string) {
   }
 }
 
-export function useWorkspace(initial: Library) {
+export function useWorkspace(initial: DesktopSession) {
   const [projects, setProjects] = useState(initial.projects)
-  const [documents, setDocuments] = useState(() => initial.canvases.map(openDocument))
+  const [documents, setDocuments] = useState(() => initial.canvases.map(canvas => openDocument(canvas, initial.live)))
   const [navigation, navigate] = useState({ tabs: initial.tabs, activeId: initial.activeId })
   const [choosing, setChoosing] = useState(false)
-  const [prompts, setPrompts] = useState<PromptRequest[]>([])
+  const [prompts, setPrompts] = useState<PromptRequest[]>(initial.live?.prompts ?? [])
   const [error, warn] = useState('')
   const { tabs, activeId } = navigation
+  // Reattached runs finish by dispatch ID. Locally started runs own their invoke promise.
+  const active = useRef(new Map<string, string | symbol>(initial.live?.runs.map(run => [run.canvasId, run.dispatchId])))
 
   const update = useCallback((id: string, change: (doc: Document) => Document) => {
     setDocuments(docs => docs.map(doc => doc.id === id ? change(doc) : doc))
@@ -153,6 +179,13 @@ export function useWorkspace(initial: Library) {
 
   useEffect(() => window.graphit.onPrompt?.(setPrompts), [])
 
+  useEffect(() => window.graphit.onRunEnded?.((id, dispatchId, error) => {
+    if (active.current.get(id) !== dispatchId) return
+    active.current.delete(id)
+    update(id, doc => finishRun(doc, doc.run?.graph ?? doc.graph, error !== undefined))
+    if (error !== undefined) warn(error)
+  }), [update])
+
   useEffect(() => window.graphit.onUsage?.((event, id) => {
     update(id, doc => !doc.busy && event.status === 'running' ? doc
       : { ...doc, usageAttempts: updateUsage(doc.usageAttempts, event) })
@@ -222,9 +255,9 @@ export function useWorkspace(initial: Library) {
   }
 
   async function run(doc: Document, mode: RunMode) {
-    if (doc.busy || doc.reviewing || hasPending(doc.graph)) return
+    if (doc.busy || doc.reviewing || hasPending(doc.graph) || active.current.has(doc.id)) return
     const { id } = doc
-    const before = new Set(doc.graph.nodes.map(node => node.id))
+    active.current.set(id, Symbol())
     let retained: Progress[] | undefined
     try {
       const { retained: progress, pending } = prepareRun(doc.graph, doc.progress, mode)
@@ -247,19 +280,7 @@ export function useWorkspace(initial: Library) {
       }))
       warn('')
       await window.graphit.run(graph, id, mode, preferences)
-      update(id, prev => {
-        const unread = new Set(prev.unread)
-        if (prev.progress.every(event => event.status === 'completed')) {
-          for (const node of prev.graph.nodes) {
-            if (node.additionOf && !before.has(node.id)) unread.add(node.id)
-          }
-        }
-        return {
-          ...prev, unread, busy: false, stopping: false, activity: settledActivity(prev.activity),
-          usageAttempts: interruptedUsage(prev.usageAttempts),
-          showActivity: prev.showActivity && !!prev.activity.length,
-        }
-      })
+      update(id, prev => finishRun(prev, doc.graph))
     } catch (e) {
       // A rejected run can already have committed results. The invoke reply can
       // even arrive before progress, so also check for new saved attempts.
@@ -272,19 +293,23 @@ export function useWorkspace(initial: Library) {
         // No committed event means dispatch may have failed before saving local edits.
         const started = retained && (prev.progress !== retained || newAttempt)
         const current = started ? saved ?? prev : doc
-        return {
-          ...prev, busy: false, stopping: false, showActivity: false,
-          graph: current.graph, run: current.run, progress: current.progress.map(interruptProgress),
-          usageAttempts: interruptedUsage(current.usageAttempts), activity: settledActivity(current.activity),
-        }
+        return finishRun({
+          ...prev, graph: current.graph, run: current.run, progress: current.progress,
+          usageAttempts: current.usageAttempts, activity: current.activity,
+        }, doc.graph, true)
       })
       warn(message(e))
+    } finally {
+      active.current.delete(id)
     }
   }
 
   function stop(id: string) {
+    const owner = active.current.get(id)
+    if (!owner) return
     update(id, doc => ({ ...doc, stopping: true }))
     window.graphit.stop(id).catch(e => {
+      if (active.current.get(id) !== owner) return
       update(id, doc => ({ ...doc, stopping: false }))
       warn(message(e))
     })

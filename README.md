@@ -39,7 +39,11 @@ Quick Chat uses the same handoff process in a temporary chat. After a handoff, y
 
 ## Stop, retry and resume
 
-**Stop** interrupts active tasks. Closing Graphit also interrupts them. Completed results survive reopening, and neither action undoes file changes. If a write scope check fails, dependent tasks stay blocked while independent branches can continue. For other task failures, Graphit stops starting new tasks while branches already in progress can finish.
+You can close the window while a canvas or Quick Chat is working. Graphit's main process keeps authorized work running, schedules tasks and saves canvas checkpoints. If Codex needs approval or an answer, the task waits for you. Reopen Graphit to reconnect to the same run and respond.
+
+To end work before closing the window, click **Stop** on each running canvas and **Close chat** for any active Quick Chat. Ending the Graphit process interrupts unfinished work. Completed canvas results stay saved, and stopping work doesn't undo file changes.
+
+If a write scope check fails, dependent tasks stay blocked while independent branches can continue. For other task failures, Graphit stops starting new tasks while branches already in progress can finish.
 
 - **Resume** reuses completed tasks and completed steps within a handoff. Unfinished steps restart from the beginning, as do interrupted tasks without a handoff. Check partial edits before resuming.
 - **Retry node** reruns the entire selected task using its upstream results. Graphit clears results that depended on the previous attempt. Use **Resume** to continue downstream.
@@ -61,13 +65,13 @@ Open **Git changes** in a node or Quick Chat. Graphit finds Git worktrees by loo
 
 Graphit stores the project list and tabs in `%APPDATA%\graphit-prototype\library.json`. Each `canvases\<canvas-id>\canvas.json` contains the graph, progress and activity for that canvas. Upgrading imports the previous `workspace.json` and `graph.json` once and leaves them and the old `versions` folder intact.
 
-The `versions` folder beside each `canvas.json` holds previous graph snapshots. To restore one, close Graphit and back up the canvas folder. Replace only the `graph` property in `canvas.json` with the snapshot's contents, set `progress` and `activity` to `[]`, then reopen Graphit.
+The `versions` folder beside each `canvas.json` holds previous graph snapshots. To restore one, let all work finish or stop it, close the window and wait for Graphit to exit. Back up the canvas folder. Replace only the `graph` property in `canvas.json` with the snapshot's contents, set `progress` and `activity` to `[]`, then reopen Graphit.
 
 ## Run from source
 
 From the `graphit-prototype` checkout, run `npm ci` and then `npm start`. To rebuild the Windows app, run `npm run build` followed by `npm run package`.
 
-If Windows has locked the running app, packaging leaves that build untouched and creates a separate folder under `release`. The command prints the full path to the new executable. Close the running app before opening the new build.
+If Windows has locked the running app, packaging leaves that build untouched and creates a separate folder under `release`. The command prints the full path to the new executable. Let all work finish or stop it, close the window and wait for the running build to exit before opening the new one.
 
 ## OpenAI-compatible providers
 

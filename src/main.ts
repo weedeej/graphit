@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
+import { applyChatProgress, type DesktopSession, type LiveChat } from './background'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
 import { steerActivity } from './codex-activity'
@@ -17,10 +18,11 @@ import { PinSources } from './pin-sources'
 import { pinsFor } from './project-pins'
 import { PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore, type ResolveProvider } from './providers'
+import { validResultNotes } from './result-evidence'
 import { openResultSource } from './result-source'
 import { runGraph, runTask } from './runner'
 import { isManagedProvider, validWriteScope, type Activity, type ChatProgress, type Mention, type Progress, type RunMode,
-  type SteerTarget, type UsageAttempt } from './shared'
+  type PromptRequest, type SteerTarget, type UsageAttempt } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
 declare const GRAPHIT_SOURCE_ROOT: string
@@ -57,8 +59,11 @@ function checkPreferences(value: unknown): asserts value is TaskPreference[] | u
   }
 }
 
-function openCanvas() {
-  Menu.setApplicationMenu(null)
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function createWindow() {
   const win = new BrowserWindow({
     title: 'Graphit',
     width: 1440,
@@ -81,11 +86,17 @@ function openCanvas() {
   view.on('will-frame-navigate', (event) => event.preventDefault())
   view.session.setPermissionRequestHandler((_webContents, _permission, respond) => respond(false))
   view.session.setPermissionCheckHandler(() => false)
-  app.on('second-instance', () => {
-    if (win.isMinimized()) win.restore()
-    win.focus()
-  })
+  win.once('ready-to-show', () => win.show())
+  return win
+}
 
+// One owner per locked profile. Windows subscribe to it and never start or
+// recover workers just by connecting.
+function startDesktop() {
+  let window: BrowserWindow | undefined
+  let quitting = false
+  type Delivery = [channel: string, ...args: unknown[]]
+  let connection: { frame: Electron.WebFrameMain; queue?: Delivery[] } | undefined
   let store: LibraryStore
   const providers = new ProviderStore(userData, safeStorage)
   const live = new LiveCanvases(() => store.data.canvases, logSteer, (projectId, input) => {
@@ -96,31 +107,73 @@ function openCanvas() {
   let choosing = false
   type ActiveRun = { controller: AbortController; dispatchId: string; stopping: boolean }
   const runs = new Map<string, ActiveRun>()
-  function send(channel: string, ...args: unknown[]) {
-    if (!view.isDestroyed() && !view.isCrashed()) view.send(channel, ...args)
+  function currentWindow() {
+    if (quitting || !window || window.isDestroyed()) throw new Error('Unknown Graphit window.')
+    return window
+  }
+  function send(...delivery: Delivery) {
+    if (!connection) return
+    const { frame, queue } = connection
+    if (queue) {
+      queue.push(structuredClone(delivery))
+      return
+    }
+    // A renderer can disappear during delivery. Its lifetime must never
+    // determine whether a worker succeeds or records its next checkpoint.
+    try {
+      if (!frame.isDestroyed() && !frame.detached) frame.send(...delivery)
+    } catch (error) {
+      connection = undefined
+      console.error(error)
+    }
   }
   function handle(channel: string, operation: (...args: unknown[]) => unknown) {
     ipcMain.handle(channel, async (event, ...args) => {
-      if (event.sender !== view || event.senderFrame !== view.mainFrame || event.senderFrame.url !== pathToFileURL(page).href) {
+      const view = currentWindow().webContents
+      if (event.sender !== view || view.isDestroyed() || view.isCrashed() ||
+          event.senderFrame !== view.mainFrame || event.senderFrame.url !== pathToFileURL(page).href) {
         throw new Error('Unknown Graphit window.')
       }
       try {
         return { value: await operation(...args) }
       } catch (error) {
-        return { error: error instanceof Error ? error.message : String(error) }
+        return { error: errorMessage(error) }
       }
     })
   }
-  handle('load', () => {
+  function load() {
     store ??= new LibraryStore(userData, GRAPHIT_SOURCE_ROOT)
     return store.data
+  }
+  handle('load', load)
+  handle('connect', (): DesktopSession => {
+    // Capture the entire session synchronously. Buffer subsequent changes
+    // until this renderer has installed its event listeners.
+    const snapshot = structuredClone({
+      ...load(),
+      live: {
+        runs: Array.from(runs, ([canvasId, { dispatchId, stopping }]) => ({ canvasId, dispatchId, stopping })),
+        prompts: pendingPrompts,
+        steers: Array.from(steers, ([steerId, { target }]) => ({ steerId, target })),
+        chats: Array.from(chats.values(), ({ transcript }) => transcript),
+      },
+    })
+    const frame = currentWindow().webContents.mainFrame
+    if (connection?.frame !== frame) connection = { frame, queue: [] }
+    return snapshot
+  })
+  handle('connected', () => {
+    if (!connection?.queue || connection.frame !== currentWindow().webContents.mainFrame) return
+    const { queue } = connection
+    connection.queue = undefined
+    for (const delivery of queue) send(...delivery)
   })
   handle('choose-workspace', async () => {
     if (choosing) throw new Error('The workspace picker is already open.')
     choosing = true
     try {
       const active = store.data.activeId
-      const result = await dialog.showOpenDialog(win, {
+      const result = await dialog.showOpenDialog(currentWindow(), {
         title: 'New Project',
         defaultPath: active ? store.project(store.canvas(active).projectId).folder : undefined,
         properties: ['openDirectory'],
@@ -167,8 +220,11 @@ function openCanvas() {
     }
     store.edit(canvas.id, graph)
   })
-  const prompts = new PromptRegistry(requests => send('prompt', requests),
-    (request, entries) => pinSources.pinChoices(store, request, entries))
+  let pendingPrompts: PromptRequest[] = []
+  const prompts = new PromptRegistry(requests => {
+    pendingPrompts = requests
+    send('prompt', requests)
+  }, (request, entries) => pinSources.pinChoices(store, request, entries))
   handle('answer-prompt', (id, attemptId, answer, pins) => prompts.answer(id, attemptId, answer, pins))
   function recordActivity(canvasId: string, event: Activity, dispatchId = runs.get(canvasId)?.dispatchId) {
     if (!dispatchId || !store.isActive(canvasId, dispatchId)) return
@@ -177,10 +233,10 @@ function openCanvas() {
   }
   function logSteer(target: SteerTarget, text: string, sender?: string) {
     const event = steerActivity(text, sender)
-    if ('chatId' in target) send('chat-progress', event, target.chatId)
+    if ('chatId' in target) chatProgress(target.chatId, event)
     else recordActivity(target.canvasId, { ...event, nodeId: target.nodeId })
   }
-  const steers = new Map<string, (draft: Draft) => Promise<void>>()
+  const steers = new Map<string, { target: SteerTarget; deliver: (draft: Draft) => Promise<void> }>()
   function liveTurn(projectId: string, target: SteerTarget, mentions: Mention[]) {
     const source = 'canvasId' in target ? target : undefined
     const turn: Live = {
@@ -189,7 +245,7 @@ function openCanvas() {
       onSteer(steer) {
         const unregister = source && live.register(source.canvasId, source.nodeId, steer)
         const steerId = randomUUID()
-        steers.set(steerId, async draft => {
+        const deliver = async (draft: Draft) => {
           await steer(chatPrompt(draft, store.data.canvases, projectId))
           logSteer(target, draft.text)
           turn.developerSteering ??= []
@@ -199,7 +255,8 @@ function openCanvas() {
             mentions = mentions.concat(draft.mentions)
             turn.call = live.forMentions(projectId, mentions, source)
           }
-        })
+        }
+        steers.set(steerId, { target, deliver })
         send('steer-ready', target, steerId)
         return () => {
           steers.delete(steerId)
@@ -215,7 +272,7 @@ function openCanvas() {
     if (!steer) throw new Error('This turn is no longer running.')
     if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a message.')
     if (!validRanges(message, mentions)) throw new Error('Invalid message mentions.')
-    return steer({ text: message, mentions: mentions ?? [] })
+    return steer.deliver({ text: message, mentions: mentions ?? [] })
   })
   handle('run', async (graph, id, requestedMode, preferences) => {
     const { id: canvasId, projectId } = store.canvas(id)
@@ -260,6 +317,7 @@ function openCanvas() {
         if (active()) store.resolveDecision(canvasId, dispatchId, id)
       }
     }
+    let failure: string | undefined
     try {
       const mentionContext = {
         projectId, canvases: store.data.canvases,
@@ -268,10 +326,14 @@ function openCanvas() {
       await runGraph(graph, folder, emit, controller.signal, respond, {
         mode, progress, onUsage, onActivity, mentionContext, preferences, resolveProvider: providers.resolve,
         atomicCheckpoints: true,
-      })
+      }).finally(() => settle(canvasId, run))
+    } catch (error) {
+      failure = errorMessage(error)
+      throw error
     } finally {
       runs.delete(canvasId)
-      settle(canvasId, run)
+      send('run-ended', canvasId, dispatchId, failure)
+      quitIfIdle()
     }
   })
   handle('stop', id => {
@@ -325,15 +387,27 @@ function openCanvas() {
     context?: { message: string; steering?: string[]; reply: string }
     busy: boolean
   }
-  // A failed turn ends the session, but its completed edits still belong to the open chat.
-  type Chat = { projectId: string; editedPaths: Set<string>; active?: ChatSession }
+  // The temporary transcript outlives a failed provider session and is never
+  // written to the library. Only that transcript is exposed on reconnect.
+  type Chat = { transcript: LiveChat; editedPaths: Set<string>; active?: ChatSession }
   const chats = new Map<string, Chat>()
   function chatFor(chatId: string, projectId: string) {
     const chat = chats.get(chatId)
-    if (chat ? chat.projectId !== projectId : [...chats.values()].some(open => open.projectId === projectId)) {
+    const sameProject = (open: Chat) => open.transcript.projectId === projectId
+    if (chat ? !sameProject(chat) : [...chats.values()].some(sameProject)) {
       throw new Error('This message does not belong to the open chat.')
     }
     return chat
+  }
+  function chatProgress(chatId: string, event: ChatProgress) {
+    // Codex can reuse the same callback across turns.
+    const chat = chats.get(chatId)
+    if (!chat?.active?.busy) return
+    for (const path of completedEdits(event)) chat.editedPaths.add(path)
+    const { turns } = chat.transcript
+    const index = turns.length - 1
+    turns[index] = applyChatProgress(turns[index], event)
+    send('chat-progress', event, chatId)
   }
   function gitContext(target: unknown): [folder: string, editedPaths: string[]] {
     if (target && typeof target === 'object' && Object.keys(target).length === 2) {
@@ -354,16 +428,25 @@ function openCanvas() {
   }
   handle('git-changes', target => gitChanges(...gitContext(target)))
   handle('git-file', (target, request) => gitFile(...gitContext(target), request))
-  function closeChats() {
-    for (const chat of chats.values()) chat.active?.controller.abort()
-    chats.clear()
-    pinSources.closeChat()
-  }
-  handle('close-chat', id => {
-    checkChatId(id)
+  function closeChat(id: string) {
     chats.get(id)?.active?.controller.abort()
     chats.delete(id)
     pinSources.closeChat(id)
+  }
+  handle('close-chat', id => {
+    checkChatId(id)
+    closeChat(id)
+  })
+  handle('save-chat-result-notes', (id, index, output, notes) => {
+    checkChatId(id)
+    const turn = typeof index === 'number' && Number.isSafeInteger(index) && index >= 0
+      ? chats.get(id)?.transcript.turns[index] : undefined
+    if (!turn || turn.status === 'waiting' || !turn.reply || turn.reply !== output) {
+      throw new Error('This result has changed. Select the passage again.')
+    }
+    if (!validResultNotes(notes, turn.reply)) throw new Error('Invalid result annotation.')
+    if (notes.length) turn.resultNotes = notes
+    else delete turn.resultNotes
   })
   // Invoke replies can overtake webContents.send. Mark the end of the turn on
   // the same ordered event stream as its activity, steering and usage.
@@ -385,10 +468,23 @@ function openCanvas() {
         (preferences && defaults?.provider !== settings?.provider)) throw new Error('Invalid model settings.')
     if (!validRanges(message, mentions)) throw new Error('Invalid chat mentions.')
     if (!validWriteScope(writeScope)) throw new Error('Invalid write scope.')
-    const state: Chat = chatFor(chatId, projectId) ?? { projectId, editedPaths: new Set() }
+    const state: Chat = chatFor(chatId, projectId) ?? {
+      transcript: { id: chatId, projectId, turns: [], manual: false }, editedPaths: new Set(),
+    }
     let chat = state.active
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
     const turn = pinSources.beginTurn(chatId, store.project(projectId).id)
+    const { transcript } = state
+    Object.assign(transcript, { settings, defaults, writeScope, manual: preferences === undefined })
+    transcript.turns.push({ text: message.trim(), activity: [], reply: '', status: 'waiting' })
+    chats.set(chatId, state)
+    const end = (status: 'completed' | 'error', reply: string) => {
+      if (chats.get(chatId) !== state) return
+      const current = transcript.turns.at(-1)!
+      current.status = status
+      current.reply = reply
+      send('chat-ended', chatId, status, reply)
+    }
     const controller = chat?.controller ?? new AbortController()
     try {
       const folder = store.projectFolder(projectId)
@@ -398,15 +494,12 @@ function openCanvas() {
           provider: settings?.provider, resolveProvider: boundProvider(providers.resolve),
         }
         state.active = chat
-        chats.set(chatId, state)
       }
       if (settings?.provider !== chat.provider) throw new Error('Start a new Quick Chat to change model providers.')
       chat.busy = true
       const currentChat = chat
       const onActivity = (event: ChatProgress) => {
-        if (controller.signal.aborted) return
-        for (const path of completedEdits(event)) state.editedPaths.add(path)
-        send('chat-progress', event, chatId)
+        if (!controller.signal.aborted) chatProgress(chatId, event)
       }
       const respond = prompts.responder({ chatId }, controller.signal)
       const draft = { text: message, mentions: mentions ?? [] }
@@ -427,7 +520,7 @@ function openCanvas() {
         onActivity,
         onUsage: attempt => {
           turn.usage(attempt)
-          send('chat-progress', { kind: 'usage', attempt }, chatId)
+          onActivity({ kind: 'usage', attempt })
         },
       })
       controller.signal.throwIfAborted()
@@ -440,28 +533,71 @@ function openCanvas() {
         chat.context = { message, steering: event.handoff.developerSteering, reply }
       }
       chat.busy = false
+      end('completed', reply)
       return reply
     } catch (error) {
       controller.abort()
       state.active = undefined
+      end('error', (transcript.turns.length > 1 ? 'Chat ended. ' : '') + errorMessage(error))
       throw error
     }
   })
-  function stopAll() {
-    closeChats()
+  function quitIfIdle() {
+    if (!quitting && !window && !runs.size && !chats.size) app.quit()
+  }
+  function openCanvas() {
+    if (quitting) return
+    if (window && !window.isDestroyed()) {
+      if (window.isMinimized()) window.restore()
+      window.focus()
+      return
+    }
+    const win = createWindow()
+    window = win
+    const view = win.webContents
+    function disconnect() {
+      if (window !== win || !connection) return
+      // Retain a running chat and any reply that finished while detached
+      // until a new window receives it. Other temporary chats can close.
+      if (!connection.queue) {
+        for (const [id, chat] of chats) if (!chat.active?.busy) closeChat(id)
+      }
+      connection = undefined
+    }
+    // A full main-frame navigation can reuse the same WebContents.
+    view.on('did-navigate', () => {
+      if (window === win) connection = undefined
+    })
+    view.once('render-process-gone', () => {
+      disconnect()
+      if (!win.isDestroyed()) win.destroy()
+    })
+    view.once('destroyed', disconnect)
+    win.once('closed', () => {
+      disconnect()
+      if (window === win) window = undefined
+    })
+    void win.loadFile(page).catch(error => {
+      if (!win.isDestroyed()) console.error(error)
+    })
+  }
+
+  app.on('second-instance', openCanvas)
+  app.on('activate', openCanvas)
+  app.on('window-all-closed', quitIfIdle)
+  app.once('before-quit', () => {
+    quitting = true
+    connection = undefined
+    for (const id of chats.keys()) closeChat(id)
     for (const [id, run] of runs) {
-      // The window may close before the run promise settles. Preserve pending decisions
-      // before cancelling their live requests, without recording a user Stop.
+      // A real app shutdown must preserve pending decisions before cancelling
+      // their live requests, without recording a user Stop.
       try { settle(id, run) } catch (error) { console.error(error) }
     }
-  }
-  win.on('close', stopAll)
-  view.on('render-process-gone', stopAll)
-  view.on('did-navigate', closeChats)
-  view.on('destroyed', closeChats)
-  win.once('ready-to-show', () => win.show())
-  void win.loadFile(page)
+  })
+  Menu.setApplicationMenu(null)
+  openCanvas()
 }
 
 if (!app.requestSingleInstanceLock()) app.quit()
-else void app.whenReady().then(openCanvas)
+else void app.whenReady().then(startDesktop)

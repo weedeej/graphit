@@ -9,7 +9,9 @@ import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from '
 import { codexStatus, createChat, listModels, type Live } from './codex'
 import { steerActivity } from './codex-activity'
 import type { CodexResponder } from './codex-request'
+import { completedEdits, nodeResultEdits, resultBranch } from './experiment'
 import { gitChanges, gitFile } from './git-changes'
+import { resultRevisions } from './git-worktree'
 import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
@@ -22,7 +24,7 @@ import { validResultNotes } from './result-evidence'
 import { openResultPreview, openResultSource } from './result-source'
 import { runGraph, runTask } from './runner'
 import { isManagedProvider, validWriteScope, type Activity, type ChatProgress, type Mention, type Progress, type RunMode,
-  type PromptRequest, type SteerTarget, type UsageAttempt } from './shared'
+  type PromptRequest, type ResultOrigin, type SteerTarget, type UsageAttempt } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
 declare const GRAPHIT_SOURCE_ROOT: string
@@ -46,11 +48,6 @@ function checkChatId(id: unknown): asserts id is string {
 
 function checkProjectId(id: unknown): asserts id is string {
   if (typeof id !== 'string' || !id.trim()) throw new Error('Unknown project.')
-}
-
-function completedEdits(event: ChatProgress) {
-  if (event.kind !== 'tool' || event.status !== 'completed' || !Array.isArray(event.editedPaths)) return []
-  return event.editedPaths.filter(path => typeof path === 'string' && isAbsolute(path) && !path.includes('\0'))
 }
 
 function checkPreferences(value: unknown): asserts value is TaskPreference[] | undefined {
@@ -149,6 +146,7 @@ function startDesktop() {
   handle('connect', (): DesktopSession => {
     // Capture the entire session synchronously. Buffer subsequent changes
     // until this renderer has installed its event listeners.
+    closeAfterBranch.clear()
     const snapshot = structuredClone({
       ...load(),
       live: {
@@ -278,6 +276,13 @@ function startDesktop() {
     if (!validRanges(message, mentions)) throw new Error('Invalid message mentions.')
     return steer.deliver({ text: message, mentions: mentions ?? [] })
   })
+  function taskCheckout(projectId: string, folder: string, edits: (nodeId: string) => string[]) {
+    const isolated = !!store.project(projectId).experiment
+    return {
+      verifyExperiment: isolated ? () => { store.projectFolder(projectId) } : undefined,
+      resultRevisions: (nodeId: string) => resultRevisions(folder, isolated ? [] : edits(nodeId)),
+    }
+  }
   handle('run', async (graph, id, requestedMode, preferences) => {
     const { id: canvasId, projectId } = store.canvas(id)
     if (runs.has(canvasId)) throw new Error('This canvas is already running.')
@@ -285,10 +290,9 @@ function startDesktop() {
     checkGraph(graph)
     checkPreferences(preferences)
     // Bind the run to the saved project, never to whichever tab is currently visible.
-    const folder = store.workspace(canvasId)
     store.edit(canvasId, graph)
     const progress = store.begin(canvasId, mode, preferences)
-    const { dispatchId } = store.canvas(canvasId).run!
+    const { dispatchId, folder } = store.canvas(canvasId).run!
     const controller = new AbortController()
     const run = { controller, dispatchId, stopping: false }
     runs.set(canvasId, run)
@@ -329,6 +333,7 @@ function startDesktop() {
       }
       await runGraph(graph, folder, emit, controller.signal, respond, {
         mode, progress, onUsage, onActivity, mentionContext, preferences, resolveProvider: providers.resolve,
+        ...taskCheckout(projectId, folder, nodeId => nodeResultEdits(store.canvas(canvasId), nodeId)),
         atomicCheckpoints: true,
       }).finally(() => settle(canvasId, run))
     } catch (error) {
@@ -432,7 +437,24 @@ function startDesktop() {
   }
   handle('git-changes', target => gitChanges(...gitContext(target)))
   handle('git-file', (target, request) => gitFile(...gitContext(target), request))
+  const creating = new Set<ResultOrigin>()
+  const closeAfterBranch = new Set<string>()
+  const branchingChat = (id: string) => [...creating].some(origin => 'chatId' in origin && origin.chatId === id)
+  handle('branch-bases', (origin, output) => resultBranch(store, chats, origin, output).bases())
+  handle('branch-result', async (target, output, base, branch, instruction) => {
+    const { origin, create } = resultBranch(store, chats, target, output)
+    creating.add(origin)
+    try {
+      const { project, canvas } = await create(join(userData, 'worktrees'), base, branch, instruction)
+      send('canvas-proposed', canvas, project)
+    } finally {
+      creating.delete(origin)
+      if ('chatId' in origin && closeAfterBranch.has(origin.chatId) && !branchingChat(origin.chatId)) closeChat(origin.chatId)
+      quitIfIdle()
+    }
+  })
   function closeChat(id: string) {
+    closeAfterBranch.delete(id)
     chats.get(id)?.active?.controller.abort()
     chats.delete(id)
     pinSources.closeChat(id)
@@ -518,6 +540,7 @@ function startDesktop() {
         node: { id: chatId, title: '', instruction: message, x: 0, y: 0, writeScope, modelSettings: settings,
           inheritedModelSettings: preferences ? defaults ?? null : undefined },
         workspace: folder, prompt, signal: controller.signal, respond, preferences,
+        ...taskCheckout(projectId, folder, () => transcript.turns.at(-1)!.activity.flatMap(completedEdits)),
         chat: () => currentChat.session ??= createChat(folder, controller.signal, respond, onActivity, currentChat.resolveProvider),
         live: liveTurn(projectId, { chatId }, draft.mentions), resolveProvider: chat.resolveProvider,
         stepContext: () => ({ references: stepReferences(input.references) }),
@@ -528,6 +551,7 @@ function startDesktop() {
         },
       })
       controller.signal.throwIfAborted()
+      if (event.resultRevisions) transcript.turns.at(-1)!.resultRevisions = event.resultRevisions
       if (event.status !== 'completed' || !event.output) throw new Error(event.output || 'Codex returned no reply.')
       const reply = event.output
       turn.complete(reply)
@@ -547,7 +571,7 @@ function startDesktop() {
     }
   })
   function quitIfIdle() {
-    if (!quitting && !window && !runs.size && !chats.size) app.quit()
+    if (!quitting && !window && !runs.size && !chats.size && !creating.size) app.quit()
   }
   function openCanvas() {
     if (quitting) return
@@ -564,7 +588,12 @@ function startDesktop() {
       // Retain a running chat and any reply that finished while detached
       // until a new window receives it. Other temporary chats can close.
       if (!connection.queue) {
-        for (const [id, chat] of chats) if (!chat.active?.busy) closeChat(id)
+        for (const [id, chat] of chats) {
+          if (chat.active?.busy) continue
+          // Keep the source available until confirmed creation is saved.
+          if (branchingChat(id)) closeAfterBranch.add(id)
+          else closeChat(id)
+        }
       }
       connection = undefined
     }

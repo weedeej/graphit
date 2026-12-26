@@ -4,6 +4,7 @@ import { isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
 import { checkChildNeeds } from './child-needs'
+import { commitId, verifyWorktree } from './git-worktree'
 import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
 import { validateHandoff } from './handoff'
 import type { TaskPreference } from './model-preferences'
@@ -15,7 +16,8 @@ import {
   advanceRun, beginRun, recoverInputs, settleRun, validDecision, validRun, type PendingDecision,
 } from './run-state'
 import {
-  example, hasPending, interruptedUsage, updateUsage, type UsageAttempt, type Activity, type CanvasDoc, type Graph, type Library, type ModelSettings,
+  example, hasPending, interruptedUsage, updateUsage, validResultOrigin, type UsageAttempt, type Activity,
+  type CanvasDoc, type Experiment, type Graph, type Library, type ModelSettings,
   type Progress, type Project, type RunMode, type Step,
 } from './shared'
 
@@ -47,6 +49,25 @@ function createCanvas(projectId: string, graph?: Graph): CanvasDoc {
   }
 }
 
+function resultProposal(projectId: string, instruction: unknown, evidence: unknown, branch?: string) {
+  if (!validResultEvidence(evidence)) throw new Error('Invalid result evidence.')
+  const title = branch ?? (evidence.failed ? 'Follow up on failed check' : 'Follow-up')
+  const graph = proposedGraph({ title, nodes: [{ id: 'follow-up', title, instruction }], edges: [] })
+  // Only developer actions can attach evidence. Agent proposals still use the closed schema.
+  graph.nodes[0].resultEvidence = evidence
+  return createCanvas(projectId, graph)
+}
+
+// A missing or moved checkout must not prevent opening the library.
+function validExperiment(experiment: Experiment) {
+  const checkout = experiment?.checkout
+  return typeof checkout?.root === 'string' && isAbsolute(checkout.root) &&
+    typeof checkout.gitDir === 'string' && isAbsolute(checkout.gitDir) &&
+    typeof checkout.revision === 'string' && commitId.test(checkout.revision) &&
+    [checkout.branch, checkout.identity, experiment.projectId].every(
+      value => typeof value === 'string' && value.trim()) && validResultOrigin(experiment.origin)
+}
+
 function validTabs(ids: string[], tabs: unknown, activeId: unknown) {
   return Array.isArray(tabs) && new Set(tabs).size === tabs.length &&
     tabs.every(id => ids.includes(id)) && (tabs.length ? tabs.includes(activeId) : activeId === '')
@@ -57,6 +78,9 @@ function validProgress(event: Progress, node: Step | undefined, activity: Activi
     (event.output !== undefined && typeof event.output !== 'string')) return false
   if (event.resultNotes !== undefined && (event.status === 'running' || !event.output ||
     !validResultNotes(event.resultNotes, event.output))) return false
+  if (event.resultRevisions !== undefined && (event.status === 'running' || !Array.isArray(event.resultRevisions) ||
+    !event.resultRevisions.every(r => typeof r?.root === 'string' && isAbsolute(r.root) &&
+      typeof r.head === 'string' && commitId.test(r.head)))) return false
   const { handoff } = event
   if (handoff === undefined) return true
   try {
@@ -150,7 +174,8 @@ export class LibraryStore {
     }
     const { projects, canvases: ids, tabs, activeId } = manifest as Omit<Library, 'canvases'> & { canvases: string[] }
     if (!Array.isArray(projects) || !projects.every(p =>
-      typeof p?.id === 'string' && typeof p.folder === 'string' && isAbsolute(p.folder)) ||
+      typeof p?.id === 'string' && typeof p.folder === 'string' && isAbsolute(p.folder) &&
+      (p.experiment === undefined || validExperiment(p.experiment))) ||
       new Set(projects.map(p => p.id)).size !== projects.length ||
       !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
       new Set(ids).size !== ids.length || !validTabs(ids, tabs, activeId)) {
@@ -280,9 +305,10 @@ export class LibraryStore {
   }
 
   projectFolder(projectId: string) {
-    const path = this.project(projectId).folder
+    const { folder: path, experiment } = this.project(projectId)
     const folder = directory(path)
     if (relative(path, folder)) throw new Error('The project path has changed. Choose the folder again.')
+    if (experiment) verifyWorktree(folder, experiment.checkout)
     return folder
   }
 
@@ -311,26 +337,35 @@ export class LibraryStore {
     return this.addCanvas(canvas, canvas.id)
   }
 
-  proposeCanvas(projectId: string, input: unknown, evidence?: ResultEvidence) {
+  proposeCanvas(projectId: string, input: unknown) {
     const canvas = createCanvas(this.project(projectId).id, proposedGraph(input))
-    // Only the developer's follow-up action supplies evidence. Agent proposals
-    // still pass through the same closed schema without any extra fields.
-    if (evidence) canvas.graph.nodes[0].resultEvidence = evidence
     return this.addCanvas(canvas, this.data.activeId || canvas.id)
   }
 
   proposeFollowUp(projectId: string, instruction: unknown, evidence: unknown) {
-    if (!validResultEvidence(evidence)) throw new Error('Invalid result evidence.')
-    const title = evidence.failed ? 'Follow up on failed check' : 'Follow-up'
-    return this.proposeCanvas(projectId, {
-      title, nodes: [{ id: 'follow-up', title, instruction }], edges: [],
-    }, evidence)
+    const canvas = resultProposal(this.project(projectId).id, instruction, evidence)
+    return this.addCanvas(canvas, this.data.activeId || canvas.id)
   }
 
-  private addCanvas(canvas: CanvasDoc, activeId: string) {
+  addExperiment(folder: string, experiment: Experiment, instruction: string, evidence: ResultEvidence) {
+    if (!validExperiment(experiment)) throw new Error('Invalid experiment.')
+    const { checkout, origin, projectId } = experiment
+    const sourceId = 'canvasId' in origin ? this.canvas(origin.canvasId).projectId : this.project(origin.projectId).id
+    if (sourceId !== projectId) throw new Error('Invalid result source.')
+    const project = { id: randomUUID(), folder: directory(folder), experiment }
+    if (this.data.projects.some(p => !relative(p.folder, project.folder))) {
+      throw new Error('This worktree already belongs to a project.')
+    }
+    verifyWorktree(project.folder, checkout)
+    const canvas = resultProposal(project.id, instruction, evidence, checkout.branch)
+    this.addCanvas(canvas, canvas.id, [...this.data.projects, project])
+    return { project, canvas }
+  }
+
+  private addCanvas(canvas: CanvasDoc, activeId: string, projects = this.data.projects) {
     this.write(canvas)
     this.saveIndex({
-      ...this.data, canvases: [...this.data.canvases, canvas],
+      ...this.data, projects, canvases: [...this.data.canvases, canvas],
       tabs: [...this.data.tabs, canvas.id], activeId,
     })
     return canvas
@@ -387,7 +422,7 @@ export class LibraryStore {
 
   begin(id: string, mode: RunMode, preferences: TaskPreference[] = []) {
     const canvas = this.canvas(id)
-    const folder = this.project(canvas.projectId).folder
+    const folder = this.projectFolder(canvas.projectId)
     // A linked canvas can itself rely on a changed input. Recheck just this
     // project's linked chain before the runner reads its live references.
     const linked = new Map([[id, settled(canvas)]])

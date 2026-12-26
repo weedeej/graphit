@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
-  ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, LoaderCircle, MessageCircleMore, Minus,
+  ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, GitBranch, LoaderCircle, MessageCircleMore, Minus,
   PanelLeft, Plus, Settings, Workflow, X,
 } from 'lucide-react'
 import { AgentReply } from './agent-reply'
@@ -17,12 +17,14 @@ import { ActivityEntry } from './panels'
 import { PinResultButton, ProjectPinsButton } from './pin-editor'
 import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
+import { BranchResultButton } from './result-branch'
 import { canvasName, hasPending, type Project } from './shared'
 import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
 import { WriteScopeEditor } from './write-scope-editor'
 
-export function folderName(folder: string) {
+export function projectName({ folder, experiment }: Project, canvasTitle?: string) {
+  if (experiment && experiment.checkout.branch !== canvasTitle) return experiment.checkout.branch
   return folder.split(/[\\/]/).pop() || folder || 'Choose folder'
 }
 
@@ -87,14 +89,15 @@ type ChatProps = {
   input: RefObject<HTMLTextAreaElement | null>
   visible: boolean
   minimize: () => void
+  onBranched: () => void
   close: () => void
   workspace: Workspace
 }
 
-function QuickChat({ chat, input, visible, minimize, close: dismiss, workspace }: ChatProps) {
+function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss, workspace }: ChatProps) {
   const { id, project, restored } = chat
   const { warn } = workspace
-  const label = folderName(project.folder)
+  const label = projectName(project)
   const [turns, setTurns] = useState<ChatTurn[]>(restored?.turns ?? [])
   const [composer, setComposer] = useState<ComposerState>()
   const [modelSettings, setModelSettings] = useState(() => restored ? restored.settings : lastModelSettings(project.id))
@@ -210,6 +213,7 @@ function QuickChat({ chat, input, visible, minimize, close: dismiss, workspace }
       >
         {turns.map(({ text, activity, reply, status, resultNotes }, index) => {
           const source = 'Quick Chat · Turn ' + (index + 1)
+          const origin = { chatId: id, turn: index + 1, attemptId: turns[index].usageAttempts?.at(-1)?.attemptId }
           return (
             <Fragment key={index}>
               <div className="output user">{text}</div>
@@ -220,8 +224,11 @@ function QuickChat({ chat, input, visible, minimize, close: dismiss, workspace }
               ))}
               {reply && (status === 'waiting' ? <div className="output agent"><AgentReply text={reply} /></div> : (
                 <ResultOutput projectId={project.id} source={source} text={reply} failed={status === 'error'}
-                  extraAction={result => status === 'completed' && <PinResultButton {...result}
-                    origin={{ chatId: id, turn: index + 1, attemptId: turns[index].usageAttempts?.at(-1)?.attemptId }} />}
+                  extraAction={result => <>
+                    {status === 'completed' && <PinResultButton {...result} origin={origin} />}
+                    <BranchResultButton origin={{ ...origin, projectId: project.id }} output={reply}
+                      disabled={result.disabled} onBranched={onBranched} />
+                  </>}
                   className={status === 'error' ? 'error' : 'agent'} notes={resultNotes} saveNotes={async notes => {
                     await window.graphit.saveChatResultNotes?.(id, index, reply, notes)
                     setTurns(prev => prev.with(index, { ...prev[index], resultNotes: notes }))
@@ -245,9 +252,9 @@ function QuickChat({ chat, input, visible, minimize, close: dismiss, workspace }
   )
 }
 
-type SidebarProps = NavigationProps & { chats: ReturnType<typeof useChats> }
+type SidebarProps = NavigationProps & { chats: ReturnType<typeof useChats>; hideOverlay: () => void }
 
-export function Sidebar({ workspace, visible, toggle, activate, choose, chats }: SidebarProps) {
+export function Sidebar({ workspace, visible, toggle, activate, choose, chats, hideOverlay }: SidebarProps) {
   const { documents, projects, activeId, choosing, prompts } = workspace
   const [collapsed, setCollapsed] = useState(new Set<string>())
   const [now, setNow] = useState(() => new Date())
@@ -290,7 +297,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
         <div className="project-list">
           {projects.map(project => {
             const { id, folder } = project
-            const label = folderName(folder)
+            const label = projectName(project)
             const expanded = !collapsed.has(id)
             const chat = chats.list.find(item => item.project.id === id)
             const chatWaiting = chat && prompts.some(request => request.chatId === chat.id)
@@ -311,7 +318,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
                     })}
                   >
                     {expanded ? <ChevronDown /> : <ChevronRight />}
-                    {expanded ? <FolderOpen /> : hiddenQuestion ? <Status waiting /> : <Folder />}
+                    {hiddenQuestion ? <Status waiting /> : project.experiment ? <GitBranch /> : expanded ? <FolderOpen /> : <Folder />}
                     <span>{label}</span>
                   </button>
                   <ProjectPinsButton projectId={id} title={'Project pins for ' + label} canvases={canvases} />
@@ -351,7 +358,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
           <div className="chat-entry">
             {chats.list.map(({ id, project }) => {
               const expanded = id === chats.expandedId
-              const label = folderName(project.folder)
+              const label = projectName(project)
               const waiting = prompts.some(request => request.chatId === id)
               return (
                 <button key={id} ref={expanded ? chatEntry : undefined} title={project.folder} aria-label={'Chat for ' + label}
@@ -370,6 +377,10 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
         minimize={() => {
           chats.expand(undefined)
           chatEntry.current?.focus()
+        }}
+        onBranched={() => {
+          chats.expand(undefined)
+          hideOverlay()
         }}
         close={() => chats.close(chat.id)} workspace={workspace} />)}
     </>

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
-import type { Activity, CanvasDoc, ChatProgress, Graph, Graphit, Progress, PromptRequest, SteerTarget, UsageAttempt } from './shared'
+import type { Activity, CanvasDoc, ChatProgress, Graph, Graphit, Progress, Project, PromptRequest, SteerTarget, UsageAttempt } from './shared'
 
 function unwrap<T>(result: { error?: string; value: T }): T {
   if (result.error !== undefined) throw new Error(result.error)
@@ -18,6 +18,8 @@ const graphit: Graphit = {
   newCanvas: (projectId, settings) => invoke('new-canvas', projectId, settings),
   gitChanges: target => invoke('git-changes', target),
   gitFile: (target, request) => invoke('git-file', target, request),
+  branchBases: (...args) => invoke('branch-bases', ...args),
+  branchResult: (...args) => invoke('branch-result', ...args),
   listPins: projectId => invoke('list-pins', projectId),
   pinResult: (...args) => invoke('pin-result', ...args),
   changePin: (...args) => invoke('change-pin', ...args),
@@ -26,7 +28,7 @@ const graphit: Graphit = {
   openResultSource: (...args) => invoke('open-result-source', ...args),
   openResultPreview: (...args) => invoke('open-result-preview', ...args),
   onCanvasProposed(callback) {
-    const receive = (_event: IpcRendererEvent, canvas: CanvasDoc) => callback(canvas)
+    const receive = (_event: IpcRendererEvent, canvas: CanvasDoc, project?: Project) => callback(canvas, project)
     ipcRenderer.on('canvas-proposed', receive)
     return () => ipcRenderer.removeListener('canvas-proposed', receive)
   },

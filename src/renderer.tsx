@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import { createRoot } from 'react-dom/client'
 import { ReactFlowProvider, type Viewport } from '@xyflow/react'
 import {
-  Activity, Check, ChevronDown, CircleAlert, Ellipsis, FolderGit2, FolderPlus, Play, RotateCcw, Square, X,
+  Activity, Check, ChevronDown, CircleAlert, Ellipsis, FolderGit2, FolderPlus, GitBranch, Play, RotateCcw, Square, X,
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
@@ -11,15 +11,15 @@ import './shell.css'
 import type { DesktopSession } from './background'
 import { Canvas, sameEdge, Status, type Selection } from './canvas'
 import { CodexPromptForm } from './codex-dialog'
-import { folderName, Sidebar, Tabs, useChats } from './navigation'
+import { projectName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { runOrder, startNodeId } from './plan'
-import { canvasName, example, hasPending, type Graph, type RunMode, type Step } from './shared'
+import { canvasName, example, hasPending, type Graph, type Project, type RunMode, type Step } from './shared'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
 
 type EditorProps = {
   doc: Document
-  folder: string
+  project: Project
   workspace: Workspace
   choose: () => void
   viewports: Map<string, Viewport>
@@ -31,7 +31,8 @@ function singleClick(action: () => void) {
   return (event: MouseEvent) => { if (event.detail <= 1) action() }
 }
 
-function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
+function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
+  const { folder } = project
   const { update, warn, error, choosing, changeGraph } = workspace
   const { graph, id, busy, past, future, selection, progress, stopping } = doc
   const pending = hasPending(graph)
@@ -199,7 +200,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
       <header>
         <button className="workspace" title={folder || 'Choose folder'} disabled={choosing} onClick={choose}
           aria-label={folder ? 'Choose workspace folder, currently ' + folder : 'Choose folder'}>
-          <FolderGit2 /><span>{folderName(folder)}</span><ChevronDown />
+          {project.experiment ? <GitBranch /> : <FolderGit2 />}<span>{projectName(project, title)}</span><ChevronDown />
         </button>
         <span className="path-separator" aria-hidden="true">/</span>
         <input className="graph-title" aria-label="Canvas title" placeholder={title} value={graph.title}
@@ -323,12 +324,12 @@ function App({ initial }: { initial: DesktopSession }) {
       }
       if (event.target instanceof Element && event.target.closest('.quick-chat, .chat-entry')) event.stopPropagation()
     }}>
-      <Sidebar {...navigation} chats={chats} />
+      <Sidebar {...navigation} chats={chats} hideOverlay={hideOverlay} />
       <div className="work-area">
         <Tabs {...navigation} />
         {doc && project ? (
           <ReactFlowProvider key={doc.id}>
-            <Editor workspace={workspace} doc={doc} folder={project.folder}
+            <Editor workspace={workspace} doc={doc} project={project}
               choose={() => choose()} viewports={viewports.current} />
           </ReactFlowProvider>
         ) : (

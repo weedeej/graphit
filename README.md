@@ -61,6 +61,8 @@ The node's task and applicable `AGENTS.md` instructions can direct Codex to anot
 
 Open **Git changes** in a node or Quick Chat. Graphit finds Git worktrees by looking up the project folder and the paths Codex reported editing. Each worktree shows its root, current branch and changes, including work by others. A pencil means Codex reported editing that path in this node or chat. It doesn't identify which lines Codex changed. Click a file for its diff, choose **History** for its commits or **Refresh** in the file list to check again.
 
+On a node or Quick Chat result, choose **Try an isolated branch**. Check the starting commit (the result's recorded revision or the current `HEAD` if none was recorded). Uncommitted edits stay in the source worktree. Name the branch, describe the alternative and click **Create branch**. Review the pending canvas before running it. Reopen it to return to the same branch and worktree. Worktrees separate files without sandboxing Codex, whose permissions may allow edits elsewhere.
+
 ## Local storage
 
 Graphit stores the project list and tabs in `%APPDATA%\graphit-prototype\library.json`. Each `canvases\<canvas-id>\canvas.json` contains the graph, progress and activity for that canvas. Upgrading imports the previous `workspace.json` and `graph.json` once and leaves them and the old `versions` folder intact.

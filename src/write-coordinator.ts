@@ -18,9 +18,9 @@ function waitForRelease(signal: AbortSignal) {
   })
 }
 
-export async function reserveWrites(workspace: string, declared: string[] | undefined, signal: AbortSignal) {
+export async function reserveWrites(workspace: string, declared: string[] | undefined, signal: AbortSignal, withinWorkspace = false) {
   signal.throwIfAborted()
-  const paths = resolveWriteScope(workspace, declared)
+  const paths = resolveWriteScope(workspace, declared, withinWorkspace)
   if (paths?.length) {
     while ([...active].some(other => scopesOverlap(paths, other))) {
       await waitForRelease(signal)
@@ -38,7 +38,7 @@ export async function reserveWrites(workspace: string, declared: string[] | unde
       if (violation) throw violation
       try {
         // A queued or running task's path may now traverse a different link.
-        const current = resolveWriteScope(workspace, declared)
+        const current = resolveWriteScope(workspace, declared, withinWorkspace)
         if (!current || paths.length !== current.length || paths.some((p, i) => relative(p, current[i]))) {
           throw new Error('The declared write scope now resolves to a different location.')
         }

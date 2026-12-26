@@ -11,6 +11,7 @@ import { ModelSettingsButton } from './model-settings'
 import { PinResultButton } from './pin-editor'
 import { startNodeId } from './plan'
 import { EvidenceQuote, FailedCheckAction, ResultOutput } from './result-actions'
+import { BranchResultButton } from './result-branch'
 import type { ResultNote } from './result-evidence'
 import type { Activity, Progress, Step } from './shared'
 import { UsageButton } from './usage-inspector'
@@ -129,6 +130,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
   const origin = source.canvasName(doc, source.workspace.documents) + ' · ' + name
   const latestAttempt = (canvas: Document) => canvas.usageAttempts?.findLast(attempt => attempt.nodeId === node.id)?.attemptId
   const attemptId = latestAttempt(doc)
+  const resultOrigin = { canvasId: doc.id, nodeId: node.id, attemptId }
 
   async function saveNotes(notes: ResultNote[]) {
     if (!event?.output) return
@@ -221,7 +223,10 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
           )}
           {event.output && (event.status === 'running' ? <div className="output">{event.output}</div> : (
             <ResultOutput key={attemptId ?? event.output} draftKey={event} projectId={doc.projectId} source={origin}
-              extraAction={result => <PinResultButton {...result} origin={{ canvasId: doc.id, nodeId: node.id, attemptId }} />}
+              extraAction={result => <>
+                <PinResultButton {...result} origin={resultOrigin} />
+                <BranchResultButton origin={resultOrigin} output={result.text} disabled={result.disabled} />
+              </>}
               text={event.output} failed={event.status === 'failed'} plain={event.status === 'stopped'}
               notes={event.resultNotes} saveNotes={saveNotes} />
           ))}

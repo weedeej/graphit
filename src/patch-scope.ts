@@ -16,20 +16,20 @@ export class PatchScope {
   private readonly pending = new Map<string, Change[]>()
   error?: Error
 
-  constructor(private readonly checkWrite: (path: string) => void) {}
+  constructor(private readonly checkWrite: (path: string, threadId: string) => void) {}
 
   clear() {
     this.pending.clear()
     this.error = undefined
   }
 
-  private check(changes?: Change[]) {
+  private check(threadId: string, changes?: Change[]) {
     if (!changes) return
     try {
       for (const { path, kind } of changes) {
-        if (typeof path === 'string') this.checkWrite(path)
+        if (typeof path === 'string') this.checkWrite(path, threadId)
         const destination = kind?.move_path ?? kind?.movePath
-        if (typeof destination === 'string') this.checkWrite(destination)
+        if (typeof destination === 'string') this.checkWrite(destination, threadId)
       }
     } catch (cause) {
       const error = cause instanceof Error ? cause : new Error(String(cause))
@@ -41,12 +41,12 @@ export class PatchScope {
   approval({ threadId, itemId, changes, fileChanges }: Patch) {
     if (fileChanges) {
       // Legacy applyPatchApproval reports a map keyed by the source path.
-      return { error: this.check(Object.entries(fileChanges).map(([path, kind]) => ({ path, kind }))) }
+      return { error: this.check(threadId, Object.entries(fileChanges).map(([path, kind]) => ({ path, kind }))) }
     }
     const key = JSON.stringify([threadId, itemId])
     if (changes?.length) this.pending.set(key, changes)
     const patch = this.pending.get(key)
-    return { changes: patch, error: this.check(patch) }
+    return { changes: patch, error: this.check(threadId, patch) }
   }
 
   observe(method: string, { threadId, itemId, item, changes, turn }: Patch) {
@@ -65,7 +65,7 @@ export class PatchScope {
     if (item.type !== 'fileChange') return
     const key = JSON.stringify([threadId, item.id])
     if (!item.status || item.status === 'completed') {
-      this.check(item.changes?.length ? item.changes : this.pending.get(key))
+      this.check(threadId, item.changes?.length ? item.changes : this.pending.get(key))
     }
     this.pending.delete(key)
   }

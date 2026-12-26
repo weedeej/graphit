@@ -111,13 +111,18 @@ export function useWorkspace(initial: DesktopSession) {
     window.graphit.setTabs(tabs, activeId).catch(e => warn(message(e)))
   }, [navigation])
 
-  useEffect(() => window.graphit.onCanvasProposed?.(canvas => {
+  useEffect(() => window.graphit.onCanvasProposed?.((canvas, project) => {
     setDocuments(docs => docs.some(doc => doc.id === canvas.id) ? docs : [...docs, openDocument(canvas)])
-    // Leave the originating node or Quick Chat in focus.
+    if (project) {
+      setProjects(prev => prev.some(p => p.id === project.id) ? prev : [...prev, project])
+      open(canvas.id)
+      return
+    }
+    // Ordinary proposals leave the originating node or Quick Chat in focus.
     navigate(prev => prev.tabs.includes(canvas.id) ? prev : {
       tabs: [...prev.tabs, canvas.id], activeId: prev.activeId || canvas.id,
     })
-  }), [])
+  }), [open])
 
   async function review(doc: Document, decision: 'accept' | 'reject', nodeId?: string) {
     if (doc.busy || doc.reviewing) return

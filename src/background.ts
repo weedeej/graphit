@@ -7,6 +7,7 @@ import {
 export type ChatTurn = {
   usageAttempts?: UsageAttempt[]
   resultNotes?: ResultNote[]
+  resultRevisions?: { root: string; head: string }[]
   text: string
   activity: Omit<Activity, 'nodeId'>[]
   steerId?: string

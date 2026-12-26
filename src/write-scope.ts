@@ -47,9 +47,18 @@ function resolvePath(workspace: string, path: string) {
   }
 }
 
-export function resolveWriteScope(workspace: string, scope: string[] | undefined): string[] | undefined {
+export function resolveWriteScope(workspace: string, scope: string[] | undefined, withinWorkspace = false): string[] | undefined {
   if (!validWriteScope(scope)) throw new Error('Invalid write scope. Specify a list of file or folder paths.')
-  return scope?.map(path => resolvePath(workspace, path))
+  if (!withinWorkspace) return scope?.map(path => resolvePath(workspace, path))
+  // An experiment can narrow its scope, including to no writes, but never
+  // expand it into the original checkout or a different experiment.
+  const root = realpathSync.native(workspace)
+  if (!scope) return [root]
+  return scope.map(path => {
+    const target = resolvePath(workspace, path)
+    if (!contains(root, target)) throw new Error('Write scope outside the experiment worktree. ' + path)
+    return target
+  })
 }
 
 export function scopesOverlap(a: string[] | undefined, b: string[] | undefined): boolean {

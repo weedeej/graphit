@@ -17,7 +17,7 @@ function executable() {
   throw new Error('Cannot find Git on PATH.')
 }
 
-async function reader(root: string) {
+export function gitCommand(root: string) {
   const binary = executable()
   const env: NodeJS.ProcessEnv = {
     ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name))),
@@ -27,6 +27,12 @@ async function reader(root: string) {
     '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
     '-c', 'submodule.recurse=false', '-c', 'status.submoduleSummary=false']
 
+  return { binary, env, options }
+}
+
+export async function reader(root: string, exactRevision = false) {
+  const { binary, env, options } = gitCommand(root)
+  if (exactRevision) env.GIT_NO_REPLACE_OBJECTS = '1'
   async function git(args: string[], allowOne = false) {
     try {
       const { stdout } = await execute(binary, [...options, ...args], {
@@ -44,7 +50,7 @@ async function reader(root: string) {
 
   const [top, drivers] = await Promise.all([
     git(['rev-parse', '--show-toplevel']),
-    git(['config', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|process|required)$'], true),
+    git(['config', '--null', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process|required)$'], true),
   ])
   if (relative(root, top.replace(/\r?\n$/, ''))) throw new Error('Git reported a different working tree for ' + root + '.')
 
@@ -61,7 +67,7 @@ async function reader(root: string) {
 
 // Both a checkout's .git directory and a linked worktree's .git file
 // identify a candidate. Walk up even if an edited file's parent was deleted.
-async function checkouts(folder: string, editedPaths: string[]) {
+export async function checkouts(folder: string, editedPaths: string[]) {
   const roots = new Map<string, Set<string>>()
   const visited = new Map<string, string | undefined>()
   const locations = new Map<string, string>()
@@ -97,7 +103,7 @@ const statuses: Record<string, string> = {
   DU: 'Deleted by us', AA: 'Both added', UU: 'Both modified',
 }
 
-async function status(root: string, edits: Set<string>, git: Awaited<ReturnType<typeof reader>>) {
+export async function status(root: string, edits: Set<string>, git: Awaited<ReturnType<typeof reader>>) {
   const raw = await git(['status', '--porcelain=v2', '-z', '--branch', '--no-ahead-behind',
     '--untracked-files=all', '--renames', '--ignore-submodules=dirty'])
   const repo: GitRepository = { root, branch: null, head: null, changes: [] }

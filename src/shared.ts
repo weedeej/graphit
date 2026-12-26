@@ -131,6 +131,7 @@ export type Progress = {
   nodeId: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
   output?: string
+  resultRevisions?: { root: string; head: string }[]
   resultNotes?: ResultNote[]
   additions?: Addition[]
   handoff?: WorkHandoff
@@ -174,7 +175,23 @@ export type Activity = {
 export type ChatProgress = Omit<Activity, 'nodeId'> | { kind: 'answer'; text: string }
   | { kind: 'usage'; attempt: UsageAttempt }
 export type RunMode = 'run' | 'resume' | { retry: string }
-export type Project = { id: string; folder: string; pins?: ProjectPin[] }
+export type ResultOrigin = ({ canvasId: string; nodeId: string } | { chatId: string; projectId: string; turn: number }) & {
+  attemptId?: string
+}
+export function validResultOrigin(value: unknown): value is ResultOrigin {
+  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false
+  const fields = value as Record<string, unknown>
+  const id = (key: string) => typeof fields[key] === 'string' && !!fields[key].trim()
+  if (fields.attemptId !== undefined && !id('attemptId')) return false
+  if ('chatId' in fields) {
+    return Object.keys(fields).every(key => ['chatId', 'projectId', 'turn', 'attemptId'].includes(key)) &&
+      id('chatId') && id('projectId') && typeof fields.turn === 'number' && Number.isSafeInteger(fields.turn) && fields.turn > 0
+  }
+  return Object.keys(fields).every(key => ['canvasId', 'nodeId', 'attemptId'].includes(key)) && id('canvasId') && id('nodeId')
+}
+export type BranchBase = { repo: GitRepository; revision: string | null; recorded: boolean }
+export type Experiment = { checkout: import('./git-worktree').WorktreeCheckout; origin: ResultOrigin; projectId: string }
+export type Project = { id: string; folder: string; pins?: ProjectPin[]; experiment?: Experiment }
 export type CanvasDoc = {
   id: string
   projectId: string
@@ -207,6 +224,8 @@ export interface Graphit {
   newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
   gitChanges(target: GitTarget): Promise<GitRepository[]>
   gitFile(target: GitTarget, request: GitFileRequest): Promise<string>
+  branchBases(origin: ResultOrigin, output: string): Promise<BranchBase[]>
+  branchResult(origin: ResultOrigin, output: string, base: BranchBase, branch: string, instruction: string): Promise<void>
   listPins(projectId: string): Promise<ProjectPin[]>
   pinResult(projectId: string, origin: PinOrigin, output: string, draft: PinDraft): Promise<void>
   changePin(projectId: string, id: string, revision: number, draft: PinDraft | null): Promise<void>
@@ -214,7 +233,7 @@ export interface Graphit {
   proposeFollowUp(projectId: string, instruction: string, evidence: ResultEvidence): Promise<void>
   openResultSource(projectId: string, target: string): Promise<import('./result-source').ResultSource | null>
   openResultPreview(projectId: string, target: string): Promise<import('./result-source').PreviewContent>
-  onCanvasProposed(callback: (canvas: CanvasDoc) => void): () => void
+  onCanvasProposed(callback: (canvas: CanvasDoc, project?: Project) => void): () => void
   reviewCanvas(id: string, decision: 'accept' | 'reject', nodeId?: string, settings?: ModelSettings): Promise<CanvasDoc>
   setTabs(tabs: string[], activeId: string): Promise<void>
   interact?(canvasId: string): Promise<void>

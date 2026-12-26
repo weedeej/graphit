@@ -5,11 +5,11 @@ import type { TaskPreference } from './model-preferences'
 import { prepareRun } from './plan'
 import { boundProvider, type ResolveProvider } from './providers'
 import type { Activity, CanvasDoc, Graph, Mention, Progress, RunMode, Step, UsageAttempt, WorkHandoff } from './shared'
-import { runTask } from './task-runner'
+import { runTask, type TaskCheckout } from './task-runner'
 
 export { runTask }
 
-type Options = {
+type Options = TaskCheckout & {
   resolveProvider?: ResolveProvider
   mode?: RunMode
   progress?: Progress[]
@@ -40,6 +40,7 @@ export async function runGraph(
   respond: CodexResponder,
   {
     mode = 'run', progress = [], onUsage, atomicCheckpoints, onActivity, mentionContext, resolveProvider, preferences,
+    resultRevisions, verifyExperiment,
   }: Options = {},
 ): Promise<void> {
   const dispatch = new AbortController()
@@ -119,6 +120,7 @@ export async function runGraph(
     const resume = resumable.get(nodeId)
     await runTask({
       node, workspace, prompt, signal, respond, live, onUsage, preferences, resume,
+      resultRevisions, verifyExperiment,
       onActivity: onActivity && (activity => onActivity({ ...activity, nodeId })),
       resolveProvider: boundProvider(resolveProvider), dispatch,
       checkpoint: (event, attempt) => {

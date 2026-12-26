@@ -8,7 +8,12 @@ import type { ResolveProvider } from './providers'
 import type { Activity, ModelSettings, Progress, Step, UsageAttempt, UsageSnapshot, WorkHandoff } from './shared'
 import { reserveWrites } from './write-coordinator'
 
-type Task = {
+export type TaskCheckout = {
+  resultRevisions?: (nodeId: string) => Promise<NonNullable<Progress['resultRevisions']>>
+  verifyExperiment?: () => void
+}
+
+type Task = TaskCheckout & {
   node: Step
   workspace: string
   prompt: string | (() => string)
@@ -49,6 +54,21 @@ function startUsage(nodeId: string, settings?: ModelSettings, emit?: Task['onUsa
 
 type Reservation = Awaited<ReturnType<typeof reserveWrites>>
 
+// Metadata is best-effort. A slow Git lookup must not keep a stopped task
+// holding its write reservation or publish a late result over Stop.
+async function captureRevisions(read: NonNullable<Task['resultRevisions']>, nodeId: string, signal: AbortSignal) {
+  let stop!: () => void
+  const stopped = new Promise<undefined>(resolve => { stop = () => resolve(undefined) })
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    return await Promise.race([read(nodeId), stopped])
+  } catch {
+    return undefined
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+}
+
 export async function runTask(task: Task): Promise<Progress> {
   const { workspace, node, dispatch, signal, resume, checkpoint } = task
   const nodeId = node.id
@@ -56,7 +76,7 @@ export async function runTask(task: Task): Promise<Progress> {
   let writes: Reservation | undefined
   try {
     try {
-      writes = await reserveWrites(workspace, node.writeScope, queued)
+      writes = await reserveWrites(workspace, node.writeScope, queued, !!task.verifyExperiment)
       queued.throwIfAborted()
       writes.check()
     } catch (error) {
@@ -79,13 +99,14 @@ export async function runTask(task: Task): Promise<Progress> {
 
 async function executeTask({
   node, workspace, prompt, signal, respond, live = {}, resolveProvider, onActivity, onUsage, checkpoint,
-  preferences, resume, chat: openChat, stepContext, dispatch,
+  preferences, resume, chat: openChat, stepContext, dispatch, resultRevisions, verifyExperiment,
 }: Task, writes: Reservation): Promise<Progress> {
   const { id: nodeId, title, instruction } = node
   if (writes.paths) {
     live.writeScope = writes.paths
     live.checkWrite = writes.check
   }
+  if (verifyExperiment) live.verifyExperiment = verifyExperiment
   let chat: ReturnType<typeof createChat> | undefined
   const steering = () => [...(resume?.developerSteering ?? []), ...(live.developerSteering ?? [])]
   function publish(event: Progress, attempt?: UsageAttempt) {
@@ -98,7 +119,8 @@ async function executeTask({
       : { nodeId, status: 'failed', output: error instanceof Error ? error.message : String(error) }
   }
 
-  async function turn(input: Task['prompt'], settings: ModelSettings | undefined, usage: ReturnType<typeof startUsage>) {
+  async function turn(input: Task['prompt'], settings: ModelSettings | undefined, usage: ReturnType<typeof startUsage>,
+    hasMore: () => boolean) {
     let event: Progress
     try {
       // Let other admitted peers register their running checkpoints before
@@ -109,6 +131,7 @@ async function executeTask({
       }
       signal.throwIfAborted()
       writes.check()
+      verifyExperiment?.()
       if (!live.step) chat = openChat?.()
       // A retained Quick Chat session can serve a different attempt on every message.
       const scope = { nodeId, attemptId: usage.attemptId }
@@ -119,8 +142,16 @@ async function executeTask({
       event = chat && !live.step
         ? { nodeId, status: 'completed', output: await chat.send(input, settings, live, usage.update) }
         : { nodeId, ...await runNode(workspace, input, signal, respond, activity, settings, live, resolveProvider, usage.update) }
+      // Keep handoff steps on the same reservation and record only the final
+      // result's revision, before admitting another writer.
+      if (resultRevisions && event.output && !signal.aborted && (event.status === 'failed' || !hasMore())) {
+        if (event.status === 'failed' && !writes.failed) dispatch?.abort()
+        const revisions = await captureRevisions(resultRevisions, nodeId, signal)
+        if (revisions?.length) event.resultRevisions = revisions
+      }
       signal.throwIfAborted()
       writes.check()
+      verifyExperiment?.()
     } catch (error) {
       event = failed(error)
     }
@@ -150,7 +181,7 @@ async function executeTask({
       }
     }
     const usage = startUsage(nodeId, node.modelSettings, onUsage)
-    const { event: source, attempt } = await turn(prompt, node.modelSettings, usage)
+    const { event: source, attempt } = await turn(prompt, node.modelSettings, usage, () => !!staged)
     delete live.handoff
     if (!staged || source.status !== 'completed') return publish(source, attempt)
     chat?.close()
@@ -198,14 +229,17 @@ async function executeTask({
     onActivity?.({ ...activity, status: 'running' })
     handoff = { ...handoff, steps: handoff.steps.with(index, { focus, attemptId, status: 'running' }) }
     save()
-    const { event, attempt } = await turn(input, settings, usage)
+    const { event, attempt } = await turn(input, settings, usage,
+      () => handoff.steps.some((step, i) => i !== index && step.status !== 'completed'))
     const { output, additions } = event
     handoff = { ...handoff, steps: handoff.steps.with(index, { focus, attemptId, status: event.status, output, additions }) }
     onActivity?.(event.status === 'stopped' ? { ...activity, text: 'Stopped ' + activity.text }
       : { ...activity, status: event.status })
     if (!chat && output) onActivity?.({ kind: 'commentary', id: randomUUID(), text: redact(output) })
     if (event.status !== 'completed' || handoff.steps.every(step => step.status === 'completed')) {
-      return publish(result(event.status), attempt)
+      const final = result(event.status)
+      if (event.resultRevisions) final.resultRevisions = event.resultRevisions
+      return publish(final, attempt)
     }
     save(attempt)
   }

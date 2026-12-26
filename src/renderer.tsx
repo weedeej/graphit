@@ -102,7 +102,9 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const title = canvasName(doc, workspace.documents)
   const activityOpen = doc.showActivity && !selected
   const select = useCallback((next: Selection) => {
-    update(id, prev => ({ ...prev, selection: next, showActivity: false }))
+    // Keep the graph under the pointer throughout a marquee, including gaps between cards.
+    const marquee = next instanceof Set
+    update(id, prev => ({ ...prev, selection: marquee && !next.size ? null : next, showActivity: marquee && prev.showActivity }))
   }, [id, update])
 
   function fit() {

@@ -1,0 +1,142 @@
+// Run node tests/canvas-integration.test.mjs with Playwright Chromium installed.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { chromium } from 'playwright-core'
+import { installCanvas } from './canvas-bridge.mjs'
+
+const { outputFiles } = await build({
+  entryPoints: [fileURLToPath(new URL('../src/renderer.tsx', import.meta.url))],
+  bundle: true, write: false, outdir: '.', loader: { '.woff2': 'dataurl' },
+})
+
+const need = { kind: 'artifact', target: 'preview.js', producerIds: ['plan'], reason: 'Check the built preview.' }
+const graph = {
+  title: 'Preview',
+  nodes: [
+    { id: 'plan', title: 'Plan', instruction: 'Plan the preview.', x: 0, y: 128 },
+    { id: 'draft', title: 'Draft', instruction: 'Draft release notes.', x: 414, y: 0 },
+    { id: 'review', title: 'Review', instruction: 'Review the preview.', x: 414, y: 256, needs: [need] },
+    { id: 'publish', title: 'Publish', instruction: 'Publish the preview.', x: 828, y: 128 },
+  ],
+  edges: [
+    { source: 'plan', target: 'draft' }, { source: 'plan', target: 'review' },
+    { source: 'draft', target: 'publish' }, { source: 'review', target: 'publish' },
+  ],
+}
+
+async function groupedCanvas(t) {
+  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
+  t.after(() => browser.close())
+  // Keep the graph at actual size with both sidebar and inspector open.
+  const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } })
+  await installCanvas(page, graph)
+  await page.route('https://graphit.test/', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
+  await page.goto('https://graphit.test/')
+  await page.evaluate(need => {
+    window.graphit.connect = async () => {
+      const session = await window.graphit.load()
+      const canvas = session.canvases[0]
+      canvas.progress = [{ nodeId: 'plan', status: 'completed' }]
+      canvas.run = {
+        graph: canvas.graph, status: 'failed',
+        buildDecisions: [{ childId: 'review', need, state: 'failed', reason: 'Preview bundle missing.' }],
+      }
+      return session
+    }
+  }, need)
+  await page.addStyleTag({ content: outputFiles.find(file => file.path.endsWith('.css')).text })
+  await page.addScriptTag({ content: outputFiles.find(file => file.path.endsWith('.js')).text })
+  const button = name => page.getByRole('button', { name, exact: true })
+  const inspector = page.getByRole('complementary', { name: 'Node' })
+  const map = page.getByTestId('rf__minimap')
+  const draft = button('Draft')
+  const review = button('Review')
+  await map.waitFor()
+  const first = await draft.boundingBox()
+  const second = await review.boundingBox()
+  await page.mouse.move(first.x - 20, first.y - 20)
+  await page.mouse.down()
+  await page.mouse.move(second.x + second.width + 20, second.y + second.height + 20, { steps: 5 })
+  await page.mouse.up()
+  await button('Group selected nodes').click()
+  await button('Collapse group').waitFor()
+  assert.equal(await inspector.isVisible(), false)
+  assert.deepEqual(await draft.boundingBox(), first)
+  assert.deepEqual(await review.boundingBox(), second)
+  return { page, button, map, inspector, draft, review }
+}
+
+test('a grouped drag saves absolute positions and minimap zoom persists when the inspector closes', async t => {
+  const { page, button, map, inspector, draft, review } = await groupedCanvas(t)
+  const markers = map.locator('.react-flow__minimap-node')
+  await draft.click()
+  assert.equal(await inspector.getByLabel('Instructions').inputValue(), 'Draft release notes.')
+  const first = await draft.boundingBox()
+  const second = await review.boundingBox()
+  const x = first.x + first.width / 2
+  const y = first.y + first.height / 2
+  await page.mouse.move(x + 5, y)
+  await page.mouse.down()
+  await page.mouse.move(x, y) // Begin the drag before measuring the displacement.
+  await page.mouse.move(x - 40, y - 25, { steps: 5 })
+  await page.mouse.up()
+  const moved = { ...first, x: first.x - 40, y: first.y - 25 }
+  assert.deepEqual(await draft.boundingBox(), moved)
+  assert.deepEqual(await review.boundingBox(), second)
+  assert.deepEqual(await page.evaluate(() => window.saved), {
+    ...graph, nodes: graph.nodes.map(n => n.id === 'draft' ? { ...n, x: n.x - 40, y: n.y - 25 } : n),
+  })
+
+  await button('Collapse group').click()
+  await button('Expand group').waitFor()
+  assert.equal(await draft.isVisible(), false)
+  assert.equal(await review.isVisible(), false)
+  await t.waitFor(async () => assert.equal(await markers.count(), 3))
+  await button('Expand group').click()
+  await t.waitFor(async () => assert.equal(await markers.count(), 5))
+  assert.deepEqual(await draft.boundingBox(), moved)
+  assert.deepEqual(await review.boundingBox(), second)
+
+  const description = draft.getByText('Draft release notes.')
+  await description.waitFor()
+  await map.hover()
+  await page.mouse.wheel(0, (await page.getByRole('application').boundingBox()).height)
+  await description.waitFor({ state: 'hidden' })
+  const zoomed = await draft.boundingBox()
+  assert.ok(zoomed.width < moved.width)
+  await inspector.getByRole('button', { name: 'Close' }).click()
+  await inspector.waitFor({ state: 'hidden' })
+  assert.deepEqual(await draft.boundingBox(), zoomed)
+  await button('Fit graph').click()
+  await description.waitFor()
+})
+
+test('a collapsed connection keeps its indicator, deletion guard and dependency trace', async t => {
+  const { page, button, inspector, review } = await groupedCanvas(t)
+  const failure = page.getByRole('img', { name: 'Build failed for Review' })
+  const path = id => page.getByTestId('rf__edge-' + id).locator('.react-flow__edge-path')
+  const stroke = id => path(id).evaluate(edge => parseFloat(getComputedStyle(edge).strokeWidth))
+  await button('Collapse group').click()
+  await button('Expand group').waitFor()
+  const original = await stroke('plan:review')
+  await failure.hover()
+  await page.getByRole('tooltip').getByText('Preview bundle missing.').waitFor()
+  await failure.click()
+  const remove = button('Remove connection')
+  const mark = await failure.boundingBox()
+  assert.ok((await remove.boundingBox()).y >= mark.y + mark.height)
+  await remove.click()
+  await page.getByRole('alert').filter({ hasText: /needs.*producer/ }).waitFor()
+  await inspector.getByText(need.reason).waitFor()
+  assert.equal(await page.evaluate(() => window.saved), undefined)
+  assert.ok(await failure.isVisible())
+  assert.ok(await stroke('plan:review') > original)
+  assert.ok(await stroke('plan:review') > await stroke('plan:draft'))
+  await button('Expand group').click()
+  await review.waitFor()
+  assert.ok(await failure.isVisible())
+  assert.ok(await stroke('plan:review') > original)
+  assert.equal(await inspector.getByLabel('Instructions').inputValue(), 'Review the preview.')
+})

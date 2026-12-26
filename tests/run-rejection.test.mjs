@@ -47,7 +47,7 @@ test('a rejected run recovers committed results even when progress has not arriv
   await button('Review').click()
   await page.getByRole('heading', { name: /Stopped/ }).waitFor()
   await button('Draft').click()
-  await page.getByText('Saved notes', { exact: true }).waitFor()
+  await page.getByRole('group', { name: 'Result', exact: true }).getByText('Saved notes', { exact: true }).waitFor()
   await button('Resume').click()
   assert.equal(await page.evaluate(() => window.resumed), true)
 })

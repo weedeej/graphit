@@ -20,7 +20,7 @@ function memberBounds(members: Node[]) {
 
 // The canvas owns absolute task positions and real wire endpoints. Only React Flow
 // sees the parents, relative coordinates and temporary endpoints below.
-export function useCanvasGroups<N extends Node, E extends Edge>(nodes: N[], edges: E[]) {
+export function useCanvasGroups<N extends Node, E extends Edge>(nodes: N[], edges: E[], keepMounted?: (node: N) => boolean) {
   const [groups, setGroups] = useState<Group[]>([])
   const [dragOrigins, setDragOrigins] = useState<Map<string, XYPosition>>()
   const byId = new Map(nodes.map(node => [node.id, node]))
@@ -113,6 +113,15 @@ export function useCanvasGroups<N extends Node, E extends Edge>(nodes: N[], edge
   function projectTask(node: N): N {
     const group = parent.get(node.id)
     if (!group) return node
+    // React Flow unmounts hidden nodes. Keep live forms and scroll positions
+    // intact in an inert wrapper inside the collapsed frame's bounds.
+    if (group.collapsed && keepMounted?.(node)) {
+      return {
+        ...node, parentId: group.id, position: { x: 0, y: 0 }, height: 0, measured: { ...node.measured, height: 0 },
+        selected: false, selectable: false, draggable: false, connectable: false, focusable: false,
+        domAttributes: { inert: true }, style: { visibility: 'hidden', pointerEvents: 'none' },
+      }
+    }
     const origin = origins.get(group.id)!
     return {
       ...node, parentId: group.id,
@@ -126,20 +135,29 @@ export function useCanvasGroups<N extends Node, E extends Edge>(nodes: N[], edge
     if (!moved[0]?.dragging && dragOrigins) setDragOrigins(undefined)
     const absolute = new Map<string, XYPosition>()
     for (const { id, parentId, position, hidden } of moved) {
-      if (hidden || !byId.has(id)) continue
+      if (hidden || !byId.has(id) || collapsedParent(id)) continue
       const origin = parentId && origins.get(parentId)
       absolute.set(id, origin ? { x: position.x + origin.x, y: position.y + origin.y } : position)
     }
     return absolute
   }
 
+  const viewportNodes = frames.length ? [...frames, ...nodes.filter(n => !n.hidden && !collapsedParent(n.id))] : nodes
   return {
     nodes: frames.length ? [...parents, ...nodes.map(projectTask)] : nodes,
     edges: wires,
-    viewportNodes: frames.length ? [...frames, ...nodes.filter(n => !n.hidden && !collapsedParent(n.id))] : nodes,
+    viewportNodes,
+    fitNodes(fullHeight: (id: string) => number | undefined) {
+      return viewportNodes.map(node => {
+        const full = fullHeight(node.id)
+        if (!full || full <= (node.measured?.height ?? height)) return node
+        // Include the bottom of the expanded frame when its last card grows.
+        return { ...node, measured: { ...node.measured, height: full + (parent.has(node.id) ? groupPadding : 0) } }
+      })
+    },
     groupSelection, positions,
     visibleId: (id: string) => collapsedParent(id)?.id ?? id,
-    marqueeIds: (hits: Node[]) => hits.filter(n => !n.hidden && byId.has(n.id)).map(n => n.id),
+    marqueeIds: (hits: Node[]) => hits.filter(n => !n.hidden && byId.has(n.id) && !collapsedParent(n.id)).map(n => n.id),
     originalEdge: (edge: E) => edges.find(e => e.id === edge.id) ?? edge,
   }
 }

@@ -135,7 +135,7 @@ test('confirmed passages and choices retain source and scope across restart and 
     await form.getByLabel('Pin scope').last().selectOption('canvas')
     await form.getByLabel('Preview code').fill('fixture-only')
     await button(form, 'Send').click()
-    await page.getByText('Print in French', { exact: true }).waitFor()
+    await panel.getByText('Print in French', { exact: true }).waitFor()
     await button(page, 'Run').waitFor()
     assert.doesNotMatch(saved(), /fixture-only|illustration|Screen|API_KEY/)
   })

@@ -128,6 +128,77 @@ test('a live card keeps its log usable and shares one pending reply with the ins
   })
 })
 
+test('collapsing a live group preserves a pending answer and a paused log as activity arrives', async t => {
+  const { page, button } = await openLiveGraph(t)
+  const review = button('Review')
+  const check = button('Check')
+  const log = review.getByRole('region', { name: 'Review activity' })
+  const field = check.getByLabel('Which link?')
+  await page.getByRole('complementary', { name: 'Activity' }).waitFor()
+  await log.getByText('Reading').waitFor()
+  const first = await review.boundingBox()
+  const second = await check.boundingBox()
+  await page.mouse.move(first.x - 20, first.y - 20)
+  await page.mouse.down()
+  await page.mouse.move(second.x + second.width / 2, second.y + second.height / 2, { steps: 5 })
+  // With Activity open, both cards should stay in place as the pointer crosses them.
+  assert.deepEqual(await review.boundingBox(), first)
+  assert.deepEqual(await check.boundingBox(), second)
+  await page.mouse.up()
+  await button('Group selected nodes').click()
+  await button('Collapse group').waitFor()
+
+  await page.evaluate(() => {
+    window.showPrompts([{
+      id: 1, canvasId: 'canvas', nodeId: 'check', attemptId: 'links',
+      prompt: {
+        title: 'Codex needs your input', fields: [{ id: 'link', label: 'Which link?', type: 'text', required: true }],
+        actions: [{ id: 'send', label: 'Send', primary: true }],
+      },
+    }])
+    window.updateEntries()
+  })
+  await field.fill('Migration guide')
+  await log.getByText('Check the examples too.').waitFor()
+  const paused = await log.evaluate(element => new Promise(resolve => {
+    if (!element.scrollTop) return resolve(0)
+    element.addEventListener('scroll', () => resolve(element.scrollTop), { once: true })
+    element.scrollTop /= 2
+  }))
+  assert.ok(paused > 0)
+
+  await button('Collapse group').click()
+  await button('Expand group').waitFor()
+  assert.equal(await log.isVisible(), false)
+  assert.equal(await field.isVisible(), false)
+  await page.evaluate(() => window.commentary({ nodeId: 'review', id: 'live:review:examples', text: 'Examples checked.' }))
+  await button('Expand group').click()
+  await log.getByText('Examples checked.').waitFor()
+  assert.equal(await log.evaluate(element => element.scrollTop), paused)
+  assert.equal(await field.inputValue(), 'Migration guide')
+
+  // Fill the lower card so hiding its log changes the expanded group's height.
+  await page.evaluate(() => {
+    window.showPrompts([])
+    window.commentary({
+      nodeId: 'check', id: 'live:check:links',
+      text: '- Introduction\n- Release notes\n- Migration guide\n- Examples\n- Appendix\n\nLinks checked.',
+    })
+  })
+  await check.getByText('Links checked.').waitFor()
+  assert.ok((await check.boundingBox()).height > second.height)
+
+  async function fit() {
+    await button('Fit graph').click()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const lower = await check.boundingBox()
+    assert.ok(lower.y + lower.height <= (await page.locator('.toolbar').boundingBox()).y, 'Check stays above the toolbar')
+    return { draft: await button('Draft').boundingBox(), review: await review.boundingBox(), check: lower }
+  }
+  const fitted = await fit()
+  assert.deepEqual(await fit(), fitted, 'Repeated fits keep the same card bounds')
+})
+
 test('live node logs reconnect, update independently and start fresh on retry', async t => {
   const { page, button } = await openLiveGraph(t)
   const review = button('Review')

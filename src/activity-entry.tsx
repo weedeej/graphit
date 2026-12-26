@@ -9,19 +9,16 @@ type ActivityFeedProps = HTMLAttributes<HTMLDivElement> & {
   progress?: readonly Progress[]
 }
 
-function atBottom(element: HTMLDivElement) {
-  return element.scrollTop + element.clientHeight >= element.scrollHeight - 1
-}
-
 export function ActivityFeed({ activity, progress, ...props }: ActivityFeedProps) {
   const feed = useRef<HTMLDivElement>(null)
-  const follow = useRef(true)
+  const previousBottom = useRef(0)
   const followLatest = useCallback(() => {
     const element = feed.current
     if (!element) return
-    if (follow.current) element.scrollTop = element.scrollHeight
-    // A shorter entry can bring the bottom into view without firing a scroll event.
-    else follow.current = atBottom(element)
+    // The reader can reach the old bottom before the browser delivers the scroll event.
+    const bottom = element.scrollHeight - element.clientHeight
+    if (Math.abs(element.scrollTop - previousBottom.current) <= 1) element.scrollTop = bottom
+    previousBottom.current = bottom
   }, [])
   useLayoutEffect(followLatest, [activity, progress, followLatest])
   // A question can resize the log without changing its entries.
@@ -31,7 +28,7 @@ export function ActivityFeed({ activity, progress, ...props }: ActivityFeedProps
     return () => resize.disconnect()
   }, [followLatest])
 
-  return <div {...props} ref={feed} onScroll={event => { follow.current = atBottom(event.currentTarget) }} />
+  return <div {...props} ref={feed} />
 }
 
 type ActivityEntryProps = {

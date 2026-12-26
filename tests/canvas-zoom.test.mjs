@@ -28,9 +28,18 @@ for (const surface of ['canvas', 'minimap']) {
     const review = page.getByRole('button', { name: 'Review', exact: true })
     const description = review.getByText('Check references.')
     const log = review.getByRole('region', { name: 'Review activity' })
-    const preview = page.getByText('release.md', { exact: true })
+    const preview = draft.getByText('release.md', { exact: true })
     const percentage = async () => parseInt(await page.getByTitle('Actual size').innerText(), 10)
     const target = surface === 'canvas' ? page.getByRole('application') : page.getByTestId('rf__minimap')
+
+    async function checkPreview() {
+      const [card, instruction, result] = await Promise.all([
+        draft.boundingBox(), draft.getByText('Write release notes.').boundingBox(), preview.boundingBox(),
+      ])
+      assert.ok(result && result.x >= card.x && result.x + result.width <= card.x + card.width)
+      assert.ok(result.y >= instruction.y + instruction.height && result.y + result.height <= card.y + card.height,
+        'The last line of the preview fits below the instruction inside Draft')
+    }
 
     async function checkConnection() {
       // The wire rises from Draft's output to Review's input.
@@ -63,6 +72,7 @@ for (const surface of ['canvas', 'minimap']) {
     await log.waitFor()
     await preview.waitFor()
     await description.waitFor()
+    await t.waitFor(checkPreview)
     await t.waitFor(checkConnection)
     const initial = await checkHeaders()
     const paused = await log.evaluate(element => new Promise(resolve => {
@@ -109,6 +119,7 @@ for (const surface of ['canvas', 'minimap']) {
     assert.ok(sawDescriptionOnly, 'The description returns before the log and preview')
     assert.ok(await description.isVisible())
     assert.ok(await preview.isVisible())
+    await t.waitFor(checkPreview)
     await log.getByText('References checked.').waitFor()
     assert.equal(await log.evaluate(element => element.scrollTop), paused)
     await t.waitFor(checkConnection)
@@ -133,6 +144,8 @@ for (const surface of ['canvas', 'minimap']) {
       await wheel(-pageHeight)
       await log.getByText('Preparing summary.').waitFor()
       await t.waitFor(atBottom)
+      await t.waitFor(checkPreview)
+      await t.waitFor(checkConnection)
       assert.ok(await log.evaluate(element => element.scrollTop) > previousBottom)
     }
   })

@@ -38,7 +38,9 @@ test('agent additions stay linked to their source across rerun, deletion and und
   for (const batch of [1, 2]) {
     await button('Run').click()
     await button('Import').click()
-    await page.getByText('Imported batch ' + batch, { exact: true }).waitFor()
+    await page.getByRole('group', { name: 'Result', exact: true }).getByText('Imported batch ' + batch, { exact: true }).waitFor()
+    await page.getByTitle('Actual size').click()
+    await button('Import').getByText('Imported batch ' + batch, { exact: true }).waitFor()
     assert.equal(await page.getByRole('button', { name: /2 \/ 2/ }).isVisible(), true)
     assert.equal(await cards.count(), count)
     assert.ok(parseFloat(await radius(button('Import').getByRole('article'))) > 0)

@@ -11,6 +11,8 @@ import type { Activity, Edge, Graph, Progress, Step } from './shared'
 import { ActivityEntry } from './activity-entry'
 import type { BuildDecision } from './build-needs'
 import { connectionStatuses, ConnectionStatus, type WireStatus } from './connection-status'
+import { dependencyTrace } from './dependency-trace'
+import './dependency-trace.css'
 import { executionOrder, runPath, startNodeId } from './plan'
 import { arrangeGraph, width, height, rowSpacing } from './layout'
 import { inheritedSelection, lastModelSettings } from './model-preferences'
@@ -201,17 +203,21 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
   const previousView = useRef<Viewport | null>(null)
   const flow = useReactFlow()
   const [drag, setDrag] = useState<Map<string, XYPosition>>()
-  const { startId, tasks, numbers, blocked, unavailableProducer } = useMemo(() => {
-    const { order, blocked, unavailableProducer } = runPath(graph)
+  const { startId, tasks, numbers, path } = useMemo(() => {
+    const path = runPath(graph)
     return {
       startId: startNodeId(graph),
       tasks: new Set(graph.nodes.filter(step => !step.additionOf).map(step => step.id)),
-      numbers: new Map(order.map(({ id }, i) => [id, i + 1])),
-      blocked, unavailableProducer,
+      numbers: new Map(path.order.map(({ id }, i) => [id, i + 1])),
+      path,
     }
   }, [graph])
+  const { blocked, unavailableProducer } = path
   const additionCount = graph.nodes.length - tasks.size
   const selectedId = typeof selection === 'string' ? selection : undefined
+  const statuses = useMemo(() => connectionStatuses(graph, numbers, buildDecisions), [graph, numbers, buildDecisions])
+  const trace = useMemo(() => dependencyTrace(path, selectedId, { graph, events, statuses }),
+    [path, selectedId, graph, events, statuses])
   // Let React Flow size live cards from their content and retain its measurements across updates.
   const liveHeights = useStore(({ nodeLookup }) => {
     const heights = new Map<string, number | undefined>()
@@ -222,6 +228,7 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
   }, (a, b) => a.size === b.size && [...a].every(([id, value]) => b.has(id) && b.get(id) === value))
   const nodes: TaskNode[] = graph.nodes.map((step) => ({
     id: step.id,
+    className: trace?.nodeClass(step.id),
     type: 'task',
     width, height: liveHeights.has(step.id) ? undefined : height,
     measured: { width, height: liveHeights.has(step.id) ? liveHeights.get(step.id) : height },
@@ -240,7 +247,6 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
     domAttributes: waiting(step.id) ? { 'aria-description': waitingLabel }
       : step.pending || step.rejected ? { 'aria-description': step.pending ? 'Pending' : 'Rejected' } : undefined,
   }))
-  const statuses = useMemo(() => connectionStatuses(graph, numbers, buildDecisions), [graph, numbers, buildDecisions])
   const edges: Wire[] = graph.edges.map((edge) => {
     const selectable = tasks.has(edge.target)
     const disconnected = selectable && !numbers.has(edge.source)
@@ -248,10 +254,12 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
     const from = events.get(edge.source)?.status
     const to = events.get(edge.target)?.status
     const active = from === 'completed' && to === 'running' && !waiting(edge.target)
-    const color = selected || active ? 'var(--focus)' : from === 'completed' ? 'var(--green)'
+    const color = selected || active ? 'var(--focus)' : trace?.isBlocker(edge) ? 'var(--amber)'
+      : from === 'completed' ? 'var(--green)'
       : disconnected ? 'var(--outline)' : 'var(--wire)'
     return {
       ...edge, id: edge.source + ':' + edge.target, type: 'wire',
+      className: trace?.edgeClass(edge),
       selected, selectable, focusable: selectable, animated: active, data: { remove, status: statuses.get(edge) },
       style: { stroke: color, strokeWidth: selected || active ? 2.6 : 2, strokeDasharray: disconnected ? '5 5' : undefined },
       markerEnd: { type: MarkerType.ArrowClosed, color, markerUnits: 'userSpaceOnUse', width: 20, height: 20 },

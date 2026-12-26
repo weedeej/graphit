@@ -5,6 +5,7 @@ import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
 import { ChildNeedsEditor } from './child-needs-editor'
+import { ContextEditor, contextForMentions } from './context-editor'
 import { GitButton } from './git-inspector'
 import { useMentionPicker, type MentionSource } from './mention-picker'
 import { ModelSettingsButton } from './model-settings'
@@ -155,6 +156,10 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
     else delete mentions[field]
     if (mentions.title || mentions.instruction) updated.mentions = mentions
     else delete updated.mentions
+    if (node.context?.detachedMentions) {
+      updated.context = contextForMentions(node.context, [...(mentions.title ?? []), ...(mentions.instruction ?? [])])
+      if (!updated.context) delete updated.context
+    }
     update(updated, field)
   }
 
@@ -173,6 +178,12 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
         {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
         {!node.additionOf && !node.pending && <GitButton canvasId={doc.id} nodeId={node.id} />}
         {!node.additionOf && !node.pending && <UsageButton doc={doc} nodeId={node.id} />}
+        {!node.additionOf && <ContextEditor source={source} node={node} doc={doc} value={node.context}
+          disabled={locked || !!review} onChange={context => {
+            const updated = { ...node, context }
+            if (!context) delete updated.context
+            update(updated)
+          }} />}
         {!node.additionOf && !node.pending && <WriteScopeEditor value={node.writeScope} disabled={locked}
           onChange={writeScope => {
             const updated = { ...node, writeScope }
@@ -202,7 +213,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
             <textarea aria-label="Instructions" placeholder="What should Codex do?" {...instruction.field} />
           </label>
           {instruction.list}
-          {node.resultEvidence && <EvidenceQuote evidence={node.resultEvidence} />}
+          {node.resultEvidence && !node.context?.excludeEvidence && <EvidenceQuote evidence={node.resultEvidence} />}
           <ChildNeedsEditor graph={doc.graph} node={node} locked={locked} update={update} />
           {review ?? ((retry || start) && <div className="node-actions">
             {retry && <button onClick={retry} disabled={locked} className="retry"><RotateCcw /> Retry node</button>}

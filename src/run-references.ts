@@ -1,17 +1,14 @@
 import { createHash } from 'node:crypto'
-import { resolveMentions } from './canvas-mentions'
+import { nodeReferences, referenceTargets } from './node-context'
 import type { CanvasDoc, Step } from './shared'
 
 // Resolve the same project-scoped inputs as the runner. Save only their digest,
 // so a mention cannot copy another canvas's outputs into this canvas on disk.
 export function referenceKey(node: Step, canvas: CanvasDoc, docs: CanvasDoc[]): string | undefined {
-  if (!node.mentions?.title?.length && !node.mentions?.instruction?.length) return
+  if (!referenceTargets(node).length) return
   // During an edit the library still contains the previous graph.
   const canvases = docs.map(doc => doc.id === canvas.id ? canvas : doc)
-  const references = (['title', 'instruction'] as const).flatMap(field => {
-    const mentions = node.mentions?.[field] ?? []
-    return resolveMentions({ text: node[field], mentions }, canvases, canvas.projectId)
-  })
+  const references = nodeReferences(node, canvases, canvas.projectId)
   const inputs = references.map(ref => {
     const { id } = ref
     if ('node' in ref) {

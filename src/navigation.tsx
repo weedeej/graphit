@@ -9,10 +9,12 @@ import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
 import { CodexPromptForm } from './codex-dialog'
+import { ContextEditor, contextForMentions } from './context-editor'
 import { GitButton } from './git-inspector'
 import { interactionTime, minute } from './interaction-time'
 import { lastModelSettings, matchPreference, taskPreferences } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
+import type { ContextLinks } from './node-context'
 import { ActivityEntry } from './panels'
 import { PinResultButton, ProjectPinsButton } from './pin-editor'
 import { ProviderSettings } from './provider-settings'
@@ -102,6 +104,8 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
   const [composer, setComposer] = useState<ComposerState>()
   const [modelSettings, setModelSettings] = useState(() => restored ? restored.settings : lastModelSettings(project.id))
   const [writeScope, setWriteScope] = useState(restored?.writeScope)
+  const [submitted, setSubmitted] = useState(restored?.submitted)
+  const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
   const defaults = useRef(restored ? restored.defaults : modelSettings)
   const [manual, setManual] = useState(restored?.manual ?? false)
   const current = turns.at(-1)
@@ -174,13 +178,15 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
     follow.current = true
     const index = turns.length
     const text = draft.text.trim()
+    setSubmitted({ draft, context })
     setTurns(prev => [...prev, { text, activity: [], reply: '', status: 'waiting' }])
     try {
       const preferences = manual ? undefined : taskPreferences(project.id)
       const matched = !index && preferences ? matchPreference(preferences, text, modelSettings) : undefined
       if (matched) setModelSettings(matched)
+      const options: [string[]?, ContextLinks?] = context ? [writeScope, context] : writeScope ? [writeScope] : []
       const reply = await window.graphit.sendChat(id, project.id, draft.text, matched ?? modelSettings, draft.mentions,
-        preferences, defaults.current, ...(writeScope ? [writeScope] : []))
+        preferences, defaults.current, ...options)
       finish(index, 'completed', reply)
     } catch (e) {
       const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)
@@ -195,6 +201,9 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
         <h2 title={project.folder}>{label}</h2>
         {visible && <GitButton chatId={id} projectId={project.id} />}
         {visible && <UsageButton turns={turns} />}
+        {visible && <ContextEditor source={{ workspace, projectId: project.id, canvasName }}
+          draft={waiting ? submitted?.draft : composer} value={waiting ? submitted?.context : context}
+          onChange={setContext} disabled={waiting} />}
         {visible && <WriteScopeEditor value={writeScope} onChange={setWriteScope} disabled={waiting} />}
         {visible && <ModelSettingsButton projectId={project.id} value={modelSettings}
           onChange={value => {
@@ -245,7 +254,10 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
         </div>
       ) : (
         <ChatComposer input={visible ? input : undefined} workspace={workspace} projectId={project.id}
-          canvasName={canvasName} state={composer} change={setComposer}
+          canvasName={canvasName} state={composer} change={draft => {
+            setComposer(draft)
+            if (context?.detachedMentions) setContext(contextForMentions(context, draft.mentions))
+          }}
           send={waiting ? undefined : send} steerId={waiting ? current.steerId : undefined} />
       )}
     </section>

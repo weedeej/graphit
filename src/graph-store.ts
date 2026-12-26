@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { validMentions } from './canvas-mentions'
 import { checkChildNeeds } from './child-needs'
+import { validContext } from './node-context'
 import { graphOrder } from './plan'
 import { validResultEvidence } from './result-evidence'
 import { example, validModelSettings, validWriteScope, type Graph } from './shared'
@@ -18,6 +19,7 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
     !value.nodes.every((node) =>
       typeof node?.id === 'string' && typeof node.title === 'string' &&
       (node.additionOf === undefined || typeof node.additionOf === 'string') &&
+      (node.context === undefined || (node.additionOf === undefined && validContext(node.context))) &&
       (node.resultEvidence === undefined || (node.additionOf === undefined && validResultEvidence(node.resultEvidence))) &&
       (node.pending === undefined || (node.pending === true && node.additionOf === undefined && !node.rejected)) &&
       (node.rejected === undefined || (node.rejected === true && node.additionOf === undefined)) &&

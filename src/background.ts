@@ -1,3 +1,5 @@
+import type { Draft } from './canvas-mentions'
+import type { ContextLinks } from './node-context'
 import type { ResultNote } from './result-evidence'
 import {
   updateUsage, type Activity, type ChatProgress, type Library, type ModelSettings,
@@ -19,6 +21,7 @@ export type LiveChat = {
   id: string
   projectId: string
   turns: ChatTurn[]
+  submitted?: { draft: Draft; context?: ContextLinks }
   settings?: ModelSettings
   defaults?: ModelSettings
   manual: boolean

@@ -1,3 +1,4 @@
+import type { ContextRef } from './node-context'
 import type { CanvasDoc, Mention, Step } from './shared'
 
 export type Draft = { text: string; mentions: Mention[] }
@@ -93,6 +94,21 @@ function canvasContext(doc: CanvasDoc) {
   }
 }
 
+export function resolveReference({ id, nodeId }: ContextRef, documents: CanvasDoc[], projectId: string) {
+  const doc = documents.find(d => d.id === id && d.projectId === projectId)
+  if (!doc) return
+  if (nodeId === undefined) return canvasContext(doc)
+  const node = doc.graph.nodes.find(n => n.id === nodeId)
+  if (!node) return
+  const progress = doc.progress.find(p => p.nodeId === nodeId)
+  return {
+    id, title: doc.graph.title,
+    node: { ...nodeContent(node), status: progress?.status, output: progress?.output },
+  }
+}
+
+export type ResolvedReference = NonNullable<ReturnType<typeof resolveReference>>
+
 export function resolveMentions(draft: Draft, documents: CanvasDoc[], projectId: string, offset = 0) {
   // Keep each occurrence identifiable, but only send a target's contents once.
   const groups = new Map<string, Mention[]>()
@@ -107,27 +123,17 @@ export function resolveMentions(draft: Draft, documents: CanvasDoc[], projectId:
   }
   const references = []
   for (const [first, ...rest] of groups.values()) {
-    const { id, nodeId } = first
-    const doc = documents.find(d => d.id === id && d.projectId === projectId)
-    if (!doc) continue
+    const target = resolveReference(first, documents, projectId)
+    if (!target) continue
     const range = { ...position(first), otherOccurrences: rest.length ? rest.map(position) : undefined }
-    if (nodeId === undefined) {
-      references.push({ ...range, ...canvasContext(doc) })
-      continue
-    }
-    const node = doc.graph.nodes.find(n => n.id === nodeId)
-    if (!node) continue
-    const progress = doc.progress.find(p => p.nodeId === nodeId)
-    references.push({
-      ...range, id, title: doc.graph.title,
-      node: { ...nodeContent(node), status: progress?.status, output: progress?.output },
-    })
+    references.push({ ...range, ...target })
   }
   return references
 }
 
-// A whole canvas can be fetched live. A node-only mention grants no such access.
-export function stepReferences(references?: ReturnType<typeof resolveMentions>) {
+// Keep whole-canvas snapshots out of fresh steps. Only explicit whole-canvas
+// mentions grant live access, independently of the snapshots sent here.
+export function stepReferences(references?: ResolvedReference[]) {
   return references?.map(ref => {
     if ('node' in ref) return ref
     const { nodes, edges, progress, startId, ...target } = ref
@@ -135,10 +141,10 @@ export function stepReferences(references?: ReturnType<typeof resolveMentions>) 
   })
 }
 
-export function chatInput(draft: Draft, documents: CanvasDoc[], projectId: string) {
+export function chatInput(draft: Draft, documents: CanvasDoc[], projectId: string, linked: ResolvedReference[] = []) {
   const text = draft.text.trim()
   const offset = draft.text.length - draft.text.trimStart().length
-  const references = resolveMentions(draft, documents, projectId, offset)
+  const references = [...resolveMentions(draft, documents, projectId, offset), ...linked]
   if (!references.length) return { prompt: text }
   const kind = references.some(ref => 'node' in ref) ? 'canvases and nodes' : 'canvases'
   const prompt = text + '\n\nReferenced Graphit ' + kind + ' (JSON). Use these as context only. ' +

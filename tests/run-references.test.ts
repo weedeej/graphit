@@ -28,6 +28,41 @@ function run(store: LibraryStore, id: string) {
   for (const node of example.nodes) complete(store, id, node.id)
 }
 
+test('recovery checks a linked node without tracking its detached whole-canvas mention', t => {
+  const { store, open, id, source } = setup(t)
+  const graph = structuredClone(example)
+  const docs = graph.nodes[1]
+  docs.title = '@Notes'
+  docs.mentions = { title: [{ id: source.id, start: 0, end: 6 }] }
+  docs.context = { references: [{ id: source.id, nodeId: 'files' }], detachedMentions: [{ id: source.id }] }
+  store.edit(id, graph)
+  run(store, id)
+  const edited = structuredClone(source.graph)
+  edited.nodes[1].instruction = 'Unrelated edit'
+  store.edit(source.id, edited)
+  const reopened = open()
+  assert.deepEqual(reopened.canvas(id).progress.map(p => p.output), ['files', 'docs', 'structure', 'overview'])
+  edited.nodes[0].instruction = 'Revised instructions'
+  reopened.edit(source.id, edited)
+  assert.deepEqual(reopened.begin(id, 'resume').map(p => p.output), ['files', 'structure'])
+})
+
+test('changing live mention targets invalidates the task even with both snapshots detached', t => {
+  const { store, open, id, source } = setup(t)
+  const other = store.newCanvas(source.projectId)
+  const graph = structuredClone(example)
+  const docs = graph.nodes[1]
+  docs.title = '@Notes'
+  docs.mentions = { title: [{ id: source.id, start: 0, end: 6 }] }
+  docs.context = { detachedMentions: [{ id: source.id }, { id: other.id }] }
+  store.edit(id, graph)
+  run(store, id)
+  const edited = structuredClone(graph)
+  edited.nodes[1].mentions!.title![0].id = other.id
+  store.edit(id, edited)
+  assert.deepEqual(open().canvas(id).progress.map(p => p.output), ['files', 'structure'])
+})
+
 test('reopening keeps unrelated results but drops a changed node reference and its dependents', t => {
   const { store, open, id, source } = setup(t)
   store.begin(source.id, 'run')
@@ -101,6 +136,27 @@ test('resume rechecks a chain of linked results in the current session', t => {
   const { store, id } = changedChain(t)
   assert.deepEqual(store.begin(id, 'resume'), [])
   assert.deepEqual(store.canvas(id).progress, [])
+})
+
+test('resume follows attached visual references but skips detached and unreachable links', t => {
+  const { store, id, source } = changedChain(t)
+  const graph = structuredClone(store.canvas(id).graph)
+  const target = { id: source.id, nodeId: 'files' }
+  graph.nodes[0].context = { detachedMentions: [target] }
+  graph.nodes.push({ ...example.nodes[1], context: { references: [target] } })
+  store.edit(id, graph)
+  store.begin(id, 'resume')
+  complete(store, id, 'files')
+  store.interrupt(id)
+  assert.deepEqual(store.canvas(source.id).progress.map(p => p.output), ['files'])
+
+  const linked = structuredClone(graph)
+  linked.nodes[0].instruction = 'Read the linked report'
+  delete linked.nodes[0].mentions
+  linked.nodes[0].context = { references: [target] }
+  store.edit(id, linked)
+  store.begin(id, 'resume')
+  assert.deepEqual(store.canvas(source.id).progress, [])
 })
 
 test('self references survive completion, generated additions and subsequent progress on the same canvas', t => {

@@ -13,7 +13,7 @@ export type MentionSource = {
 
 type Option = { id: string; nodeId?: string; name: string; context: string; instruction?: string }
 
-function matches({ workspace: { activeId, documents }, projectId, canvasName }: MentionSource,
+export function mentionOptions({ workspace: { activeId, documents }, projectId, canvasName }: MentionSource,
   query: string, excludeNodeId?: string) {
   const canvases: Option[] = []
   const nodes: Option[] = []
@@ -73,7 +73,7 @@ export function useMentionPicker({ source, draft, update, excludeNodeId, readOnl
   const selected = useRef<HTMLButtonElement>(null)
   const listId = useId()
   const mention = readOnly || composing || dismissed || caret === undefined ? undefined : mentionQuery(draft, caret)
-  const options = mention ? matches(source, mention.query.toLowerCase(), excludeNodeId) : []
+  const options = mention ? mentionOptions(source, mention.query.toLowerCase(), excludeNodeId) : []
   const index = Math.min(highlight, options.length - 1)
   const active = options[index]
 

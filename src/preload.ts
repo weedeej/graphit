@@ -21,6 +21,7 @@ const graphit: Graphit = {
   gitReview: (target, file, action) => invoke('git-review', target, file, action),
   branchBases: (...args) => invoke('branch-bases', ...args),
   branchResult: (...args) => invoke('branch-result', ...args),
+  projectRules: projectId => invoke('project-rules', projectId),
   listPins: projectId => invoke('list-pins', projectId),
   pinResult: (...args) => invoke('pin-result', ...args),
   changePin: (...args) => invoke('change-pin', ...args),

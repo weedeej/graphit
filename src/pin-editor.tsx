@@ -111,7 +111,7 @@ export function PinResultButton({ passage, disabled, ...result }: Result & { pas
   )
 }
 
-function sourceName(source: PinSource, canvases: CanvasDoc[]) {
+export function sourceName(source: PinSource, canvases: CanvasDoc[]) {
   if ('chatId' in source) return 'Quick Chat · Turn ' + source.turn
   const doc = canvases.find(canvas => canvas.id === source.canvasId)
   const node = doc?.graph.nodes.find(node => node.id === source.nodeId)

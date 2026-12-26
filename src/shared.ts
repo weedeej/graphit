@@ -2,6 +2,7 @@ import type { ChildNeed } from './child-needs'
 import type { CodexAnswer, CodexPrompt } from './codex-request'
 import type { GitFileRequest, GitRepository, GitReview, GitReviewAction, GitReviewFile, GitTarget } from './git-types'
 import type { TaskPreference } from './model-preferences'
+import type { ContextLinks } from './node-context'
 import type { PinDraft, PinKind, PinOrigin, PinScope, ProjectPin } from './project-pins'
 import type { ResultEvidence, ResultNote } from './result-evidence'
 
@@ -74,6 +75,7 @@ export type Step = {
   // Absent on manual selections, null when a preference matched the Codex default.
   inheritedModelSettings?: ModelSettings | null
   mentions?: { title?: Mention[]; instruction?: Mention[] }
+  context?: ContextLinks
   x: number
   y: number
   additionOf?: string
@@ -229,6 +231,7 @@ export interface Graphit {
   gitReview(target: GitTarget, file: GitReviewFile, action?: GitReviewAction): Promise<GitReview>
   branchBases(origin: ResultOrigin, output: string): Promise<BranchBase[]>
   branchResult(origin: ResultOrigin, output: string, base: BranchBase, branch: string, instruction: string): Promise<void>
+  projectRules(projectId: string): Promise<{ path: string; text: string }[]>
   listPins(projectId: string): Promise<ProjectPin[]>
   pinResult(projectId: string, origin: PinOrigin, output: string, draft: PinDraft): Promise<void>
   changePin(projectId: string, id: string, revision: number, draft: PinDraft | null): Promise<void>
@@ -249,7 +252,7 @@ export interface Graphit {
   saveProvider(input: ProviderInput): Promise<Provider[]>
   deleteProvider(id: string): Promise<Provider[]>
   sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[],
-    preferences?: TaskPreference[], defaults?: ModelSettings, writeScope?: string[]): Promise<string>
+    preferences?: TaskPreference[], defaults?: ModelSettings, writeScope?: string[], context?: ContextLinks): Promise<string>
   closeChat(chatId: string): Promise<void>
   saveChatResultNotes?(chatId: string, index: number, output: string, notes: ResultNote[]): Promise<void>
   steer(steerId: string, message: string, mentions?: Mention[]): Promise<void>

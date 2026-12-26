@@ -4,7 +4,43 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { join } from 'node:path'
 import test from 'node:test'
 import { checkGraph, loadGraph, saveGraph } from '../src/graph-store'
+import { checkProposalEdit, proposedGraph } from '../src/proposals'
 import { example } from '../src/shared'
+
+test('context persists as selections and rejects extra content or permission fields', t => {
+  const profile = mkdtempSync('.graphit-test-')
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const graph = structuredClone(example)
+  graph.nodes[3].context = {
+    references: [{ id: 'notes', nodeId: 'final' }], detachedMentions: [{ id: 'notes' }],
+    excludedPins: ['decision'], excludedParents: ['docs'], includedAncestors: ['files'], excludeEvidence: true,
+  }
+  saveGraph(profile, graph)
+  for (const context of [
+    null, [], { writeScope: ['.'] }, { rules: [] }, { excludeEvidence: false }, { references: 'notes' },
+    { references: [{ id: 'notes', output: 'copied' }] }, { references: [{ id: 'notes', nodeId: '' }] },
+    { detachedMentions: [{ id: 'notes', start: 0 }] }, { excludedPins: ['token=secret'] },
+    { excludedParents: [' '] }, { includedAncestors: new Array(1) },
+  ]) {
+    const nodes = [...graph.nodes.slice(0, 3), { ...graph.nodes[3], context }]
+    assert.throws(() => saveGraph(profile, { ...graph, nodes }), /Invalid Graphit graph/)
+  }
+  assert.deepEqual(loadGraph(profile), graph)
+})
+
+test('context stays under developer control during proposal review', () => {
+  const context = { references: [{ id: 'notes' }] }
+  assert.throws(() => proposedGraph({
+    title: 'Review', nodes: [{ id: 'draft', title: 'Review', instruction: 'Read notes', context }], edges: [],
+  }), /Invalid canvas proposal fields/)
+  const before = structuredClone(example)
+  before.nodes[0].pending = true
+  const next = structuredClone(before)
+  next.nodes[1].context = context
+  checkProposalEdit(before, next)
+  next.nodes[0].context = context
+  assert.throws(() => checkProposalEdit(before, next), /Review pending nodes/)
+})
 
 test('follow-up evidence accepts plain quotes and rejects malformed or privileged fields', () => {
   const evidence = { source: 'Quick Chat', quote: '  First line\nSecond line  ' }

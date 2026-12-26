@@ -1,6 +1,7 @@
 import type { ChildNeed } from './child-needs'
+import { isDetached, sameRef } from './node-context'
 import {
-  hasPending, type Activity, type Graph, type Mention, type ModelSettings, type Progress, type RunMode, type Step,
+  hasPending, type Activity, type Graph, type ModelSettings, type Progress, type RunMode, type Step,
 } from './shared'
 
 export function taskGraph(graph: Graph): Graph {
@@ -49,8 +50,21 @@ function reachable(graph: Graph) {
 }
 
 export function runPath(graph: Graph) {
-  const { order, blocked, unavailableProducer } = reachable(graph)
-  return { order, blocked, unavailableProducer }
+  const { order, parents, blocked, unavailableProducer } = reachable(graph)
+  return { order, parents, blocked, unavailableProducer }
+}
+
+export function upstreamOf(order: Step[], parents: Map<string, Set<string>>) {
+  const ancestors = new Map<string, Set<string>>()
+  for (const { id } of order) {
+    const inputs = parents.get(id)!
+    const upstream = new Set(inputs)
+    for (const parent of inputs) {
+      for (const ancestor of ancestors.get(parent)!) upstream.add(ancestor)
+    }
+    ancestors.set(id, upstream)
+  }
+  return ancestors
 }
 
 export function runOrder(graph: Graph): Step[] {
@@ -84,9 +98,12 @@ export function interruptProgress(event: Progress): Progress {
   return stopped
 }
 
-function sameMentions(before: Mention[] = [], after: Mention[] = []) {
-  return before.length === after.length && before.every(({ id, nodeId, start, end }, i) =>
-    id === after[i].id && nodeId === after[i].nodeId && start === after[i].start && end === after[i].end)
+function sameMentions(before: Step, after: Step, field: 'title' | 'instruction') {
+  const prior = before.mentions?.[field] ?? [], next = after.mentions?.[field] ?? []
+  // Explicit mentions still determine live access when their snapshots are detached.
+  return prior.length === next.length && prior.every((ref, i) =>
+    sameRef(ref, next[i]) && ref.start === next[i].start && ref.end === next[i].end &&
+    isDetached(ref, before.context) === isDetached(ref, after.context))
 }
 
 function sameResultEvidence(before: Step['resultEvidence'], after: Step['resultEvidence']) {
@@ -104,11 +121,22 @@ function sameChildNeeds(before: ChildNeed[] = [], after: ChildNeed[] = []) {
   return keys(before).every((key, i) => key === next[i])
 }
 
-function sameWriteScope(before?: string[], after?: string[]) {
+function sameSet(before?: string[], after?: string[]) {
   if (before === after) return true
   if (!before || !after) return false
-  const paths = new Set(before)
-  return paths.size === new Set(after).size && after.every(path => paths.has(path))
+  const values = new Set(before)
+  return values.size === new Set(after).size && after.every(value => values.has(value))
+}
+
+function sameContext(before: Step, after: Step) {
+  const a = before.context, b = after.context
+  const refs = a?.references ?? [], next = b?.references ?? []
+  return a?.excludeEvidence === b?.excludeEvidence &&
+    sameSet(a?.excludedPins ?? [], b?.excludedPins ?? []) &&
+    sameSet(a?.excludedParents ?? [], b?.excludedParents ?? []) &&
+    sameSet(a?.includedAncestors ?? [], b?.includedAncestors ?? []) &&
+    refs.length === next.length && refs.every((ref, i) => sameRef(ref, next[i])) &&
+    sameMentions(before, after, 'title') && sameMentions(before, after, 'instruction')
 }
 
 function sameSelection(before: Step, after: Step) {
@@ -132,16 +160,15 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
   const nodes = new Map(previous.order.map(node => [node.id, node]))
   const valid = new Set<string>()
   for (const node of next.order) {
-    const { id, title, instruction, mentions } = node
+    const { id, title, instruction } = node
     const old = nodes.get(id)
     if (!old || old.title !== title || old.instruction !== instruction) continue
     if (!sameResultEvidence(old.resultEvidence, node.resultEvidence)) continue
     if (!sameChildNeeds(old.needs, node.needs)) continue
-    if (!sameWriteScope(old.writeScope, node.writeScope)) continue
+    if (!sameSet(old.writeScope, node.writeScope)) continue
     // Rematching a preference at dispatch must not erase the attempt being retried.
     if (!sameSelection(old, node)) continue
-    if (!sameMentions(old.mentions?.title, mentions?.title) ||
-      !sameMentions(old.mentions?.instruction, mentions?.instruction)) continue
+    if (!sameContext(old, node)) continue
     const inputs = next.parents.get(id)!
     const prior = previous.parents.get(id)!
     if (inputs.size === prior.size && [...inputs].every(parent => prior.has(parent) && valid.has(parent))) {

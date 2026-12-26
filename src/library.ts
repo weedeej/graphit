@@ -10,7 +10,8 @@ import type { GitReviewState } from './git-review'
 import { gitReviewKey, type GitReviewFile } from './git-types'
 import { validateHandoff } from './handoff'
 import type { TaskPreference } from './model-preferences'
-import { activityAfterEdit, interruptProgress, settledActivity } from './plan'
+import { referenceTargets } from './node-context'
+import { activityAfterEdit, interruptProgress, runOrder, settledActivity } from './plan'
 import { checkPinDraft, checkProjectPins, validPinSource, type PinSource, type ProjectPin } from './project-pins'
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
 import { validResultEvidence, validResultNotes, type ResultEvidence } from './result-evidence'
@@ -453,12 +454,13 @@ export class LibraryStore {
     // project's linked chain before the runner reads its live references.
     const linked = new Map([[id, settled(canvas)]])
     for (const doc of linked.values()) {
-      for (const { mentions } of doc.graph.nodes) {
-        if (!mentions) continue
-        for (const ref of [...(mentions.title ?? []), ...(mentions.instruction ?? [])]) {
+      for (const node of runOrder(doc.graph)) {
+        for (const ref of referenceTargets(node)) {
           if (linked.has(ref.id)) continue
           const source = this.data.canvases.find(c => c.id === ref.id && c.projectId === canvas.projectId)
-          if (source) linked.set(source.id, source)
+          if (source && (ref.nodeId === undefined || source.graph.nodes.some(n => n.id === ref.nodeId))) {
+            linked.set(source.id, source)
+          }
         }
       }
     }

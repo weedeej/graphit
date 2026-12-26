@@ -4,6 +4,7 @@ import { redact } from './codex-activity'
 import type { CodexResponder } from './codex-request'
 import { canHandoff, parseHandoff, validateHandoff } from './handoff'
 import { settingsForStep, type TaskPreference } from './model-preferences'
+import { selectedPins } from './node-context'
 import type { ResolveProvider } from './providers'
 import type { Activity, ModelSettings, Progress, Step, UsageAttempt, UsageSnapshot, WorkHandoff } from './shared'
 import { reserveWrites } from './write-coordinator'
@@ -102,6 +103,10 @@ async function executeTask({
   preferences, resume, chat: openChat, stepContext, dispatch, resultRevisions, verifyExperiment,
 }: Task, writes: Reservation): Promise<Progress> {
   const { id: nodeId, title, instruction } = node
+  const readPins = live.projectPins
+  if (readPins && node.context?.excludedPins?.length) {
+    live.projectPins = () => selectedPins(readPins(), node.context)
+  }
   if (writes.paths) {
     live.writeScope = writes.paths
     live.checkWrite = writes.check

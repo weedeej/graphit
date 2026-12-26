@@ -1,0 +1,75 @@
+.inspector-popover-button:has(.context-edited) { color: var(--accent); background: var(--wash); }
+.quick-chat .inspector-head:has(.context-editor) { gap: 0; }
+.quick-chat .inspector-head:has(.context-editor) h2 { margin-left: 6px; }
+.inspector-head > .context-editor[popover] { width: min(414px, 100% - 16px); }
+.context-editor [role=alert] { color: var(--red); }
+.context-editor :is([role=alert], [role=status]) { padding: 6px 0; }
+.context-editor strong { font-weight: 620; color: var(--ink); }
+.context-editor button { width: auto; gap: 5px; font-size: 12px; color: var(--accent); }
+.context-editor button > * { pointer-events: none; }
+.context-editor .lucide { width: 15px; height: 15px; }
+.context-toolbar { display: flex; align-items: center; justify-content: space-between; margin: 0 -6px 6px 0; }
+.context-row { position: relative; border-top: 1px solid var(--line); }
+.context-row > button { position: absolute; top: 9px; right: -6px; }
+.context-row[data-connected=true] > button { color: var(--text); }
+.context-row[data-connected=true] > button:hover:enabled { color: var(--red); background: var(--fail); }
+.context-row > .lucide { position: absolute; top: 16px; right: 1px; }
+.context-row summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 6px 82px 6px 0;
+  cursor: pointer;
+  font-size: 12px;
+}
+.context-row:not(:has(> button)) summary { padding-right: 24px; }
+.context-row summary:focus-visible { outline: 2px solid var(--focus); border-radius: 6px; }
+.context-row summary:hover > .lucide { color: var(--accent); }
+.context-row [open] summary > .lucide { transform: rotate(90deg); }
+.context-row summary > span { min-width: 0; }
+.context-row summary strong { display: block; font-size: 13px; }
+.context-row details:not([open]) strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-row:not(:has(> button)) details:not([open]) strong { direction: rtl; text-align: left; }
+.context-row details[open] strong { user-select: text; white-space: pre-wrap; }
+.context-row details[open] summary { background: var(--canvas); border-radius: 7px; }
+.context-row[data-connected=false] strong { color: var(--text); font-weight: 500; }
+.context-body {
+  max-height: 26vh;
+  overflow-y: auto;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--canvas);
+  color: var(--ink);
+  scrollbar-width: thin;
+  scrollbar-color: var(--outline) transparent;
+}
+.context-body > div + div { margin-top: 8px; }
+.context-output { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.context-options input {
+  width: 100%;
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--outline);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--ink);
+}
+.context-results {
+  max-height: 26vh;
+  overflow-y: auto;
+  margin: 0 -6px 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--outline) transparent;
+}
+.context-results .mention-name { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+.context-options button { width: 100%; color: var(--ink); font-size: 13px; }
+.context-options button:focus-visible { outline-offset: -2px; }
+.context-options button span + span {
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-size: 12px;
+}

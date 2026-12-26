@@ -1,8 +1,9 @@
-import { resolveMentions, stepReferences } from './canvas-mentions'
+import { stepReferences } from './canvas-mentions'
 import type { Live } from './codex'
 import type { CodexResponder } from './codex-request'
 import type { TaskPreference } from './model-preferences'
-import { prepareRun } from './plan'
+import { nodeReferences, sendsOutput } from './node-context'
+import { prepareRun, upstreamOf } from './plan'
 import { boundProvider, type ResolveProvider } from './providers'
 import type { Activity, CanvasDoc, Graph, Mention, Progress, RunMode, Step, UsageAttempt, WorkHandoff } from './shared'
 import { runTask, type TaskCheckout } from './task-runner'
@@ -19,17 +20,6 @@ type Options = TaskCheckout & {
   atomicCheckpoints?: boolean
   onActivity?: (event: Activity) => void
   mentionContext?: { projectId: string; canvases: CanvasDoc[]; live: (nodeId: string, mentions: Mention[]) => Live }
-}
-
-function nodeReferences(node: Step, context: Options['mentionContext']) {
-  if (!node.mentions || !context) return
-  const references = (['title', 'instruction'] as const).flatMap(field => {
-    const mentions = node.mentions?.[field]
-    if (!mentions?.length) return []
-    return resolveMentions({ text: node[field], mentions }, context.canvases, context.projectId)
-      .map(reference => ({ field, ...reference }))
-  })
-  if (references.length) return references
 }
 
 export async function runGraph(
@@ -62,14 +52,7 @@ export async function runGraph(
     if (mode === 'resume' && event.handoff && event.status !== 'completed') resumable.set(event.nodeId, event.handoff)
     else results.set(event.nodeId, event)
   }
-  const ancestors = new Map<string, Set<string>>()
-  for (const { id } of order) {
-    const upstream = new Set(parents.get(id))
-    for (const parent of parents.get(id)!) {
-      for (const ancestor of ancestors.get(parent)!) upstream.add(ancestor)
-    }
-    ancestors.set(id, upstream)
-  }
+  const ancestors = upstreamOf(order, parents)
 
   // Siblings can reach their next tasks at different times. Include all peers
   // that could overlap, even if they have not yet reached the front of a branch.
@@ -97,18 +80,19 @@ export async function runGraph(
       return { id, title, direct: inputs.has(id), output: results.get(id)!.output }
     }
     const graphPosition = { startId: order[0].id, parents: [...inputs], siblings, children }
-    let references: ReturnType<typeof nodeReferences>
+    const resultEvidence = node.context?.excludeEvidence ? undefined : node.resultEvidence
+    let references: ReturnType<typeof nodeReferences> | undefined
     const parallelTasks = () => order.filter(({ id }) => id !== nodeId && !upstream.has(id) && !ancestors.get(id)!.has(nodeId))
       .map(({ id }) => ({ id, status: peerStatus(id) }))
     const prompt = () => JSON.stringify({
       graph: graph.title,
       currentNode: { id: nodeId, title: node.title, instruction: node.instruction },
-      resultEvidence: node.resultEvidence,
-      graphPosition, references,
+      resultEvidence, graphPosition, references,
       otherUserNodes,
       parallelTasks: parallelTasks(),
-      upstream: order.filter(step => inputs.has(step.id)).map(handoff),
+      upstream: order.filter(({ id }) => upstream.has(id) && sendsOutput(node.context, id, inputs.has(id))).map(handoff),
     })
+    // Snapshot selection never changes live access from explicit mentions.
     const live = mentionContext?.live(nodeId, [...(node.mentions?.title ?? []), ...(node.mentions?.instruction ?? [])]) ?? {}
     function ancestorOutput(id: string) {
       if (!upstream.has(id) || results.get(id)?.status !== 'completed') {
@@ -126,16 +110,19 @@ export async function runGraph(
       checkpoint: (event, attempt) => {
         // A queued writer may wait while its references change. Capture the
         // prompt inputs at the same dispatch checkpoint that records their key.
-        if (event.status === 'running' && !results.has(nodeId)) references = nodeReferences(node, mentionContext)
+        if (event.status === 'running' && !results.has(nodeId) && mentionContext) {
+          const selected = nodeReferences(node, mentionContext.canvases, mentionContext.projectId)
+          if (selected.length) references = selected
+        }
         checkpoint(event, attempt)
       },
       stepContext() {
         // Keep large outputs and canvas snapshots out of every fresh prompt.
-        // Steps can still look up completed parents and explicitly linked canvases.
+        // Steps can still look up completed parents and explicitly mentioned canvases.
         if (upstream.size) live.ancestorOutput = ancestorOutput
         return {
           graphPosition, parallelTasks: parallelTasks(), references: stepReferences(references),
-          resultEvidence: node.resultEvidence,
+          resultEvidence,
         }
       },
     })

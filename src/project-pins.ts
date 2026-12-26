@@ -11,7 +11,7 @@ export type PinOrigin = { canvasId: string; nodeId: string; attemptId?: string }
 export type PinSource = PinOrigin & { requestId?: number; fieldIndex?: number }
 export type ProjectPin = PinDraft & { id: string; source: PinSource; revision: number; retired?: true }
 
-export function pinsFor(project: Project, canvasId?: string, nodeId?: string): ProjectPin[] {
+export function pinsFor(project: Pick<Project, 'pins'>, canvasId?: string, nodeId?: string): ProjectPin[] {
   return (project.pins ?? []).filter(({ retired, scope, source }) => !retired && (scope === 'project' ||
     ('canvasId' in source && source.canvasId === canvasId && (scope === 'canvas' || source.nodeId === nodeId))))
 }

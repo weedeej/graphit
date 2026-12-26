@@ -1,0 +1,90 @@
+import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { arrangeGraph } from './layout'
+import { graphOrder } from './plan'
+import { hasPending, type Graph, type ModelSettings, type Step } from './shared'
+
+function fields(value: unknown, ...keys: string[]) {
+  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype ||
+    Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))) {
+    throw new Error('Invalid canvas proposal fields.')
+  }
+  return value as Record<string, unknown>
+}
+
+function text(value: unknown) {
+  if (typeof value !== 'string' || !value.trim()) throw new Error('Canvas proposal fields must contain text.')
+  return value.trim()
+}
+
+export function proposedGraph(input: unknown): Graph {
+  const { title, nodes, edges } = fields(input, 'title', 'nodes', 'edges')
+  if (!Array.isArray(nodes) || !nodes.length || !Array.isArray(edges)) {
+    throw new Error('Provide the proposed nodes and connections.')
+  }
+  // Agent IDs are local references only. Never accept persisted IDs, positions or approval state.
+  const graph: Graph = {
+    title: text(title),
+    nodes: nodes.map(value => {
+      const node = fields(value, 'id', 'title', 'instruction')
+      return {
+        id: text(node.id), title: text(node.title), instruction: text(node.instruction),
+        x: 0, y: 0, pending: true,
+      }
+    }),
+    edges: edges.map(value => {
+      const edge = fields(value, 'source', 'target')
+      return { source: text(edge.source), target: text(edge.target) }
+    }),
+  }
+  graphOrder(graph)
+  const targets = new Set(graph.edges.map(edge => edge.target))
+  const roots = graph.nodes.filter(node => !targets.has(node.id))
+  if (roots.length !== 1) throw new Error('Connect all proposed nodes to a single Start Node.')
+  const ids = new Map(graph.nodes.map(node => [node.id, randomUUID()]))
+  return arrangeGraph({
+    title: graph.title, startId: ids.get(roots[0].id),
+    nodes: graph.nodes.map(node => ({ ...node, id: ids.get(node.id)! })),
+    edges: graph.edges.map(edge => ({ source: ids.get(edge.source)!, target: ids.get(edge.target)! })),
+  })
+}
+
+export function reviewedGraph(graph: Graph, decision: unknown, nodeId?: unknown, settings?: ModelSettings): Graph {
+  if (decision !== 'accept' && decision !== 'reject') throw new Error('Invalid review decision.')
+  if (nodeId !== undefined && (typeof nodeId !== 'string' || !nodeId.trim())) throw new Error('Invalid node ID.')
+  let changed = false
+  const nodes = graph.nodes.map((node): Step => {
+    if (nodeId !== undefined && node.id !== nodeId) return node
+    // A canvas decision covers only outstanding proposals. Reconsider a rejection individually.
+    if (!node.pending && !(nodeId !== undefined && node.rejected && decision === 'accept')) return node
+    changed = true
+    const { pending, rejected, ...task } = node
+    if (pending && settings) task.modelSettings = settings
+    return decision === 'reject' ? { ...task, rejected: true } : task
+  })
+  if (!changed) throw new Error('No matching nodes to review.')
+  return { ...graph, nodes }
+}
+
+// During review, only the content of already reviewed nodes is editable.
+function reviewStructure(graph: Graph) {
+  const nodes = graph.nodes.map(node => {
+    if (node.pending) return node
+    const { title, instruction, mentions, modelSettings, ...fixed } = node
+    return fixed
+  })
+  return { ...graph, nodes }
+}
+
+export function checkProposalEdit(before: Graph, after: Graph) {
+  if (hasPending(before) || hasPending(after)) {
+    if (!isDeepStrictEqual(reviewStructure(before), reviewStructure(after))) {
+      throw new Error('Review pending nodes before changing the canvas structure.')
+    }
+    return
+  }
+  const previous = new Map(before.nodes.map(node => [node.id, node]))
+  if (after.nodes.some(node => previous.has(node.id) && previous.get(node.id)!.rejected !== node.rejected)) {
+    throw new Error('Use node review to change a rejection.')
+  }
+}

@@ -164,3 +164,135 @@ test('invalid library data cannot overwrite a saved canvas or silently revert to
   assert.equal(readFileSync(path, 'utf8'), contents)
   assert.equal(readFileSync(join(profile, 'library.json'), 'utf8'), '{')
 })
+
+const proposal = {
+  title: 'Workspace review',
+  nodes: [
+    { id: 'docs', title: 'Read docs', instruction: 'Review the docs.' },
+    { id: 'list', title: 'List files', instruction: 'List project files.' },
+    { id: 'code', title: 'Read code', instruction: 'Review the source.' },
+  ],
+  edges: [{ source: 'list', target: 'docs' }, { source: 'list', target: 'code' }],
+}
+
+test('canvas proposal uses its project, local references and a background tab across restart', t => {
+  const { a, b, open } = setup(t)
+  const store = open()
+  const project = store.data.projects[0]
+  const active = store.openProject(b).canvas
+  const { id, graph } = store.proposeCanvas(project.id, proposal)
+  const [docs, list, code] = graph.nodes
+  assert.ok(graph.nodes.every(node => node.pending && !proposal.nodes.some(input => input.id === node.id)))
+  assert.equal(graph.startId, list.id)
+  assert.deepEqual(graph.edges, [{ source: list.id, target: docs.id }, { source: list.id, target: code.id }])
+  assert.ok(list.x < docs.x && docs.y !== code.y)
+  const restored = open()
+  assert.equal(restored.workspace(id), a)
+  assert.equal(restored.data.activeId, active.id)
+  assert.equal(restored.data.tabs.at(-1), id)
+  assert.deepEqual(restored.canvas(id).graph, graph)
+  restored.setTabs([], '')
+  const next = restored.proposeCanvas(project.id, proposal)
+  assert.equal(open().data.activeId, next.id)
+})
+
+test('canvas proposal rejects malformed, disconnected or unauthorized input without adding a canvas', t => {
+  const { open } = setup(t)
+  const store = open()
+  const original = structuredClone(store.data)
+  const projectId = store.data.projects[0].id
+  const { nodes, edges } = proposal
+  for (const input of [
+    { title: ' ' }, { projectId }, { nodes: [] }, { nodes: [...nodes, nodes[0]] },
+    { nodes: [{ ...nodes[0], instruction: ' ' }, ...nodes.slice(1)] },
+    { nodes: [{ ...nodes[0], pending: false }, ...nodes.slice(1)] },
+    { nodes: [{ ...nodes[0], modelSettings: { model: 'other' } }, ...nodes.slice(1)] },
+    { edges: [] }, { edges: [...edges, edges[0]] },
+    { edges: [...edges, { source: 'code', target: 'list' }] },
+    { edges: [...edges, { source: 'code', target: 'missing' }] },
+  ]) assert.throws(() => store.proposeCanvas(projectId, { ...proposal, ...input }))
+  assert.throws(() => store.proposeCanvas('missing', proposal))
+  assert.deepEqual(open().data, original)
+})
+
+test('canvas proposal requires review, keeps individual decisions and applies project settings on transition', t => {
+  const { open } = setup(t)
+  const store = open()
+  const { id, graph } = store.proposeCanvas(store.data.projects[0].id, proposal)
+  const [docs, list, code] = graph.nodes
+  assert.throws(() => store.reviewCanvas(id, 'run'))
+  assert.throws(() => store.reviewCanvas(id, 'accept', null))
+  assert.throws(() => store.reviewCanvas(id, 'accept', 'missing'))
+  assert.throws(() => store.edit(id, example))
+  assert.throws(() => store.edit(store.data.activeId, graph))
+  store.reviewCanvas(id, 'reject', docs.id, { model: 'first' })
+  store.reviewCanvas(id, 'accept', list.id, { model: 'second' })
+  assert.throws(() => store.reviewCanvas(id, 'reject', list.id))
+  const edited = structuredClone(store.canvas(id).graph)
+  edited.nodes[0].title = 'Review docs'
+  edited.nodes[1].instruction = 'List files by extension.'
+  edited.nodes[1].modelSettings = { model: 'chosen' }
+  store.edit(id, edited)
+  assert.throws(() => store.edit(id, { ...edited, edges: [] }))
+  assert.throws(() => store.edit(id, { ...edited, nodes: edited.nodes.slice(0, -1) }))
+  const replaced = structuredClone(edited)
+  replaced.nodes[2].instruction = 'Changed without review.'
+  assert.throws(() => store.edit(id, replaced))
+  const restored = open()
+  assert.throws(() => restored.begin(id, 'run'), /pending/i)
+  const approved = restored.reviewCanvas(id, 'accept', undefined, { model: 'last' })
+  assert.deepEqual(approved.graph.edges, graph.edges)
+  assert.equal(approved.graph.startId, list.id)
+  assert.deepEqual(approved.graph.nodes.map(n => n.id), [docs.id, list.id, code.id])
+  assert.ok(approved.graph.nodes.every(node => !node.pending))
+  assert.equal(approved.graph.nodes[0].title, 'Review docs')
+  assert.equal(approved.graph.nodes[1].instruction, 'List files by extension.')
+  assert.deepEqual(approved.graph.nodes.map(n => n.modelSettings?.model), ['first', 'chosen', 'last'])
+  assert.deepEqual(approved.graph.nodes.filter(n => n.rejected).map(n => n.id), [docs.id])
+  assert.throws(() => restored.edit(id, { ...graph, nodes: graph.nodes.map(({ pending, ...node }) => node) }))
+  restored.begin(id, 'run')
+  restored.checkpoint(id, { nodeId: list.id, status: 'completed', output: 'Listed' })
+  const reconsidered = restored.reviewCanvas(id, 'accept', docs.id, { model: 'another' })
+  assert.equal(reconsidered.graph.nodes[0].modelSettings?.model, 'first')
+  assert.ok(!reconsidered.graph.nodes.some(node => node.rejected))
+  assert.equal(reconsidered.progress[0].output, 'Listed')
+  assert.deepEqual(open().canvas(id), reconsidered)
+})
+
+test('canvas proposal rejection retains editable nodes and links, including earlier approvals', t => {
+  const { open } = setup(t)
+  const store = open()
+  const { id, graph } = store.proposeCanvas(store.data.projects[0].id, proposal)
+  const [docs] = graph.nodes
+  store.reviewCanvas(id, 'accept', docs.id)
+  store.reviewCanvas(id, 'reject')
+  const restored = open()
+  const result = restored.canvas(id).graph
+  assert.deepEqual(result.edges, graph.edges)
+  assert.deepEqual(result.nodes.map(n => !!n.rejected), [false, true, true])
+  assert.ok(result.nodes.every(n => !n.pending))
+  assert.throws(() => restored.begin(id, 'run'))
+  const edited = structuredClone(result)
+  edited.nodes[1].instruction = 'Revised instructions.'
+  restored.edit(id, edited)
+  restored.edit(id, { ...edited, nodes: edited.nodes.slice(0, -1), edges: edited.edges.slice(0, -1) })
+  assert.equal(open().canvas(id).graph.nodes.length, edited.nodes.length - 1)
+  restored.edit(id, edited)
+  assert.deepEqual(open().canvas(id).graph, edited)
+})
+
+test('canvas proposal cannot reload ambiguous review flags or unapproved checkpoints', t => {
+  const { profile, open } = setup(t)
+  const store = open()
+  const canvas = store.proposeCanvas(store.data.projects[0].id, proposal)
+  const path = join(profile, 'canvases', canvas.id, 'canvas.json')
+  const [first, ...rest] = canvas.graph.nodes
+  for (const fields of [{ pending: false }, { rejected: true }, { pending: undefined, rejected: 'true' }]) {
+    const graph = { ...canvas.graph, nodes: [{ ...first, ...fields }, ...rest] }
+    writeFileSync(path, JSON.stringify({ ...canvas, graph }))
+    assert.throws(open, /Invalid Graphit graph/)
+  }
+  const progress = [{ nodeId: first.id, status: 'completed' }]
+  writeFileSync(path, JSON.stringify({ ...canvas, progress }))
+  assert.throws(open, /Invalid checkpoint/)
+})

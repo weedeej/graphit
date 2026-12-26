@@ -5,7 +5,11 @@ import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
 import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
 import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
-import { example, type Activity, type CanvasDoc, type Graph, type Library, type ModelSettings, type Progress, type RunMode } from './shared'
+import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
+import {
+  example, hasPending, type Activity, type CanvasDoc, type Graph, type Library, type ModelSettings,
+  type Progress, type RunMode,
+} from './shared'
 
 function readOptional(path: string): unknown {
   try {
@@ -77,10 +81,11 @@ export class LibraryStore {
       if (!doc || doc.id !== id || !projects.some(p => p.id === doc.projectId) ||
         !Array.isArray(doc.progress) || !Array.isArray(doc.activity)) throw new Error('Invalid canvas at ' + path)
       checkGraph(doc.graph)
-      const tasks = new Set(doc.graph.nodes.filter(n => !n.additionOf).map(n => n.id))
-      if (!doc.progress.every(p => tasks.has(p?.nodeId) &&
-        ['running', 'stopped', 'failed', 'completed'].includes(p.status) &&
-        (p.output === undefined || typeof p.output === 'string')) ||
+      const tasks = new Set(doc.graph.nodes.filter(n => !n.additionOf && !n.rejected).map(n => n.id))
+      if ((hasPending(doc.graph) && (doc.progress.length || doc.activity.length)) ||
+        !doc.progress.every(p => tasks.has(p?.nodeId) &&
+          ['running', 'stopped', 'failed', 'completed'].includes(p.status) &&
+          (p.output === undefined || typeof p.output === 'string')) ||
         !doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string')) {
         throw new Error('Invalid checkpoint at ' + path)
       }
@@ -155,11 +160,26 @@ export class LibraryStore {
   newCanvas(projectId: unknown, modelSettings?: ModelSettings) {
     const canvas = createCanvas(this.project(projectId).id)
     if (modelSettings) canvas.graph.nodes[0].modelSettings = modelSettings
+    return this.addCanvas(canvas, canvas.id)
+  }
+
+  proposeCanvas(projectId: string, input: unknown) {
+    const canvas = createCanvas(this.project(projectId).id, proposedGraph(input))
+    return this.addCanvas(canvas, this.data.activeId || canvas.id)
+  }
+
+  private addCanvas(canvas: CanvasDoc, activeId: string) {
     this.write(canvas)
     this.saveIndex({
       ...this.data, canvases: [...this.data.canvases, canvas],
-      tabs: [...this.data.tabs, canvas.id], activeId: canvas.id,
+      tabs: [...this.data.tabs, canvas.id], activeId,
     })
+    return canvas
+  }
+
+  reviewCanvas(id: string, decision: unknown, nodeId?: unknown, settings?: ModelSettings): CanvasDoc {
+    const canvas = this.canvas(id)
+    this.updateGraph(canvas, reviewedGraph(canvas.graph, decision, nodeId, settings))
     return canvas
   }
 
@@ -179,6 +199,11 @@ export class LibraryStore {
   edit(id: string, graph: Graph) {
     const canvas = this.canvas(id)
     if (isDeepStrictEqual(canvas.graph, graph)) return
+    checkProposalEdit(canvas.graph, graph)
+    this.updateGraph(canvas, graph)
+  }
+
+  private updateGraph(canvas: CanvasDoc, graph: Graph) {
     const progress = progressAfterEdit(canvas.graph, graph, canvas.progress)
     const activity = activityAfterEdit(graph, canvas.activity)
     this.write({ ...canvas, graph, progress, activity, lastInteractedAt: Date.now() }, canvas)

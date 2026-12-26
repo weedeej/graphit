@@ -16,6 +16,8 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
     !value.nodes.every((node) =>
       typeof node?.id === 'string' && typeof node.title === 'string' &&
       (node.additionOf === undefined || typeof node.additionOf === 'string') &&
+      (node.pending === undefined || (node.pending === true && node.additionOf === undefined && !node.rejected)) &&
+      (node.rejected === undefined || (node.rejected === true && node.additionOf === undefined)) &&
       typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y) &&
       validModelSettings(node.modelSettings) && validMentions(node)
     ) ||

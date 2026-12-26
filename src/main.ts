@@ -71,7 +71,11 @@ function openCanvas() {
 
   let store: LibraryStore
   const providers = new ProviderStore(userData, safeStorage)
-  const live = new LiveCanvases(() => store.data.canvases, logSteer)
+  const live = new LiveCanvases(() => store.data.canvases, logSteer, (projectId, input) => {
+    const canvas = store.proposeCanvas(projectId, input)
+    send('canvas-proposed', canvas)
+    return canvas
+  })
   let choosing = false
   const runs = new Map<string, AbortController>()
   function send(channel: string, ...args: unknown[]) {
@@ -112,6 +116,12 @@ function openCanvas() {
   handle('new-canvas', (projectId, settings) => {
     if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
     return store.newCanvas(projectId, settings)
+  })
+  handle('review-canvas', (id, decision, nodeId, settings) => {
+    if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
+    const canvas = store.canvas(id)
+    if (runs.has(canvas.id)) throw new Error('Wait for this canvas to finish running before editing it.')
+    return store.reviewCanvas(canvas.id, decision, nodeId, settings)
   })
   handle('set-tabs', (tabs, activeId) => store.setTabs(tabs, activeId))
   handle('interact', id => store.interact(id))

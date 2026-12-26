@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type SyntheticEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ReactFlowProvider, type Viewport } from '@xyflow/react'
 import {
-  Activity, ChevronDown, CircleAlert, Ellipsis, FolderGit2, FolderPlus, Play, RotateCcw, Square, X,
+  Activity, Check, ChevronDown, CircleAlert, Ellipsis, FolderGit2, FolderPlus, Play, RotateCcw, Square, X,
 } from 'lucide-react'
 import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
@@ -13,7 +13,7 @@ import { CodexDialog } from './codex-dialog'
 import { folderName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { runOrder, startNodeId } from './plan'
-import { canvasName, example, type Graph, type Library, type RunMode } from './shared'
+import { canvasName, example, hasPending, type Graph, type Library, type RunMode, type Step } from './shared'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
 
 type EditorProps = {
@@ -24,9 +24,18 @@ type EditorProps = {
   viewports: Map<string, Viewport>
 }
 
+// A review action can be replaced by Run or Set as Start under the pointer.
+// Ignore repeat clicks in that gesture while allowing keyboard activation.
+function singleClick(action: () => void) {
+  return (event: MouseEvent) => { if (event.detail <= 1) action() }
+}
+
 function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
   const { update, warn, error, choosing, changeGraph } = workspace
   const { graph, id, busy, past, future, selection, progress, stopping } = doc
+  const pending = hasPending(graph)
+  const locked = busy || doc.reviewing
+  const structureLocked = locked || pending
   const [menu, setMenu] = useState(false)
   const lastField = useRef<string>(undefined)
   const lastGesture = useRef<number>(undefined)
@@ -59,7 +68,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
   }
 
   function edit(next: Graph, field?: string) {
-    if (busy) return
+    if (locked) return
     const merge = field && lastField.current === field
     lastField.current = field
     changeGraph(doc, next, { past: merge ? past : [...past, graph], future: [] })
@@ -75,7 +84,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
 
   function travel(back: boolean) {
     const next = back ? past.at(-1) : future.at(-1)
-    if (!next || busy) return
+    if (!next || locked) return
     lastField.current = undefined
     select(null)
     changeGraph(doc, next, {
@@ -86,7 +95,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
   }
 
   function remove() {
-    if (!selection || busy) return
+    if (!selection || structureLocked) return
     const target = typeof selection === 'string' ? new Set([selection])
       : selection instanceof Set ? new Set(selection) : selection
     if (target instanceof Set) {
@@ -116,7 +125,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
         else select(null)
         return
       }
-      if (busy) return
+      if (locked) return
       if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase())) {
         event.preventDefault()
         travel(event.key.toLowerCase() === 'z' && !event.shiftKey)
@@ -135,6 +144,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
   })
 
   function run(mode: RunMode) {
+    if (structureLocked) return
     const missing = order.find(step => !step.instruction.trim() && (typeof mode === 'string' || step.id === mode.retry))
     if (missing) {
       select(missing.id)
@@ -153,7 +163,23 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
     })
   }
 
-  const canRun = !choosing && !!folder && !!order.length
+  function reviewActions(node?: Step) {
+    const scope = node ? 'node' : 'canvas'
+    return (
+      <div className="review-actions">
+        {!node?.rejected && (
+          <button className="reject" disabled={locked} onClick={singleClick(() => workspace.review(doc, 'reject', node?.id))}>
+            <X />Reject {scope}
+          </button>
+        )}
+        <button className="run" disabled={locked} onClick={singleClick(() => workspace.review(doc, 'accept', node?.id))}>
+          <Check />Accept {scope}
+        </button>
+      </div>
+    )
+  }
+
+  const canRun = !structureLocked && !choosing && !!folder && !!order.length
   return (
     <div className="canvas-page" onBlur={() => { lastField.current = undefined }}
       onPointerDownCapture={interact} onWheelCapture={interact}
@@ -165,17 +191,17 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
         </button>
         <span className="path-separator" aria-hidden="true">/</span>
         <input className="graph-title" aria-label="Canvas title" placeholder={title} value={graph.title}
-          readOnly={busy} onChange={event => edit({ ...graph, title: event.target.value }, 'title')}
+          readOnly={structureLocked} onChange={event => edit({ ...graph, title: event.target.value }, 'title')}
           onKeyDown={event => { if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur() }}
         />
-        <div className="menu">
-          <button aria-label="Canvas menu" aria-expanded={menu} onClick={() => setMenu(!menu)} disabled={busy}>
+        {pending ? <span className="pending-badge">Pending</span> : <div className="menu">
+          <button aria-label="Canvas menu" aria-expanded={menu} onClick={() => setMenu(!menu)} disabled={locked}>
             <Ellipsis />
           </button>
           {menu && <div className="dropdown">
             <button onClick={restore}><RotateCcw />Restore example</button>
           </div>}
-        </div>
+        </div>}
         <div className="spacer" />
         {current && (
           <button className={'progress ' + current.status} onClick={() => select(current.nodeId)}
@@ -184,13 +210,15 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
             {current.status === 'failed' ? 'Failed' : current.status === 'stopped' ? 'Stopped' : completed + ' / ' + order.length}
           </button>
         )}
-        <button title="Activity" aria-label="Activity" aria-pressed={activityOpen} className="activity-toggle"
-          disabled={!busy && !progress.length && !doc.activity.length}
-          onClick={() => update(id, prev => ({ ...prev, selection: null, showActivity: !activityOpen }))}>
-          <Activity /><span>Activity</span>
-        </button>
-        <i />
-        {busy ? (
+        {!pending && <>
+          <button title="Activity" aria-label="Activity" aria-pressed={activityOpen} className="activity-toggle"
+            disabled={!busy && !progress.length && !doc.activity.length}
+            onClick={() => update(id, prev => ({ ...prev, selection: null, showActivity: !activityOpen }))}>
+            <Activity /><span>Activity</span>
+          </button>
+          <i />
+        </>}
+        {pending ? reviewActions() : busy ? (
           <button className="run stop" disabled={stopping} onClick={() => workspace.stop(id)}>
             <Square fill="currentColor" />{stopping ? 'Stopping' : 'Stop'}
           </button>
@@ -198,29 +226,31 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
           <>
             {resumable && <button aria-label="Run" title="Run from Start Node" className="restart" disabled={!canRun}
               onClick={() => run('run')}><RotateCcw /></button>}
-            <button className="run" disabled={!canRun} onClick={() => run(resumable ? 'resume' : 'run')}>
+            <button className="run" disabled={!canRun} onClick={singleClick(() => run(resumable ? 'resume' : 'run'))}>
               <Play fill="currentColor" />{resumable ? 'Resume' : 'Run'}
             </button>
           </>
         )}
       </header>
       <div className="workspace-body">
-        <Canvas projectId={doc.projectId} graph={graph} locked={busy} events={results} selection={selection}
+        <Canvas projectId={doc.projectId} graph={graph} locked={structureLocked} events={results} selection={selection}
           unread={doc.unread} dismissAddition={dismissAddition}
           initialViewport={viewports.get(id)} fitRequest={fitRequest}
           onViewportChange={viewport => viewport ? viewports.set(id, viewport) : viewports.delete(id)}
           edit={edit} select={select} remove={remove} warn={warn}
-          undo={!busy && past.length ? () => travel(true) : undefined}
-          redo={!busy && future.length ? () => travel(false) : undefined}
+          undo={!locked && past.length ? () => travel(true) : undefined}
+          redo={!locked && future.length ? () => travel(false) : undefined}
         />
         {selected && (
-          <Inspector key={selected.id} node={selected} event={results.get(selected.id)} locked={busy}
+          <Inspector key={selected.id} node={selected} event={results.get(selected.id)} locked={locked || !!selected.pending}
+            review={selected.pending || selected.rejected ? reviewActions(selected) : undefined}
             source={{ workspace, projectId: doc.projectId, canvasName }}
             changeComposer={busy && !stopping
               ? (turn, state) => workspace.changeComposer(id, turn, state) : undefined}
             activity={doc.activity.filter(item => item.nodeId === selected.id)}
-            close={() => select(null)} remove={remove}
-            start={startNodeId(graph) !== selected.id ? () => edit({ ...graph, startId: selected.id }) : undefined}
+            close={() => select(null)} remove={pending ? undefined : remove}
+            start={!pending && startNodeId(graph) !== selected.id
+              ? singleClick(() => edit({ ...graph, startId: selected.id })) : undefined}
             retry={results.has(selected.id) ? () => run({ retry: selected.id }) : undefined}
             update={(updated, field) => {
               const nodes = graph.nodes.map(node => node === selected ? updated : node)

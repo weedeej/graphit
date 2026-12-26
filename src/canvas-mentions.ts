@@ -78,7 +78,8 @@ export function insertMention(draft: Draft, start: number, caret: number, id: st
   return { draft: { text: next.text, mentions }, caret: end + (next.text[end] === ' ' ? 1 : 0) }
 }
 
-function nodeContent({ id, title, instruction, additionOf }: Step) {
+function nodeContent({ id, title, instruction, additionOf, pending, rejected }: Step) {
+  if (pending || rejected) return { id, title, pending, rejected, proposal: instruction }
   return { id, title, instruction, additionOf }
 }
 

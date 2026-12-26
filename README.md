@@ -12,6 +12,12 @@ Type `@` in a node title, its instructions or Quick Chat and select a canvas. Th
 
 Click the gear in Quick Chat or a runnable node to choose a **Provider** and **Model**. Codex also offers **Reasoning**, **Speed mode** and **Cyber access** where supported. Graphit remembers the last selection for new chats and nodes in the same project, including the Start Node on a new canvas. Existing nodes keep their own settings. Choose **Reset** to restore the project defaults and clear the remembered selection.
 
+## Review an AI canvas
+
+Ask the agent in Quick Chat or a node to draft a canvas. Open the tab marked **Pending**. Select a pulsing node and choose **Accept node** or **Reject node**. Use **Accept canvas** or **Reject canvas** to decide all remaining nodes at once.
+
+Both choices keep the nodes and stop the pulse. Rejected nodes turn amber. Graphit skips them and any steps that depend on them. You can select a rejected node and choose **Accept node** later. Once review is complete, click **Run** to start the approved work.
+
 ## Run a graph
 
 1. Click the **Start Node** on a fresh canvas and enter its instructions. To start elsewhere, select a task and choose **Set as Start Node**.

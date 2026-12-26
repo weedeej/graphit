@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { setImmediate as drain } from 'node:timers/promises'
-import { progressAfterEdit, progressForRun, runOrder } from '../src/plan'
+import { progressAfterEdit, progressForRun, runOrder, runPath, startNodeId } from '../src/plan'
 import { runGraph } from '../src/runner'
 import type { Graph, ModelSettings, Progress, RunMode } from '../src/shared'
 
@@ -73,6 +73,61 @@ function harness(t: TestContext, canvas = graph) {
       async () => assert.fail('Unexpected Codex request'), { mode, progress })
   return { turns, events, run, controller }
 }
+
+test('a pending node preserves the preview but blocks run, resume and retry for the entire canvas', async t => {
+  const proposal = structuredClone(graph)
+  proposal.nodes.find(node => node.id === 'join')!.pending = true
+  assert.deepEqual(runOrder(proposal).map(node => node.id), checkpoints.map(event => event.nodeId))
+  const { run, events } = harness(t, proposal)
+  for (const mode of ['run', 'resume', { retry: 'start' }] as const) {
+    assert.throws(() => progressForRun(proposal, checkpoints, mode), /pending nodes/)
+    await assert.rejects(run(mode, checkpoints), /pending nodes/)
+  }
+  assert.deepEqual(events, [])
+})
+
+test('the canvas distinguishes blocked dependencies from tasks outside the start path', () => {
+  const reviewed = structuredClone(graph)
+  reviewed.nodes.find(node => node.id === 'left')!.rejected = true
+  const { order, blocked } = runPath(reviewed)
+  assert.deepEqual(order.map(node => node.id), ['start', 'right'])
+  assert.deepEqual(blocked, new Set(['left', 'deeper', 'join']))
+  assert.deepEqual(runPath({ ...reviewed, startId: 'right' }).blocked, new Set())
+})
+
+test('a rejected branch blocks dependent joins and stays out of running task context', async t => {
+  const reviewed = structuredClone(graph)
+  const left = reviewed.nodes.find(node => node.id === 'left')!
+  left.rejected = true
+  assert.deepEqual(runOrder(reviewed).map(node => node.id), ['start', 'right'])
+  assert.deepEqual(progressForRun(reviewed, checkpoints, 'resume').map(event => event.nodeId), ['start', 'right'])
+  assert.throws(() => progressForRun(reviewed, checkpoints, { retry: 'left' }), /reachable/)
+  const { run, turns } = harness(t, reviewed)
+  const done = run()
+  await drain()
+  const start = turns.get('start')!
+  assert.deepEqual(start.graphPosition.children, ['right'])
+  assert.deepEqual(start.otherUserNodes.map(node => node.id), ['outside', 'right'])
+  start.finish()
+  await drain()
+  turns.get('right')!.finish()
+  await done
+  assert.deepEqual([...turns.keys()], ['start', 'right'])
+
+  const disconnected = { ...reviewed, edges: reviewed.edges.filter(edge => edge.target !== 'left') }
+  assert.deepEqual(runOrder(disconnected).map(node => node.id), ['start', 'right', 'join'])
+  delete left.rejected
+  assert.deepEqual(runOrder(reviewed).map(node => node.id), checkpoints.map(event => event.nodeId))
+})
+
+test('a rejected Start Node does not silently promote another task', () => {
+  const reviewed = structuredClone(graph)
+  reviewed.nodes.find(node => node.id === 'start')!.rejected = true
+  assert.equal(startNodeId(reviewed), 'start')
+  assert.deepEqual(runOrder(reviewed), [])
+  assert.throws(() => progressForRun(reviewed, checkpoints, 'run'), /Start Node/)
+  assert.deepEqual(runOrder({ ...reviewed, startId: 'right' }).map(node => node.id), ['right', 'join'])
+})
 
 test('only reachable tasks run, split peers see each other and the join waits for both branches', async t => {
   const { turns, run } = harness(t)

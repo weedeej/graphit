@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useLayoutEffect, useRef, type MouseEventHandler, type ReactNode } from 'react'
 import { Check, CircleAlert, Flag, LoaderCircle, RotateCcw, SquareTerminal, Trash2, X } from 'lucide-react'
 import { AgentReply } from './agent-reply'
 import { Status } from './canvas'
@@ -92,13 +92,14 @@ type InspectorProps = {
   source: MentionSource
   update: (node: Step, field?: 'title' | 'instruction') => void
   close: () => void
-  remove: () => void
-  start?: () => void
+  remove?: () => void
+  review?: ReactNode
+  start?: MouseEventHandler<HTMLButtonElement>
   retry?: () => void
 }
 
 export function Inspector({ node, event, activity, locked, source, changeComposer,
-  update, close, remove, start, retry }: InspectorProps) {
+  update, close, remove, review, start, retry }: InspectorProps) {
   function updateDraft(field: 'title' | 'instruction', draft: Draft) {
     const updated = { ...node, [field]: draft.text }
     const mentions = { ...node.mentions }
@@ -122,13 +123,13 @@ export function Inspector({ node, event, activity, locked, source, changeCompose
     <aside className="node-inspector" aria-label="Node">
       <div className="inspector-head">
         {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
-        {!node.additionOf && <ModelSettingsButton projectId={source.projectId} value={node.modelSettings}
+        {!node.additionOf && !node.pending && <ModelSettingsButton projectId={source.projectId} value={node.modelSettings}
           disabled={locked} onChange={modelSettings => {
             const updated = { ...node, modelSettings }
             if (!modelSettings) delete updated.modelSettings
             update(updated)
           }} />}
-        <button onClick={remove} title="Delete node" aria-label="Delete node" disabled={locked} className="delete"><Trash2 /></button>
+        {remove && <button onClick={remove} title="Delete node" aria-label="Delete node" disabled={locked} className="delete"><Trash2 /></button>}
         <Close onClick={close} />
       </div>
       {node.additionOf ? (
@@ -143,10 +144,10 @@ export function Inspector({ node, event, activity, locked, source, changeCompose
             <textarea aria-label="Instructions" placeholder="What should Codex do?" {...instruction.field} />
           </label>
           {instruction.list}
-          {(retry || start) && <div className="node-actions">
+          {review ?? ((retry || start) && <div className="node-actions">
             {retry && <button onClick={retry} disabled={locked} className="retry"><RotateCcw /> Retry node</button>}
             {start && <button onClick={start} disabled={locked}><Flag /> Set as Start Node</button>}
-          </div>}
+          </div>)}
         </>
       )}
       {event && (

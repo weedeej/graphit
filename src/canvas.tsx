@@ -8,53 +8,59 @@ import {
   Check, Circle, CircleAlert, CircleStop, LoaderCircle, Maximize, Minus, Network, Play, Plus, Redo2, Undo2, Unlink2, X,
 } from 'lucide-react'
 import type { Edge, Graph, Progress, Step } from './shared'
-import { executionOrder, runOrder, startNodeId } from './plan'
+import { executionOrder, runPath, startNodeId } from './plan'
 import { arrangeGraph, width, height } from './layout'
 import { lastModelSettings } from './model-preferences'
 
 const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
 const minZoom = 0.1
-const labels = { running: 'In progress', completed: 'Completed', failed: 'Failed', stopped: 'Stopped' }
-const symbols = { running: LoaderCircle, completed: Check, failed: CircleAlert, stopped: CircleStop }
+const labels = { running: 'In progress', completed: 'Completed', failed: 'Failed', stopped: 'Stopped', rejected: 'Rejected' }
+const symbols = { running: LoaderCircle, completed: Check, failed: CircleAlert, stopped: CircleStop, rejected: CircleAlert }
 
-export function Status({ event }: { event?: Progress }) {
-  const Icon = event ? symbols[event.status] : Circle
-  const label = event ? labels[event.status] : 'Ready'
+export function Status({ event, rejected }: { event?: Progress; rejected?: boolean }) {
+  const status = rejected ? 'rejected' : event?.status
+  const Icon = status ? symbols[status] : Circle
+  const label = status ? labels[status] : 'Ready'
   return (
-    <span className={'status ' + (event?.status ?? '')} title={label} aria-label={label}>
-      <Icon size={17} strokeWidth={event?.status === 'completed' ? 3 : 2} />
+    <span className={'status ' + (status ?? '')} title={label} aria-label={label}>
+      <Icon size={17} strokeWidth={status === 'completed' ? 3 : 2} />
     </span>
   )
 }
 
-type TaskNode = Node<{ step: Step; start: boolean; number?: number; event?: Progress; dismiss?: () => void }, 'task'>
+type TaskNode = Node<{
+  step: Step; start: boolean; number?: number; blocked: boolean; event?: Progress; dismiss?: () => void
+}, 'task'>
 type Wire = FlowEdge<{ remove: () => void }, 'wire'>
 
 function taskTitle(step: Step, start: boolean) {
   return step.title.trim() || (start ? 'Start Node' : 'Untitled node')
 }
 
-function Task({ data: { step, start, number, event, dismiss }, isConnectable }: NodeProps<TaskNode>) {
+function Task({ data: { step, start, number, blocked, event, dismiss }, isConnectable }: NodeProps<TaskNode>) {
   const addition = !!step.additionOf
   const title = taskTitle(step, start)
-  const disconnected = !addition && number === undefined
+  const disconnected = !addition && !step.rejected && number === undefined
+    ? blocked ? 'Blocked by a rejected node' : 'Outside the start path' : undefined
+  const state = addition ? 'addition' : step.pending ? 'pending' : step.rejected ? 'rejected' : event?.status
   const startTitle = start && title.toLowerCase() === 'start node'
   return (
     <article
-      className={['task', addition ? 'addition' : event?.status, start && 'start', disconnected && 'disconnected',
+      className={['task', state, start && 'start', disconnected && 'disconnected',
         dismiss && 'unread'].filter(Boolean).join(' ')}
       onPointerEnter={dismiss} onPointerLeave={dismiss}
     >
       {start && !startTitle && <span className="start-label"><Play fill="currentColor" />Start Node</span>}
+      {step.pending && <span className="pending-badge">Pending</span>}
       <Handle type="target" position={Position.Left} isConnectable={isConnectable} title={addition ? undefined : 'Input'} />
       <div className="task-title">
-        {!addition && (
-          <span className="number">
-            {disconnected ? <Unlink2 aria-label="Outside the start path" /> : startTitle ? <Play fill="currentColor" /> : number}
+        {!addition && !step.rejected && (
+          <span className="number" title={disconnected}>
+            {disconnected ? <Unlink2 aria-label={disconnected} /> : startTitle ? <Play fill="currentColor" /> : number}
           </span>
         )}
         <h2>{title}</h2>
-        {!addition && !disconnected && <Status event={event} />}
+        {!addition && !disconnected && !step.pending && <Status event={event} rejected={step.rejected} />}
       </div>
       {step.instruction && <p>{step.instruction}</p>}
       {!addition && <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />}
@@ -149,11 +155,15 @@ export function Canvas({ projectId, graph, events, unread, dismissAddition, lock
   const previousView = useRef<Viewport | null>(null)
   const flow = useReactFlow()
   const [drag, setDrag] = useState<Map<string, XYPosition>>()
-  const { startId, tasks, numbers } = useMemo(() => ({
-    startId: startNodeId(graph),
-    tasks: new Set(graph.nodes.filter(step => !step.additionOf).map(step => step.id)),
-    numbers: new Map(runOrder(graph).map(({ id }, i) => [id, i + 1])),
-  }), [graph])
+  const { startId, tasks, numbers, blocked } = useMemo(() => {
+    const { order, blocked } = runPath(graph)
+    return {
+      startId: startNodeId(graph),
+      tasks: new Set(graph.nodes.filter(step => !step.additionOf).map(step => step.id)),
+      numbers: new Map(order.map(({ id }, i) => [id, i + 1])),
+      blocked,
+    }
+  }, [graph])
   const additionCount = graph.nodes.length - tasks.size
   const selectedId = typeof selection === 'string' ? selection : undefined
   const nodes: TaskNode[] = graph.nodes.map((step) => ({
@@ -166,11 +176,12 @@ export function Canvas({ projectId, graph, events, unread, dismissAddition, lock
     position: drag?.get(step.id) ?? { x: step.x, y: step.y },
     connectable: step.additionOf ? false : undefined,
     data: {
-      step, start: step.id === startId, number: numbers.get(step.id), event: events.get(step.id),
+      step, start: step.id === startId, number: numbers.get(step.id), blocked: blocked.has(step.id), event: events.get(step.id),
       dismiss: unread.has(step.id) ? () => dismissAddition(step.id) : undefined,
     },
     ariaLabel: taskTitle(step, step.id === startId),
     ariaRole: 'button',
+    domAttributes: step.pending || step.rejected ? { 'aria-description': step.pending ? 'Pending' : 'Rejected' } : undefined,
   }))
   const edges: Wire[] = graph.edges.map((edge) => {
     const selectable = tasks.has(edge.target)
@@ -289,7 +300,14 @@ export function Canvas({ projectId, graph, events, unread, dismissAddition, lock
   }
 
   return (
-    <div className="canvas" ref={frame}>
+    <div className="canvas" ref={frame} onKeyDown={event => {
+      // React Flow's keyboard selection alone does not open the review inspector.
+      if ((event.key === 'Enter' || event.key === ' ') && event.target instanceof HTMLElement &&
+        event.target.matches('.react-flow__node:has(.task.pending, .task.rejected)')) {
+        event.preventDefault()
+        event.target.click()
+      }
+    }}>
       <ReactFlow<TaskNode, Wire>
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
         defaultViewport={initialViewport} minZoom={minZoom} maxZoom={2.5}

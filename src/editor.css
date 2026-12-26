@@ -14,6 +14,8 @@
   --wash: #eeedff;
   --green: #09855c;
   --success: #e5f8ef;
+  --amber: #a15c00;
+  --attention: #fff2d4;
   --red: #c83248;
   --fail: #fff0f1;
   --shadow: 0 1px 3px #2123470a, 0 4px 12px #21234708;
@@ -41,6 +43,8 @@
     --wash: #37335c;
     --green: #65e3b6;
     --success: #163b35;
+    --amber: #ffbf59;
+    --attention: #44351e;
     --red: #ff8da0;
     --fail: #47222e;
     --shadow: 0 3px 7px #0002, 0 10px 24px #0001;
@@ -142,6 +146,25 @@ button.run:hover:not(:disabled) { background: #4339d7; }
 button.run.stop { background: #cf3b54; box-shadow: none; }
 button.run.stop:hover:not(:disabled) { background: #bc2841; }
 button.run svg { width: 15px; }
+.pending-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--accent);
+  background: var(--wash);
+  font-size: 12px;
+  font-weight: 620;
+  line-height: 1;
+  white-space: nowrap;
+}
+.review-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.review-actions .reject { color: var(--red); }
+.review-actions .reject:hover:not(:disabled) { background: var(--fail); }
+.node-inspector .review-actions button { height: 33px; padding-inline: 10px; gap: 6px; }
+.node-inspector .review-actions .lucide { width: 14px; height: 14px; }
 .workspace-body { flex: 1; min-height: 0; display: flex; }
 .canvas {
   flex: 1;
@@ -177,7 +200,7 @@ button.run svg { width: 15px; }
   border-radius: var(--xy-node-border-radius);
   padding: 19px 20px;
   cursor: pointer;
-  transition: border-color 150ms, box-shadow 150ms, background-color 150ms;
+  transition: border-color 150ms, box-shadow 150ms, background-color 150ms, border-radius 150ms;
 }
 .task.start {
   --state: var(--focus);
@@ -212,9 +235,11 @@ button.run svg { width: 15px; }
   color: var(--soft);
   background: var(--hover);
 }
-.task.addition, .react-flow__node:focus-visible:has(.addition) { border-radius: 0; }
+.task:is(.addition, .pending), .react-flow__node:focus-visible:has(.addition, .pending) { border-radius: 0; }
 .task.addition .react-flow__handle { visibility: hidden; transform: translateY(-50%); }
-.task.addition.unread:not(:hover) {
+.task.pending .react-flow__handle { visibility: hidden; }
+.task .pending-badge { position: absolute; top: -13px; right: 16px; }
+.task.addition.unread:not(:hover), .task.pending {
   outline: 2px solid var(--green);
   animation: addition-pulse 1.6s ease-out infinite;
 }
@@ -269,13 +294,16 @@ button.run svg { width: 15px; }
 .status.completed svg { width: 13px; stroke-width: 3; }
 .status.running { color: var(--accent); animation: spin 1s linear infinite; }
 .status.failed { color: var(--red); }
+.status.rejected { color: var(--amber); }
 .status.stopped { color: var(--soft); }
 @keyframes spin { to { transform: rotate(360deg); } }
 .task.running { --state: var(--focus); --tint: var(--wash); }
 .task.completed { --state: var(--green); --tint: var(--success); }
 .task.failed { --state: var(--red); --tint: var(--fail); }
+.task.rejected { --state: var(--amber); --tint: var(--attention); }
+.task.rejected .start-label { background: var(--amber); }
 .task.stopped { --state: var(--soft); --tint: var(--hover); }
-.task:is(.completed, .running, .failed, .stopped) {
+.task:is(.completed, .running, .failed, .stopped, .rejected) {
   border-color: var(--state);
   background: color-mix(in srgb, var(--tint) 55%, var(--panel));
 }

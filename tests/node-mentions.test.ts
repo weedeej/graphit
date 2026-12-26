@@ -78,6 +78,32 @@ test('Quick Chat resolves only selected in-project targets and uses current node
   assert.equal(chatPrompt({ text, mentions: mentions.slice(1) }, [doc, foreign], 'website'), text.trim())
 })
 
+test('canvas and node mentions distinguish proposals from accepted instructions', () => {
+  const graph = structuredClone(example)
+  const [accepted, pending, rejected] = graph.nodes
+  pending.pending = true
+  rejected.rejected = true
+  const doc = { id: 'notes', projectId: 'website', graph, activity: [], progress: [] }
+  const mentions = [
+    { id: 'notes', start: 0, end: 6 },
+    { id: 'notes', nodeId: pending.id, start: 7, end: 12 },
+    { id: 'notes', nodeId: rejected.id, start: 13, end: 19 },
+  ]
+  const prompt = chatPrompt({ text: '@Notes @Docs @Other', mentions }, [doc], 'website')
+  const [canvas, single, other] = JSON.parse(prompt.split('\n').at(-1)!)
+  assert.equal(canvas.nodes[0].instruction, accepted.instruction)
+  for (const node of [canvas.nodes[1], single.node]) {
+    assert.equal(node.pending, true)
+    assert.equal(node.proposal, pending.instruction)
+    assert.equal(node.instruction, undefined)
+  }
+  for (const node of [canvas.nodes[2], other.node]) {
+    assert.equal(node.rejected, true)
+    assert.equal(node.proposal, rejected.instruction)
+    assert.equal(node.instruction, undefined)
+  }
+})
+
 test('Quick Chat distinguishes identical labels without repeating canvas contents', () => {
   const doc = { id: 'notes', projectId: 'website', graph: example, activity: [], progress: [] }
   const text = '  @Same @Same @Same'

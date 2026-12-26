@@ -12,7 +12,7 @@ import { lastModelSettings } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { ActivityEntry } from './panels'
 import { ProviderSettings } from './provider-settings'
-import { canvasName, type Activity, type Project } from './shared'
+import { canvasName, hasPending, type Activity, type Project } from './shared'
 import { message, type Document, type Workspace } from './workspace'
 
 export function folderName(folder: string) {
@@ -271,12 +271,14 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats }:
                 {expanded && <div className="project-canvases">
                   {documents.filter(doc => doc.projectId === id).map(doc => {
                     const name = canvasName(doc, documents)
+                    const pending = hasPending(doc.graph)
                     const time = visible ? interactionTime(doc.lastInteractedAt, now) : undefined
                     return (
                       <button key={doc.id} title={name} aria-current={doc.id === activeId ? 'page' : undefined}
-                        aria-description={time?.description} onClick={() => activate(doc.id)}>
+                        aria-description={pending ? 'Pending' : time?.description} onClick={() => activate(doc.id)}>
                         <CanvasIcon doc={doc} /><span>{name}</span>
-                        {time && <time dateTime={time.dateTime} aria-hidden="true">{time.label}</time>}
+                        {pending ? <span className="pending-badge" aria-hidden="true">Pending</span>
+                          : time && <time dateTime={time.dateTime} aria-hidden="true">{time.label}</time>}
                       </button>
                     )
                   })}
@@ -328,12 +330,14 @@ export function Tabs({ workspace, visible, toggle, activate, choose }: Navigatio
         {tabs.map((id, index) => {
           const doc = documents.find(d => d.id === id)!
           const name = canvasName(doc, documents)
+          const pending = hasPending(doc.graph)
           const folder = workspace.projects.find(p => p.id === doc.projectId)!.folder
           return (
             <div key={id} className={'tab' + (id === activeId ? ' active' : '')}
               onAuxClick={event => { if (event.button === 1) close(id) }}>
               <button
                 role="tab" aria-selected={id === activeId} aria-label={name} title={name + '\n' + folder}
+                aria-description={pending ? 'Pending' : undefined}
                 tabIndex={id === activeId ? 0 : -1}
                 onClick={() => activate(id)}
                 onKeyDown={event => {
@@ -348,6 +352,7 @@ export function Tabs({ workspace, visible, toggle, activate, choose }: Navigatio
                 }}
               >
                 <CanvasIcon doc={doc} /><span>{name}</span>
+                {pending && <span className="pending-badge">Pending</span>}
               </button>
               <button className="close-tab" aria-label={'Close ' + name} title="Close tab" onClick={() => close(id)}>
                 <X />

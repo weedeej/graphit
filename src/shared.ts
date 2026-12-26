@@ -57,9 +57,15 @@ export type Step = {
   x: number
   y: number
   additionOf?: string
+  pending?: true
+  rejected?: true
 }
 export type Edge = { source: string; target: string }
 export type Graph = { title: string; nodes: Step[]; edges: Edge[]; startId?: string }
+
+export function hasPending(graph: Graph) {
+  return graph.nodes.some(node => node.pending)
+}
 
 export function additionKey(title: string, description: string) {
   return JSON.stringify([title, description].map(text => text.trim().replace(/\s+/g, ' ').toLowerCase()))
@@ -130,6 +136,8 @@ export interface Graphit {
   load(): Promise<Library>
   chooseWorkspace(): Promise<{ project: Project; canvas: CanvasDoc } | null>
   newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
+  onCanvasProposed(callback: (canvas: CanvasDoc) => void): () => void
+  reviewCanvas(id: string, decision: 'accept' | 'reject', nodeId?: string, settings?: ModelSettings): Promise<CanvasDoc>
   setTabs(tabs: string[], activeId: string): Promise<void>
   interact?(canvasId: string): Promise<void>
   save(graph: Graph, canvasId: string): Promise<void>

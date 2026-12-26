@@ -4,7 +4,7 @@ import type { ComposerState } from './chat-composer'
 import { lastModelSettings } from './model-preferences'
 import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
 import {
-  type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
+  hasPending, type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
 } from './shared'
 
 // Keep drafts with the attempt when switching nodes or tabs.
@@ -20,6 +20,7 @@ export type Document = Omit<CanvasDoc, 'progress'> & {
   selection: Selection
   showActivity: boolean
   busy: boolean
+  reviewing: boolean
   stopping: boolean
   unread: Set<string>
 }
@@ -27,12 +28,20 @@ export type Document = Omit<CanvasDoc, 'progress'> & {
 function openDocument(canvas: CanvasDoc): Document {
   return {
     ...canvas, past: [], future: [], selection: null, showActivity: false,
-    busy: false, stopping: false, unread: new Set(),
+    busy: false, reviewing: false, stopping: false, unread: new Set(),
   }
 }
 
 export function message(e: unknown) {
   return e instanceof Error ? e.message : String(e)
+}
+
+async function saveGraph(graph: Graph, id: string) {
+  try {
+    await window.graphit.save(graph, id)
+  } catch (e) {
+    throw new Error('Could not save the canvas. ' + message(e))
+  }
 }
 
 export function useWorkspace(initial: Library) {
@@ -75,6 +84,48 @@ export function useWorkspace(initial: Library) {
     window.graphit.setTabs(tabs, activeId).catch(e => warn(message(e)))
   }, [navigation])
 
+  useEffect(() => window.graphit.onCanvasProposed?.(canvas => {
+    setDocuments(docs => docs.some(doc => doc.id === canvas.id) ? docs : [...docs, openDocument(canvas)])
+    // Leave the originating node or Quick Chat in focus.
+    navigate(prev => prev.tabs.includes(canvas.id) ? prev : {
+      tabs: [...prev.tabs, canvas.id], activeId: prev.activeId || canvas.id,
+    })
+  }), [])
+
+  async function review(doc: Document, decision: 'accept' | 'reject', nodeId?: string) {
+    if (doc.busy || doc.reviewing) return
+    const { id } = doc
+    update(id, prev => ({ ...prev, reviewing: true }))
+    try {
+      // Review reads the saved graph. Retry any unsaved edits before replacing the local copy.
+      await saveGraph(doc.graph, id)
+      warn('')
+      const canvas = await window.graphit.reviewCanvas(id, decision, nodeId, lastModelSettings(doc.projectId))
+      // Keep field edits undoable without rolling back a decision or its initial model settings.
+      const reviewed = new Map(canvas.graph.nodes.filter(node => !node.pending).map(node => [node.id, node]))
+      function keepDecision(graph: Graph): Graph {
+        const nodes = graph.nodes.map(node => {
+          const current = reviewed.get(node.id)
+          if (!current) return node
+          if (node.pending) return current
+          if (node.rejected && !current.rejected) {
+            const { rejected, ...accepted } = node
+            return accepted
+          }
+          return node
+        })
+        return { ...graph, nodes }
+      }
+      update(id, prev => ({
+        ...prev, ...canvas, reviewing: false,
+        past: prev.past.map(keepDecision), future: prev.future.map(keepDecision),
+      }))
+    } catch (e) {
+      update(id, prev => ({ ...prev, reviewing: false }))
+      warn(message(e))
+    }
+  }
+
   async function choose(projectId?: string) {
     if (choosing) return
     setChoosing(true)
@@ -86,8 +137,9 @@ export function useWorkspace(initial: Library) {
       const { project, canvas } = result
       if (project) setProjects(prev => prev.some(p => p.id === project.id) ? prev : [...prev, project])
       const lastInteractedAt = canvas.lastInteractedAt ?? Date.now()
-      if (documents.some(doc => doc.id === canvas.id)) update(canvas.id, doc => ({ ...doc, lastInteractedAt }))
-      else setDocuments(prev => [...prev, openDocument({ ...canvas, lastInteractedAt })])
+      setDocuments(docs => docs.some(doc => doc.id === canvas.id)
+        ? docs.map(doc => doc.id === canvas.id ? { ...doc, lastInteractedAt } : doc)
+        : [...docs, openDocument({ ...canvas, lastInteractedAt })])
       open(canvas.id)
       warn('')
       return canvas.id
@@ -142,18 +194,18 @@ export function useWorkspace(initial: Library) {
   }), [update])
 
   function changeGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>) {
-    if (doc.busy) return
+    if (doc.busy || doc.reviewing) return
     const progress = progressAfterEdit(doc.graph, graph, doc.progress)
     const lastInteractedAt = Date.now()
     update(doc.id, prev => ({
       ...prev, ...history, graph, progress, activity: activityAfterEdit(graph, prev.activity), lastInteractedAt,
     }))
     warn('')
-    window.graphit.save(graph, doc.id).catch(e => warn('Could not save the canvas. ' + message(e)))
+    saveGraph(graph, doc.id).catch(e => warn(message(e)))
   }
 
   async function run(doc: Document, mode: RunMode) {
-    if (doc.busy) return
+    if (doc.busy || doc.reviewing || hasPending(doc.graph)) return
     const { id, graph } = doc
     const before = new Set(graph.nodes.map(node => node.id))
     try {
@@ -194,7 +246,7 @@ export function useWorkspace(initial: Library) {
 
   return {
     projects, documents, tabs, activeId, open, close, choose, choosing,
-    request, error, warn, update, interact, changeGraph, changeComposer, run, stop,
+    request, error, warn, update, interact, changeGraph, changeComposer, review, run, stop,
   }
 }
 

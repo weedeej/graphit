@@ -1,4 +1,6 @@
-import type { Activity, Graph, Mention, ModelSettings, Progress, RunMode, Step } from './shared'
+import {
+  hasPending, type Activity, type Graph, type Mention, type ModelSettings, type Progress, type RunMode, type Step,
+} from './shared'
 
 export function taskGraph(graph: Graph): Graph {
   const nodes = graph.nodes.filter(node => node.additionOf === undefined)
@@ -24,14 +26,26 @@ function reachable(graph: Graph) {
   const incoming = new Map(tasks.map(task => [task.id, new Set<string>()]))
   for (const edge of graph.edges) incoming.get(edge.target)?.add(edge.source)
   const parents = new Map<string, Set<string>>()
-  const order = tasks.filter(({ id }) => {
+  const blocked = new Set<string>()
+  const order = tasks.filter(({ id, rejected }) => {
     const inputs = incoming.get(id)!
     for (const parent of inputs) if (!parents.has(parent)) inputs.delete(parent)
     if (id !== start && !inputs.size) return false
+    // Keep the path through a rejected step visible to joins so they cannot
+    // run with a missing prerequisite just because another branch is ready.
     parents.set(id, inputs)
+    if (rejected || [...inputs].some(parent => blocked.has(parent))) {
+      blocked.add(id)
+      return false
+    }
     return true
   })
-  return { tasks, order, parents }
+  return { tasks: tasks.filter(node => !node.rejected && !blocked.has(node.id)), order, parents, blocked }
+}
+
+export function runPath(graph: Graph) {
+  const { order, blocked } = reachable(graph)
+  return { order, blocked }
 }
 
 export function runOrder(graph: Graph): Step[] {
@@ -83,8 +97,12 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
 }
 
 export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode) {
+  if (hasPending(graph)) throw new Error('Review all pending nodes before running this canvas.')
   const plan = reachable(graph)
-  if (!plan.order.length) throw new Error('Add a Start Node before running the graph.')
+  if (!plan.order.length) {
+    if (graph.nodes.some(node => node.rejected)) throw new Error('Accept the Start Node or choose another before running.')
+    throw new Error('Add a Start Node before running the graph.')
+  }
   if (mode !== 'run' && mode !== 'resume' && (!mode || typeof mode.retry !== 'string')) {
     throw new Error('Unknown run mode.')
   }

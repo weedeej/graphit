@@ -21,7 +21,7 @@ export type LiveChat = {
   id: string
   projectId: string
   turns: ChatTurn[]
-  submitted?: { draft: Draft; context?: ContextLinks }
+  submitted?: { draft: Draft; context?: ContextLinks; restartApp?: boolean }
   settings?: ModelSettings
   defaults?: ModelSettings
   manual: boolean
@@ -35,6 +35,10 @@ export type DesktopSession = Library & {
     steers: { target: SteerTarget; steerId: string }[]
     chats: LiveChat[]
   }
+}
+
+export function chatInstruction(draft: Draft, restartApp?: boolean) {
+  return { instruction: draft.text, mentions: { instruction: draft.mentions }, restartApp }
 }
 
 export function applyChatProgress(turn: ChatTurn, event: ChatProgress): ChatTurn {

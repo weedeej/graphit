@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { applyChatProgress, type DesktopSession, type LiveChat } from './background'
+import { applyChatProgress, chatInstruction, type DesktopSession, type LiveChat } from './background'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
 import { adoptExperiments, compareExperiments } from './comparison'
@@ -630,7 +630,7 @@ function startDesktop() {
       }
     })
   }
-  handleChat(async (chatId, projectId, message, settings, mentions, preferences, defaults, writeScope, context) => {
+  handleChat(async (chatId, projectId, message, settings, mentions, preferences, defaults, writeScope, context, restartApp) => {
     checkChatId(chatId)
     checkProjectId(projectId)
     if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a chat message.')
@@ -640,6 +640,7 @@ function startDesktop() {
     if (!validRanges(message, mentions)) throw new Error('Invalid chat mentions.')
     if (!validWriteScope(writeScope)) throw new Error('Invalid write scope.')
     if (!validContext(context)) throw new Error('Invalid chat context.')
+    if (restartApp !== undefined && typeof restartApp !== 'boolean') throw new Error('Invalid restart setting.')
     const state = chatFor(chatId, projectId)
     let chat = state.active
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
@@ -647,7 +648,7 @@ function startDesktop() {
     const { transcript } = state
     Object.assign(transcript, { settings, defaults, writeScope, manual: preferences === undefined })
     // Keep the original ranges and detached mentions for the reconnecting editor.
-    transcript.submitted = { draft: { text: message, mentions: mentions ?? [] }, context }
+    transcript.submitted = { draft: { text: message, mentions: mentions ?? [] }, context, restartApp }
     transcript.turns.push({ text: message.trim(), activity: [], reply: '', status: 'waiting' })
     const end = (status: 'completed' | 'error', reply: string) => {
       if (chats.get(chatId) !== state) return
@@ -687,7 +688,10 @@ function startDesktop() {
           JSON.stringify(previous)
       }
       const event = await runTask({
-        node: { id: chatId, title: '', instruction: message, x: 0, y: 0, writeScope, context, ...chatSelection(transcript) },
+        node: {
+          id: chatId, title: '', x: 0, y: 0, writeScope, context,
+          ...chatInstruction(transcript.submitted.draft, restartApp), ...chatSelection(transcript),
+        },
         workspace: folder, prompt, signal: controller.signal, respond, preferences,
         ...taskCheckout(projectId, folder, () => transcript.turns.at(-1)!.activity.flatMap(completedEdits)),
         chat: () => currentChat.session ??= createChat(folder, controller.signal, respond, {

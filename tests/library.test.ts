@@ -68,6 +68,26 @@ test('open tabs survive restart and closed canvases keep their project and run f
   assert.throws(() => closed.workspace('../outside'))
 })
 
+test('usage snapshots survive interruption and resume without duplicating an attempt', t => {
+  const { open } = setup(t)
+  const store = open()
+  const id = store.data.activeId
+  const first = { attemptId: 'first', nodeId: 'files', model: 'model', provider: 'provider' }
+  store.begin(id, 'run')
+  store.checkpoint(id, { nodeId: 'files', status: 'running' })
+  store.usage(id, { ...first, status: 'running', inputTokens: 10 })
+  store.usage(id, { ...first, status: 'running', inputTokens: 20, cachedInputTokens: 5 })
+  const restored = open()
+  restored.begin(id, 'resume')
+  const second = { attemptId: 'second', nodeId: 'files', outputTokens: 0 }
+  restored.usage(id, { ...second, status: 'running' })
+  restored.usage(id, { attemptId: 'second', nodeId: 'files', status: 'completed' })
+  assert.deepEqual(open().canvas(id).usageAttempts, [
+    { ...first, status: 'stopped', inputTokens: 20, cachedInputTokens: 5 },
+    { ...second, status: 'completed' },
+  ])
+})
+
 test('interrupted tabs with overlapping node IDs preserve their own results and resume independently', t => {
   const { b, open } = setup(t)
   const store = open()

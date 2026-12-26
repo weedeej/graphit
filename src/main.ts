@@ -12,9 +12,9 @@ import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
 import { ProviderStore } from './providers'
-import { runGraph } from './runner'
+import { runGraph, startUsage } from './runner'
 import { isManagedProvider, type Activity, type Mention, type Progress, type PromptRequest,
-  type PromptSource, type RunMode, type SteerTarget } from './shared'
+  type PromptSource, type RunMode, type SteerTarget, type UsageAttempt } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
 declare const GRAPHIT_SOURCE_ROOT: string
@@ -226,6 +226,10 @@ function openCanvas() {
       const changedGraph = store.checkpoint(canvasId, event)
       send('progress', event, canvasId, changedGraph)
     }
+    const onUsage = (event: UsageAttempt) => {
+      store.usage(canvasId, event)
+      send('usage', event, canvasId)
+    }
     const onActivity = (event: Activity) => recordActivity(canvasId, event)
     const respond = responder({ canvasId }, controller.signal)
     try {
@@ -234,7 +238,7 @@ function openCanvas() {
         live: (nodeId: string, mentions: Mention[]) => liveTurn(projectId, { canvasId, nodeId }, mentions),
       }
       await runGraph(graph, folder, emit, controller.signal, respond,
-        { mode, progress, onActivity, mentionContext, resolveProvider: providers.resolve })
+        { mode, progress, onUsage, onActivity, mentionContext, resolveProvider: providers.resolve })
     } finally {
       controller.abort()
       runs.delete(canvasId)
@@ -280,6 +284,7 @@ function openCanvas() {
     }
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
     const controller = chat?.controller ?? new AbortController()
+    const usage = startUsage(chatId, settings, attempt => send('chat-progress', { kind: 'usage', attempt }, chatId))
     try {
       const folder = store.projectFolder(projectId)
       if (!chat) {
@@ -293,11 +298,13 @@ function openCanvas() {
       chat.busy = true
       const draft = { text: message, mentions: mentions ?? [] }
       const prompt = chatPrompt(draft, store.data.canvases, projectId)
-      const reply = await chat.session.send(prompt, settings, liveTurn(projectId, { chatId }, draft.mentions))
+      const reply = await chat.session.send(prompt, settings, liveTurn(projectId, { chatId }, draft.mentions), usage.update)
       controller.signal.throwIfAborted()
+      usage.finish('completed')
       chat.busy = false
       return reply
     } catch (error) {
+      usage.finish(controller.signal.aborted ? 'stopped' : 'failed')
       controller.abort()
       // A closed chat can still be unwinding after its replacement has opened.
       if (chats.get(chatId)?.controller === controller) chats.delete(chatId)

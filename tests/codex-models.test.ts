@@ -4,9 +4,9 @@ import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
-import { codexStatus, createChat, listModels } from '../src/codex'
+import { codexStatus, createChat, listModels, runNode } from '../src/codex'
 import { runGraph } from '../src/runner'
-import type { ModelSettings, Progress } from '../src/shared'
+import type { ModelSettings, Progress, UsageSnapshot } from '../src/shared'
 
 const cwd = process.cwd()
 const respond = async () => assert.fail('Unexpected Codex request')
@@ -30,7 +30,8 @@ function useMockExecutable(t: TestContext) {
   })
 }
 
-function appServer(t: TestContext, replies: Record<string, (params: Params) => object> = {}) {
+function appServer(t: TestContext, replies: Record<string, (params: Params) => object> = {},
+  playTurn?: (send: (packet: object) => void, turn: number) => void) {
   useMockExecutable(t)
   const threads: Params[] = []
   const turns: Params[] = []
@@ -53,6 +54,7 @@ function appServer(t: TestContext, replies: Record<string, (params: Params) => o
       }
       send({ id, result: defaults[method] ?? {} })
       if (method !== 'turn/start') return
+      if (playTurn) return playTurn(send, turns.length)
       const text = params.outputSchema ? JSON.stringify({ status: 'completed', output: 'Done', additions: [] }) : 'Reply'
       const { threadId } = params
       send({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text } } })
@@ -62,6 +64,75 @@ function appServer(t: TestContext, replies: Record<string, (params: Params) => o
   })
   return { threads, turns, inputs }
 }
+
+test('Quick Chat reports per-message usage across repeated thread updates and model changes', async t => {
+  appServer(t, {
+    'thread/start': () => ({ result: { thread: { id: '1' }, cwd, model: 'base', modelProvider: 'project' } }),
+  }, (send, n) => {
+    const turnId = String(n)
+    const event = (method: string, params: object) => send({ method, params: { threadId: '1', turnId, ...params } })
+    event('turn/started', { turn: { id: turnId } })
+    const usage = (inputTokens: number, extra = {}) => event('thread/tokenUsage/updated', {
+      tokenUsage: { total: { inputTokens, cachedInputTokens: 4, outputTokens: n * 3 }, last: { inputTokens: 1 } },
+      ...extra,
+    })
+    usage(500, { threadId: 'child' })
+    usage(600, { turnId: 'unrelated' })
+    if (n === 1) usage(8)
+    usage(n * 10)
+    usage(n * 10)
+    event('item/completed', { item: { type: 'agentMessage', text: 'Reply' } })
+    event('turn/completed', { turn: { status: 'completed' } })
+  })
+  const controller = new AbortController()
+  const chat = createChat(cwd, controller.signal, respond)
+  const updates: UsageSnapshot[] = []
+  const report = (value: UsageSnapshot) => updates.push(value)
+  await chat.send('One', selected, undefined, report)
+  await chat.send('Two', {}, undefined, report)
+  controller.abort()
+  const first = { model: 'other', provider: 'project' }
+  const second = { model: 'base', provider: 'project' }
+  assert.deepEqual(updates, [
+    first, { ...first, inputTokens: 8, cachedInputTokens: 4, outputTokens: 3 },
+    { ...first, inputTokens: 10, cachedInputTokens: 4, outputTokens: 3 },
+    second, { ...second, inputTokens: 10, cachedInputTokens: 0, outputTokens: 3 },
+  ])
+})
+
+test('Quick Chat leaves counts unknown until each missing baseline is restored', async t => {
+  appServer(t, {}, (send, n) => {
+    const params = { threadId: '1', turnId: String(n) }
+    const total = { inputTokens: n * 9, outputTokens: n === 1 ? undefined : n * 3 }
+    send({ method: 'thread/tokenUsage/updated', params: { ...params, tokenUsage: { total } } })
+    send({ method: 'item/completed', params: { ...params, item: { type: 'agentMessage', text: 'Reply' } } })
+    send({ method: 'turn/completed', params: { ...params, turn: { status: 'completed' } } })
+  })
+  const controller = new AbortController()
+  const chat = createChat(cwd, controller.signal, respond)
+  let usage: UsageSnapshot = {}
+  await chat.send('One')
+  await chat.send('Two', {}, undefined, value => { usage = value })
+  assert.equal(usage.inputTokens, 9)
+  assert.equal(usage.outputTokens, undefined)
+  await chat.send('Three', {}, undefined, value => { usage = value })
+  assert.equal(usage.outputTokens, 3)
+  controller.abort()
+})
+
+test('an interrupted node reports its rerouted model and known token counts', async t => {
+  appServer(t, {}, send => {
+    const params = { threadId: '1', turnId: 'active' }
+    send({ method: 'model/rerouted', params: { ...params, toModel: 'fallback' } })
+    send({ method: 'thread/tokenUsage/updated', params: { ...params,
+      tokenUsage: { total: { inputTokens: 9, outputTokens: -1 } } } })
+    send({ method: 'turn/completed', params: { ...params, turn: { status: 'interrupted' } } })
+  })
+  const updates: UsageSnapshot[] = []
+  await assert.rejects(runNode(cwd, 'One', new AbortController().signal, respond, undefined,
+    { provider: 'custom', model: 'requested' }, undefined, undefined, value => updates.push(value)), /interrupted/)
+  assert.deepEqual(updates.at(-1), { model: 'fallback', provider: 'custom', inputTokens: 9 })
+})
 
 test('CLI status distinguishes signed out, unavailable and login errors without exposing credentials', async t => {
   useMockExecutable(t)

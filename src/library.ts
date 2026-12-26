@@ -7,7 +7,7 @@ import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
 import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
 import {
-  example, hasPending, type Activity, type CanvasDoc, type Graph, type Library, type ModelSettings,
+  example, hasPending, interruptedUsage, updateUsage, type UsageAttempt, type Activity, type CanvasDoc, type Graph, type Library, type ModelSettings,
   type Progress, type RunMode,
 } from './shared'
 
@@ -83,6 +83,9 @@ export class LibraryStore {
       checkGraph(doc.graph)
       const tasks = new Set(doc.graph.nodes.filter(n => !n.additionOf && !n.rejected).map(n => n.id))
       if ((hasPending(doc.graph) && (doc.progress.length || doc.activity.length)) ||
+        (doc.usageAttempts !== undefined && (!Array.isArray(doc.usageAttempts) ||
+          !doc.usageAttempts.every(a => typeof a?.attemptId === 'string' && typeof a.nodeId === 'string' &&
+            ['running', 'stopped', 'failed', 'completed'].includes(a.status)))) ||
         !doc.progress.every(p => tasks.has(p?.nodeId) &&
           ['running', 'stopped', 'failed', 'completed'].includes(p.status) &&
           (p.output === undefined || typeof p.output === 'string')) ||
@@ -228,6 +231,11 @@ export class LibraryStore {
     return item
   }
 
+  usage(id: string, event: UsageAttempt) {
+    const canvas = this.canvas(id)
+    this.write({ ...canvas, usageAttempts: updateUsage(canvas.usageAttempts, event) }, canvas)
+  }
+
   checkpoint(id: string, event: Progress) {
     const canvas = this.canvas(id)
     const graph = event.additions?.length ? withAdditions(canvas.graph, event.nodeId, event.additions) : canvas.graph
@@ -239,9 +247,11 @@ export class LibraryStore {
 
   interrupt(id: string) {
     const canvas = this.canvas(id)
-    if (!canvas.progress.some(p => p.status === 'running') && !canvas.activity.some(a => a.status === 'running')) return
+    if (!canvas.progress.some(p => p.status === 'running') && !canvas.activity.some(a => a.status === 'running') &&
+      !canvas.usageAttempts?.some(a => a.status === 'running')) return
     this.write({
       ...canvas,
+      usageAttempts: interruptedUsage(canvas.usageAttempts),
       progress: canvas.progress.map(p => p.status === 'running' ? { ...p, status: 'stopped' } : p),
       activity: settledActivity(canvas.activity),
     }, canvas)

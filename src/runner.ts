@@ -1,16 +1,36 @@
+import { randomUUID } from 'node:crypto'
 import { resolveMentions } from './canvas-mentions'
 import { runNode, type Live } from './codex'
 import type { CodexResponder } from './codex-request'
 import { prepareRun } from './plan'
 import type { ResolveProvider } from './providers'
-import type { Activity, CanvasDoc, Graph, Mention, Progress, RunMode, Step } from './shared'
+import type { Activity, CanvasDoc, Graph, Mention, ModelSettings, Progress, RunMode, Step, UsageAttempt, UsageSnapshot } from './shared'
 
 type Options = {
   resolveProvider?: ResolveProvider
   mode?: RunMode
   progress?: Progress[]
+  onUsage?: (event: UsageAttempt) => void
   onActivity?: (event: Activity) => void
   mentionContext?: { projectId: string; canvases: CanvasDoc[]; live: (nodeId: string, mentions: Mention[]) => Live }
+}
+
+export function startUsage(nodeId: string, settings?: ModelSettings, emit?: (event: UsageAttempt) => void) {
+  let attempt: UsageAttempt = {
+    attemptId: randomUUID(), nodeId, status: 'running', model: settings?.model, provider: settings?.provider,
+  }
+  emit?.(attempt)
+  return {
+    update(snapshot: UsageSnapshot) {
+      if (attempt.status !== 'running') return
+      attempt = { ...attempt, ...snapshot }
+      emit?.(attempt)
+    },
+    finish(status: Progress['status']) {
+      attempt = { ...attempt, status }
+      emit?.(attempt)
+    },
+  }
 }
 
 function nodeReferences(node: Step, context: Options['mentionContext']) {
@@ -30,7 +50,7 @@ export async function runGraph(
   emit: (event: Progress) => void,
   signal: AbortSignal,
   respond: CodexResponder,
-  { mode = 'run', progress = [], onActivity, mentionContext, resolveProvider }: Options = {},
+  { mode = 'run', progress = [], onUsage, onActivity, mentionContext, resolveProvider }: Options = {},
 ): Promise<void> {
   const { tasks, order, parents, pending, retained } = prepareRun(graph, progress, mode)
   const userNodes = tasks.map(({ id, title }) => {
@@ -83,6 +103,7 @@ export async function runGraph(
       upstream: order.filter(step => inputs.has(step.id)).map(handoff),
     })
     emit({ nodeId, status: 'running' })
+    const usage = startUsage(nodeId, node.modelSettings, onUsage)
     let event: Progress
     try {
       const live: Live = {
@@ -95,7 +116,7 @@ export async function runGraph(
         } : undefined,
       }
       const result = await runNode(workspace, prompt, signal, respond,
-        onActivity && (activity => onActivity({ ...activity, nodeId })), node.modelSettings, live, resolveProvider)
+        onActivity && (activity => onActivity({ ...activity, nodeId })), node.modelSettings, live, resolveProvider, usage.update)
       signal.throwIfAborted()
       event = { ...result, nodeId }
     } catch (error) {
@@ -103,6 +124,7 @@ export async function runGraph(
         ? { nodeId, status: 'stopped' }
         : { nodeId, status: 'failed', output: error instanceof Error ? error.message : String(error) }
     }
+    usage.finish(event.status)
     if (event.status !== 'completed') failed = true
     results.set(nodeId, event)
     emit(event)

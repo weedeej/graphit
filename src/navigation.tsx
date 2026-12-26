@@ -12,7 +12,7 @@ import { lastModelSettings } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { ActivityEntry } from './panels'
 import { ProviderSettings } from './provider-settings'
-import { canvasName, hasPending, type Activity, type Project } from './shared'
+import { canvasName, hasPending, type Activity, type Project, type UsageAttempt } from './shared'
 import { message, type Document, type Workspace } from './workspace'
 
 export function folderName(folder: string) {
@@ -66,6 +66,7 @@ export function useChats() {
 }
 
 type ChatTurn = {
+  usage?: UsageAttempt
   text: string
   activity: Omit<Activity, 'nodeId'>[]
   steerId?: string
@@ -134,6 +135,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
       if (chatId !== id) return
       if (event.kind === 'steer' && !event.sender) follow.current = true
       update(turn => {
+        if (event.kind === 'usage') return { ...turn, usage: event.attempt }
         if (event.kind === 'answer') return { ...turn, reply: event.text }
         if (event.kind === 'commentary' && !event.text) {
           return { ...turn, activity: turn.activity.filter(item => item.id !== event.id) }

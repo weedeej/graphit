@@ -4,7 +4,7 @@ import type { ComposerState } from './chat-composer'
 import { lastModelSettings } from './model-preferences'
 import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
 import {
-  hasPending, type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
+  hasPending, interruptedUsage, updateUsage, type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
 } from './shared'
 
 // Keep drafts with the attempt when switching nodes or tabs.
@@ -155,6 +155,10 @@ export function useWorkspace(initial: Library) {
     setRequest(prompt)
   }), [open])
 
+  useEffect(() => window.graphit.onUsage?.((event, id) => {
+    update(id, doc => ({ ...doc, usageAttempts: updateUsage(doc.usageAttempts, event) }))
+  }), [update])
+
   useEffect(() => window.graphit.onProgress((event, id, graph) => {
     update(id, doc => {
       const previous = doc.progress.find(p => p.nodeId === event.nodeId)
@@ -224,12 +228,14 @@ export function useWorkspace(initial: Library) {
         }
         return {
           ...prev, unread, busy: false, stopping: false, activity: settledActivity(prev.activity),
+          usageAttempts: interruptedUsage(prev.usageAttempts),
           showActivity: prev.showActivity && !!prev.activity.length,
         }
       })
     } catch (e) {
       update(id, prev => ({
         ...prev, busy: false, stopping: false, showActivity: false,
+        usageAttempts: interruptedUsage(prev.usageAttempts),
         progress: doc.progress, activity: settledActivity(prev.activity),
       }))
       warn(message(e))

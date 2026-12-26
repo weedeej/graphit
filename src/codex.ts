@@ -9,7 +9,7 @@ import type { CodexResponder } from './codex-request'
 import { canvasTools, type CanvasCall, type Steer } from './live-canvases'
 import type { ResolveProvider } from './providers'
 import { additionKey, cyberAccessPrograms, isManagedProvider, type Activity, type Addition, type ChatProgress,
-  type CodexStatus, type ModelCatalog, type ModelOption, type ModelSettings } from './shared'
+  type CodexStatus, type ModelCatalog, type ModelOption, type ModelSettings, type UsageSnapshot } from './shared'
 
 declare const GRAPHIT_SOURCE_ROOT: string
 
@@ -310,16 +310,19 @@ export async function listModels(cwd: string, provider?: string): Promise<ModelC
   }
 }
 
+type OnUsage = (usage: UsageSnapshot) => void
+
 export async function runNode(
   cwd: string, prompt: string, signal: AbortSignal, respond: CodexResponder,
   onActivity?: (activity: Omit<Activity, 'nodeId'>) => void,
   settings?: ModelSettings,
   live?: Live,
   resolveProvider?: ResolveProvider,
+  onUsage?: OnUsage,
 ): Promise<Result> {
   const session = openSession(cwd, signal, respond, 'node', resolveProvider)
   try {
-    return parseResult(await session.send(prompt, onActivity && activityFeed(onActivity), settings, live))
+    return parseResult(await session.send(prompt, onActivity && activityFeed(onActivity), settings, live, onUsage))
   } finally {
     session.close()
   }
@@ -331,8 +334,8 @@ export function createChat(
 ) {
   const { send } = openSession(cwd, signal, respond, 'chat', resolveProvider)
   return {
-    send: (message: string, settings?: ModelSettings, live?: Live) =>
-      send(message, chatFeed(onProgress), settings, live),
+    send: (message: string, settings?: ModelSettings, live?: Live, onUsage?: OnUsage) =>
+      send(message, chatFeed(onProgress), settings, live, onUsage),
   }
 }
 
@@ -353,9 +356,14 @@ function openSession(
   let initial: Session
   let effortPage: ReturnType<typeof modelPages> | undefined
   let previous: ModelSettings = {}
+  // New ephemeral threads start at zero. Later turns need a reported baseline for each count.
+  let baseline: UsageSnapshot = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }
   let provider: ReturnType<ResolveProvider> | undefined
   let turn: {
     id?: string
+    usage: UsageSnapshot
+    onUsage?: OnUsage
+    totals: UsageSnapshot
     notify?: Feed
     live?: Live
     unregister?: () => void
@@ -467,6 +475,8 @@ function openSession(
       effortPage = modelPages(server, initial.modelProvider, true)
       return
     }
+    turn.usage = { model: settings.model ?? initial.model, provider: initial.modelProvider ?? settings.provider }
+    turn.onUsage?.({ ...turn.usage })
     request('turn/start', {
       threadId,
       model: settings.model ?? (previous.model ? initial.model : undefined),
@@ -542,6 +552,26 @@ function openSession(
       const turnId = params.turnId ?? params.turn?.id
       if (turn.id && turnId && turnId !== turn.id) continue
       if (method === 'turn/started') identifyTurn(turnId, params.turn?.status)
+      if (method === 'model/rerouted' && typeof params.toModel === 'string') {
+        turn.usage.model = params.toModel
+        turn.onUsage?.({ ...turn.usage })
+      }
+      if (method === 'thread/tokenUsage/updated') {
+        // Codex reports thread totals. Its "last" field covers only one request within the turn.
+        let changed = false
+        for (const key of ['inputTokens', 'cachedInputTokens', 'outputTokens'] as const) {
+          const count = params.tokenUsage?.total?.[key]
+          const start = baseline[key]
+          if (!Number.isSafeInteger(count) || count < (turn.totals[key] ?? start ?? 0)) continue
+          turn.totals[key] = count
+          if (start === undefined) continue
+          const value = count - start
+          if (turn.usage[key] !== value) changed = true
+          turn.usage[key] = value
+        }
+        if (changed) turn.onUsage?.({ ...turn.usage })
+        continue
+      }
       const answer = turn.notify?.(method, params)
       if (typeof answer === 'string') turn.answer = answer
       if (kind === 'node' && method === 'item/completed' &&
@@ -554,6 +584,7 @@ function openSession(
         if (kind === 'chat' && !turn.answer?.trim()) throw new Error('Codex returned no reply.')
         turn.unregister?.()
         server.endTurn()
+        baseline = turn.totals
         turn.resolve(turn.answer)
         turn = undefined
       }
@@ -562,7 +593,7 @@ function openSession(
   }
   void receive().catch(close)
 
-  function sendMessage(message: string, notify?: Feed, settings: ModelSettings = {}, live?: Live) {
+  function sendMessage(message: string, notify?: Feed, settings: ModelSettings = {}, live?: Live, onUsage?: OnUsage) {
     return new Promise<string>((resolve, reject) => {
       if (closed) throw closed
       if (turn) throw new Error('A Codex turn is already running.')
@@ -583,7 +614,7 @@ function openSession(
       if (kind === 'node') input.push('\n\n' + guidance + instructions)
       else if (!threadId) input.push('\n\n' + guidance + taskInstructions +
         '\nIn Quick Chat, follow the user’s messages. When handing work back, briefly report relevant changes, decisions, verification and any blockers.')
-      turn = { input, notify, settings, live, answer: '', resolve, reject }
+      turn = { input, notify, settings, live, onUsage, usage: {}, totals: {}, answer: '', resolve, reject }
       if (threadId) startTurn()
       else server.initialize()
     })

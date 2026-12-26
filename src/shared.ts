@@ -99,6 +99,31 @@ export type Progress = {
   additions?: Addition[]
 }
 
+export type UsageSnapshot = {
+  model?: string
+  provider?: string
+  inputTokens?: number
+  cachedInputTokens?: number
+  outputTokens?: number
+}
+export type UsageAttempt = UsageSnapshot & {
+  attemptId: string
+  nodeId: string
+  status: Progress['status']
+}
+
+export function updateUsage(attempts: UsageAttempt[] = [], event: UsageAttempt) {
+  const index = attempts.findIndex(a => a.attemptId === event.attemptId)
+  if (index < 0) return [...attempts, event]
+  const next = attempts.slice()
+  next[index] = { ...attempts[index], ...event }
+  return next
+}
+
+export function interruptedUsage(attempts?: UsageAttempt[]) {
+  return attempts?.map<UsageAttempt>(a => a.status === 'running' ? { ...a, status: 'stopped' } : a)
+}
+
 export type Activity = {
   nodeId: string
   id: string
@@ -108,6 +133,7 @@ export type Activity = {
   status?: 'running' | 'completed' | 'failed'
 }
 export type ChatProgress = Omit<Activity, 'nodeId'> | { kind: 'answer'; text: string }
+  | { kind: 'usage'; attempt: UsageAttempt }
 export type RunMode = 'run' | 'resume' | { retry: string }
 export type Project = { id: string; folder: string }
 export type CanvasDoc = {
@@ -116,6 +142,7 @@ export type CanvasDoc = {
   lastInteractedAt?: number
   graph: Graph
   progress: Progress[]
+  usageAttempts?: UsageAttempt[]
   activity: Activity[]
 }
 export type Library = {
@@ -154,6 +181,7 @@ export interface Graphit {
   onSteerReady(callback: (target: SteerTarget, steerId: string) => void): () => void
   answerPrompt(id: number, answer: CodexAnswer | null): Promise<void>
   onPrompt(callback: (request: PromptRequest | null) => void): () => void
+  onUsage(callback: (event: UsageAttempt, canvasId: string) => void): () => void
   onProgress(callback: (event: Progress, canvasId: string, graph?: Graph) => void): () => void
   onActivity(callback: (event: Activity, canvasId: string) => void): () => void
   onChatProgress(callback: (event: ChatProgress, chatId: string) => void): () => void

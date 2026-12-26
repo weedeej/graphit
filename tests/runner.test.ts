@@ -5,9 +5,9 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { runGraph } from '../src/runner'
-import type { Graph, Progress } from '../src/shared'
+import type { Graph, Progress, UsageAttempt } from '../src/shared'
 
-test('extra work belongs to the reporting task and stays out of downstream results', async t => {
+test('usage stays with each attempt and extra work stays out of downstream results', async t => {
   const graph: Graph = {
     title: 'Changes',
     nodes: ['first', 'separate', 'next', 'previous'].map(id => ({
@@ -51,6 +51,10 @@ test('extra work belongs to the reporting task and stays out of downstream resul
       reply({ id, result: responses[method] ?? {} })
       if (method !== 'turn/start') return
       prompts.push(JSON.parse(params.input[0].text))
+      if (results[0]?.status !== 'failed') {
+        reply({ method: 'thread/tokenUsage/updated', params: { threadId, tokenUsage: { total: { inputTokens: 42 } } } })
+      }
+      if (!results.length) return
       const item = { type: 'agentMessage', text: JSON.stringify(results.shift()) }
       reply({ method: 'item/completed', params: { threadId, item } })
       reply({ method: 'turn/completed', params: { threadId, turn: { status: 'completed' } } })
@@ -58,9 +62,21 @@ test('extra work belongs to the reporting task and stays out of downstream resul
     return Object.assign(new EventEmitter(), { stdin, stdout, stderr: new PassThrough() })
   })
 
+  const usage: UsageAttempt[] = []
   const progress: Progress[] = []
   await runGraph(graph, process.cwd(), event => progress.push(event), new AbortController().signal,
-    async () => assert.fail('Unexpected Codex request'))
+    async () => assert.fail('Unexpected Codex request'), { onUsage: attempt => usage.push(attempt) })
+  const first = usage.filter(event => event.nodeId === 'first')
+  const next = usage.filter(event => event.nodeId === 'next')
+  assert.equal(first[0].status, 'running')
+  assert.ok(first.some(event => event.status === 'running' && event.inputTokens === 42))
+  assert.equal(first.at(-1)?.status, 'completed')
+  assert.equal(first.at(-1)?.inputTokens, 42)
+  assert.equal(next.at(-1)?.status, 'failed')
+  assert.equal(next.at(-1)?.inputTokens, undefined)
+  assert.ok(first.every(event => event.attemptId === first[0].attemptId))
+  assert.ok(next.every(event => event.attemptId === next[0].attemptId))
+  assert.notEqual(first[0].attemptId, next[0].attemptId)
   assert.deepEqual(progress.filter(event => event.status !== 'running'), [
     { nodeId: 'first', status: 'completed', output: 'Done', additions: [addition] },
     { nodeId: 'next', status: 'failed', output: 'Blocked after editing', additions: [addition] },
@@ -77,4 +93,18 @@ test('extra work belongs to the reporting task and stays out of downstream resul
     startId: 'first', parents: ['first'], siblings: [], children: [],
   })
   assert.deepEqual(prompts[1].upstream, [{ id: 'first', title: 'first', direct: true, output: 'Done' }])
+
+  const retry = new AbortController()
+  const retried: UsageAttempt[] = []
+  await runGraph(graph, process.cwd(), () => {}, retry.signal, async () => assert.fail('Unexpected Codex request'), {
+    mode: { retry: 'next' }, progress: progress.filter(event => event.status !== 'running'),
+    onUsage(event) {
+      retried.push(event)
+      if (event.inputTokens !== undefined) retry.abort()
+    },
+  })
+  assert.notEqual(retried[0].attemptId, next[0].attemptId)
+  assert.equal(retried.at(-1)?.nodeId, 'next')
+  assert.equal(retried.at(-1)?.status, 'stopped')
+  assert.equal(retried.at(-1)?.inputTokens, 42)
 })

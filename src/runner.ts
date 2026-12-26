@@ -8,7 +8,7 @@ import { nodeReferences, sendsOutput } from './node-context'
 import { prepareRun, upstreamOf } from './plan'
 import { boundProvider, type ResolveProvider } from './providers'
 import type { Activity, CanvasDoc, Graph, Mention, Progress, RunMode, Step, UsageAttempt, WorkHandoff } from './shared'
-import { runTask, type TaskCheckout } from './task-runner'
+import { bindAppRestart, drainingForRestart, runTask, type AppRestartHost, type TaskCheckout } from './task-runner'
 
 export { runTask }
 
@@ -17,6 +17,8 @@ type Options = TaskCheckout & {
   onBuildDecisions?: (decisions: BuildDecision[]) => void
   resolveProvider?: ResolveProvider
   mode?: RunMode
+  continuingRetry?: boolean
+  appRestart?: AppRestartHost
   progress?: Progress[]
   preferences?: TaskPreference[]
   onUsage?: (event: UsageAttempt) => void
@@ -34,20 +36,36 @@ export async function runGraph(
   respond: CodexResponder,
   {
     mode = 'run', progress = [], onUsage, atomicCheckpoints, onActivity, mentionContext, resolveProvider, preferences,
-    resultRevisions, verifyExperiment, buildBackend, onBuildDecisions,
+    resultRevisions, verifyExperiment, buildBackend, onBuildDecisions, appRestart, continuingRetry,
   }: Options = {},
 ): Promise<void> {
-  const dispatch = new AbortController()
+  // A failed task cancels build work too. A desktop restart only closes
+  // admission so a replacement runtime already starting can finish verification.
+  const failed = new AbortController()
+  const drain = new AbortController()
+  const dispatch = {
+    signal: AbortSignal.any([failed.signal, drain.signal]),
+    abort: () => failed.abort(),
+  }
+  const restart = bindAppRestart(appRestart)
   const completed = new Set<string>()
   function checkpoint(event: Progress, attempt?: UsageAttempt) {
     results.set(event.nodeId, event)
     if (event.status === 'completed') completed.add(event.nodeId)
-    if (atomicCheckpoints) return emit(event, attempt)
-    if (attempt) onUsage?.(attempt)
-    emit(event)
+    if (atomicCheckpoints) emit(event, attempt)
+    else {
+      if (attempt) onUsage?.(attempt)
+      emit(event)
+    }
+    // Only a saved result or handoff can pause dispatch. In-flight peers
+    // retain their own signals and finish at their next checkpoint.
+    if (attempt?.status === 'completed' && restart?.current()?.appRestarts?.some(record =>
+      record.state === 'pending' && record.nodeId === event.nodeId && record.attemptId === attempt.attemptId)) {
+      drain.abort(drainingForRestart)
+    }
   }
 
-  const { tasks, order, parents, pending, retained } = prepareRun(graph, progress, mode)
+  const { tasks, order, parents, pending, retained } = prepareRun(graph, progress, mode, continuingRetry)
   const userNodes = tasks.map(({ id, title }) => {
     const inputs = parents.get(id)
     return { id, title, parents: inputs ? [...inputs] : null }
@@ -56,7 +74,8 @@ export async function runGraph(
   const resumable = new Map<string, WorkHandoff>()
   for (const event of retained) {
     if (event.status === 'completed') completed.add(event.nodeId)
-    if (mode === 'resume' && event.handoff && event.status !== 'completed') resumable.set(event.nodeId, event.handoff)
+    const continuing = mode === 'resume' || (continuingRetry && typeof mode === 'object' && mode.retry === event.nodeId)
+    if (continuing && event.handoff && event.status !== 'completed') resumable.set(event.nodeId, event.handoff)
     else results.set(event.nodeId, event)
   }
   let decisions: readonly BuildDecision[] = []
@@ -65,7 +84,7 @@ export async function runGraph(
     onBuildDecisions?.(next)
   }
   const needs = pending.some(node => node.needs?.length)
-    ? new BuildNeeds(graph, pending, completed, AbortSignal.any([signal, dispatch.signal]), buildBackend, publishBuildDecisions)
+    ? new BuildNeeds(graph, pending, completed, AbortSignal.any([signal, failed.signal]), buildBackend, publishBuildDecisions)
     : undefined
   const ancestors = upstreamOf(order, parents)
 
@@ -86,7 +105,7 @@ export async function runGraph(
     if ([...inputs].some(id => !completed.has(id))) return
     // Let siblings share a build before taking any of the child's write paths.
     const buildsReady = needs && node.needs?.length ? () => needs.ready(nodeId) : undefined
-    if (buildsReady && !(await buildsReady())) return
+    if (buildsReady && (!(await buildsReady()) || signal.aborted || dispatch.signal.aborted)) return
     const admitRuntime = needs && node.needs?.some(need => need.kind === 'runtime') ? () => needs.admit(nodeId) : undefined
     const otherUserNodes = userNodes.filter(step => step.id !== nodeId)
     const siblings: string[] = []
@@ -126,7 +145,7 @@ export async function runGraph(
     const resume = resumable.get(nodeId)
     await runTask({
       node, workspace, prompt, signal, respond, live, onUsage, preferences, resume,
-      recheckBuildNeeds: buildsReady, admitRuntime,
+      recheckBuildNeeds: buildsReady, admitRuntime, appRestart: restart,
       resultRevisions, verifyExperiment,
       onActivity: onActivity && (activity => onActivity({ ...activity, nodeId })),
       resolveProvider: boundProvider(resolveProvider), dispatch,

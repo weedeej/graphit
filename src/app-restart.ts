@@ -12,10 +12,9 @@ function editable(step: RestartStep) {
   return step.additionOf === undefined && !step.pending && !step.rejected
 }
 
-function promptIntent(step: RestartStep) {
-  if (step.peerRestart) return 'none'
+export function restartInstruction(step: Pick<RestartStep, 'instruction' | 'mentions'>) {
   const mentions = step.mentions?.instruction
-  if (!mentions?.length) return restartPrompt(step.instruction)
+  if (!mentions?.length) return step.instruction
   // Mention labels can contain sentences of their own. Keep a placeholder
   // between words but skip lines that consist entirely of references.
   let text = '', offset = 0
@@ -24,7 +23,11 @@ function promptIntent(step: RestartStep) {
     offset = end
   }
   text += step.instruction.slice(offset)
-  return restartPrompt(text.replace(/^[ \t]*(?:\uFFFC[ \t]*)+$/gm, ''))
+  return text.replace(/^[ \t]*(?:\uFFFC[ \t]*)+$/gm, '')
+}
+
+function promptIntent(step: RestartStep) {
+  return step.peerRestart ? 'none' : restartPrompt(restartInstruction(step))
 }
 
 export function appRestartIntent(step: RestartStep): AppRestartIntent {

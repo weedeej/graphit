@@ -7,13 +7,41 @@ import { canHandoff, parseHandoff, validateHandoff } from './handoff'
 import { settingsForStep, taskModelOptions, type TaskPreference } from './model-preferences'
 import { selectedPins } from './node-context'
 import type { ResolveProvider } from './providers'
+import type { AppRestartRequest, RunState } from './run-state'
 import type { Activity, ModelSettings, Progress, Step, UsageAttempt, UsageSnapshot, WorkHandoff } from './shared'
+import { appRestartDirective, appRestartSignal, type AppRestartSignal, type RestartSteering } from './worker-restart'
 import { reserveWrites } from './write-coordinator'
 
 export type TaskCheckout = {
   resultRevisions?: (nodeId: string) => Promise<NonNullable<Progress['resultRevisions']>>
   verifyExperiment?: () => void
 }
+
+export const drainingForRestart = Symbol('Graphit app restart')
+
+export type AppRestartHost = {
+  run: () => RunState
+  ready: (request: AppRestartRequest, conditionMet: boolean) => boolean
+}
+
+// Bind before waiting on parents, builds or writes. The live reader may later
+// point at a new dispatch of the same node, including a retry in the same run.
+export function bindAppRestart(host?: AppRestartHost) {
+  if (!host) return
+  const { canvasId, id: runId, dispatchId } = host.run()
+  return {
+    current() {
+      const run = host.run()
+      if (run?.canvasId === canvasId && run.id === runId && run.dispatchId === dispatchId &&
+          run.status === 'running') return run
+    },
+    ready(nodeId: string, attemptId: string, conditionMet: boolean) {
+      return host.ready({ canvasId, runId, dispatchId, nodeId, attemptId }, conditionMet)
+    },
+  }
+}
+
+type RestartDispatch = ReturnType<typeof bindAppRestart>
 
 type Task = TaskCheckout & {
   node: Step
@@ -22,6 +50,11 @@ type Task = TaskCheckout & {
   signal: AbortSignal
   // Stop queued work on a run failure without cancelling active siblings.
   dispatch?: AbortController
+  appRestart?: AppRestartHost | RestartDispatch
+  chatRestart?: {
+    steering: () => RestartSteering | undefined
+    ready: (attemptId: string, conditionMet: boolean) => boolean
+  }
   recheckBuildNeeds?: () => Promise<boolean>
   admitRuntime?: () => NodeRuntime | undefined | false
   respond: CodexResponder
@@ -75,6 +108,7 @@ async function captureRevisions(read: NonNullable<Task['resultRevisions']>, node
 
 export async function runTask(task: Task): Promise<Progress> {
   const { workspace, node, dispatch, signal, resume, checkpoint } = task
+  const restart = task.appRestart && 'current' in task.appRestart ? task.appRestart : bindAppRestart(task.appRestart)
   const nodeId = node.id
   const queued = dispatch ? AbortSignal.any([signal, dispatch.signal]) : signal
   let writes: Reservation | undefined
@@ -99,7 +133,7 @@ export async function runTask(task: Task): Promise<Progress> {
     }
     const runtime = task.admitRuntime?.()
     if (runtime === false || queued.aborted) return { nodeId, status: 'stopped' }
-    return await executeTask(task, writes, runtime)
+    return await executeTask(task, writes, restart, runtime)
   } catch (error) {
     // A checkpoint write may throw. Cancel waiters before releasing their paths.
     dispatch?.abort()
@@ -111,8 +145,8 @@ export async function runTask(task: Task): Promise<Progress> {
 
 async function executeTask({
   node, workspace, prompt, signal, respond, live = {}, resolveProvider, onActivity, onUsage, checkpoint,
-  preferences, resume, chat: openChat, stepContext, dispatch, resultRevisions, verifyExperiment, admitRuntime,
-}: Task, writes: Reservation, runtime?: NodeRuntime): Promise<Progress> {
+  preferences, resume, chat: openChat, chatRestart, stepContext, dispatch, resultRevisions, verifyExperiment, admitRuntime,
+}: Task, writes: Reservation, restart: RestartDispatch, runtime?: NodeRuntime): Promise<Progress> {
   const { id: nodeId, title, instruction } = node
   // Pin the admitted worker for this node, including every fresh handoff thread.
   const run = runtime ? runtime.runNode.bind(runtime) : runNode
@@ -126,6 +160,7 @@ async function executeTask({
   }
   if (verifyExperiment) live.verifyExperiment = verifyExperiment
   let chat: ReturnType<typeof createChat> | undefined
+  let pendingChat: { signal: AppRestartSignal; steering?: RestartSteering } | undefined
   const steering = () => [...(resume?.developerSteering ?? []), ...(live.developerSteering ?? [])]
   function publish(event: Progress, attempt?: UsageAttempt) {
     if (event.status === 'failed' && !writes.failed) dispatch?.abort()
@@ -141,6 +176,35 @@ async function executeTask({
     hasMore: () => boolean) {
     let event: Progress
     let invokingWorker = false
+    const { attemptId } = usage
+    let active = true
+    function appRestart() {
+      if (!active || signal.aborted) return
+      if (!restart) {
+        // A new confirmed restart directive supersedes the temporary receipt,
+        // including a withdrawal followed by another request in the same turn.
+        const steering = chatRestart?.steering()
+        if (pendingChat?.steering !== steering) pendingChat = undefined
+        return pendingChat?.signal ?? appRestartDirective(node, steering)
+      }
+      const current = restart.current()
+      const task = current?.nodes.find(n => n.nodeId === nodeId)
+      if (!current || task?.status !== 'running' || task.attemptIds.at(-1) !== attemptId ||
+          (typeof current.mode === 'object' && current.mode.retry !== nodeId)) return
+      return appRestartSignal(node, current)
+    }
+    function ready(conditionMet: boolean) {
+      const request = appRestart()
+      if (!request || (request.state !== 'requested' && request.state !== 'conditional') ||
+          conditionMet !== (request.state === 'conditional')) return false
+      if (restart) return restart.ready(nodeId, attemptId, conditionMet)
+      if (!chatRestart?.ready(attemptId, conditionMet)) return false
+      pendingChat = {
+        steering: chatRestart.steering(),
+        signal: { state: 'pending', nodeId, attemptId, source: request.source },
+      }
+      return true
+    }
     try {
       // Let other admitted peers register their running checkpoints before
       // taking the prompt's snapshot. Conflicting waiters remain waiting.
@@ -158,11 +222,18 @@ async function executeTask({
       // Codex item IDs can repeat on each new thread, including within a single node.
       const activity: Task['onActivity'] = onActivity && (item =>
         onActivity({ ...item, id: usage.attemptId + ':' + item.id }))
-      const options = { ...taskModelOptions(node, settings, preferences), live, onUsage: usage.update }
+      // Preserve live mention updates from confirmed steering while scoping
+      // readiness to this attempt, even on a retained Quick Chat thread.
+      const turnLive: Live = {
+        ...live, get call() { return live.call }, appRestart,
+        appRestartReady: restart || chatRestart ? ready : undefined,
+      }
+      const options = { ...taskModelOptions(node, settings, preferences), live: turnLive, onUsage: usage.update }
       invokingWorker = !!runtime
       event = chat && !live.step
         ? { nodeId, status: 'completed', output: await chat.send(input, options) }
         : { nodeId, ...await run(workspace, input, signal, respond, { ...options, onActivity: activity, resolveProvider }) }
+      active = false
       invokingWorker = false
       // Keep handoff steps on the same reservation and record only the final
       // result's revision, before admitting another writer.
@@ -175,6 +246,7 @@ async function executeTask({
       writes.check()
       verifyExperiment?.()
     } catch (error) {
+      active = false
       // A lost worker interrupts only its dependents. Provider errors on a
       // healthy worker and failures in local checks still fail the task.
       const lostWorker = invokingWorker && !signal.aborted && !dispatch?.signal.aborted && admitRuntime?.() !== runtime
@@ -234,6 +306,9 @@ async function executeTask({
   live.step = true
   for (const [index, { focus, status }] of handoff.steps.entries()) {
     if (status === 'completed') continue
+    // The running handoff is already durable. Publishing a stop would cancel
+    // the pending restart before the desktop can consume it.
+    if (!signal.aborted && dispatch?.signal.reason === drainingForRestart) return result('running')
     if (signal.aborted || dispatch?.signal.aborted || admitRuntime?.() !== runtime) return publish(result('stopped'))
     try {
       writes.check()

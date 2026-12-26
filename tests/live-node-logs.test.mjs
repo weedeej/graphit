@@ -65,27 +65,63 @@ test('live node logs reconnect, update independently and start fresh on retry', 
   await check.getByLabel('Running').waitFor()
   assert.doesNotMatch(await review.innerText(), /Earlier draft|npm test/)
   assert.doesNotMatch(await check.innerText(), /Reading|Earlier draft/)
-  const description = await review.getByText('Review notes.').boundingBox()
-  assert.ok((await reading.boundingBox()).y >= description.y + description.height)
+  const title = review.getByRole('heading', { name: 'Review' })
+  const description = review.getByText('Review notes.')
+  const activity = review.getByRole('region')
+  const layout = async () => ({
+    title: await title.boundingBox(), notes: await description.boundingBox(),
+    input: await review.getByTitle('Input').boundingBox(), output: await review.getByTitle('Drag to connect').boundingBox(),
+    check: await check.boundingBox(), draft: await button('Draft').boundingBox(),
+  })
+  await button('Fit graph').click()
+  const initial = await layout()
+  const { notes, input } = initial
+  assert.ok((await reading.boundingBox()).y >= notes.y + notes.height)
 
   await page.evaluate(() => window.updateEntries())
-  await review.getByText('Reading revisions').waitFor()
+  const revisions = review.getByText('Reading revisions')
+  await revisions.waitFor()
   await check.getByLabel('Completed').waitFor()
   assert.equal(await reading.count(), 0)
   assert.equal(await check.getByText('npm test').count(), 1)
   assert.equal(await check.getByLabel('Running').count(), 0)
   const steering = review.getByText('Check the examples too.')
   await steering.waitFor()
+  const upper = await review.boundingBox()
+  const viewport = await activity.boundingBox()
+  assert.ok(upper.y + upper.height < initial.check.y, 'The growing review card stays clear of the check card')
+  assert.ok(viewport.y >= notes.y + notes.height && viewport.y + viewport.height <= upper.y + upper.height)
+  assert.deepEqual(await layout(), initial, 'Activity leaves the header, handles and neighboring cards in place')
   await t.waitFor(async () => {
-    const [upper, lower, last] = await Promise.all([review.boundingBox(), check.boundingBox(), steering.boundingBox()])
-    assert.ok(last.y + last.height <= upper.y + upper.height, 'Steering stays inside the review card')
-    assert.ok(upper.y + upper.height < lower.y, 'The growing review card stays clear of the check card')
+    // The wire rises from Draft to the input on Review.
+    const wire = await page.getByLabel('Edge from draft to review').boundingBox()
+    assert.ok(wire.y >= input.y && wire.y <= input.y + input.height)
   })
+
+  async function inLog(entry) {
+    const box = await entry.boundingBox()
+    assert.ok(box.y >= viewport.y && box.y + box.height <= viewport.y + viewport.height, 'Entry is visible inside the log')
+  }
+  await activity.press('Home')
+  await t.waitFor(() => inLog(revisions))
+  await activity.hover()
+  await page.mouse.wheel(0, await activity.evaluate(element => element.scrollHeight))
+  await t.waitFor(() => inLog(steering))
+  assert.ok((await revisions.boundingBox()).y < viewport.y)
+  assert.deepEqual(await layout(), initial, 'Wheel scrolling leaves the canvas and header still')
+  await activity.press('Home')
+  await t.waitFor(() => inLog(revisions))
+  assert.deepEqual(await layout(), initial, 'Keyboard scrolling leaves the canvas and header still')
+  await button('Fit graph').click()
+  assert.deepEqual(await layout(), initial, 'Fitting ignores content outside the visible log')
+
   await page.evaluate(() => window.completeCheck())
   await check.getByText('npm test').waitFor({ state: 'hidden' })
-  assert.ok(await review.getByText('Reading revisions').isVisible())
+  assert.ok(await revisions.isVisible())
   await page.evaluate(() => window.failReview())
-  await review.getByText('Reading revisions').waitFor({ state: 'hidden' })
+  await revisions.waitFor({ state: 'hidden' })
+  assert.equal(await activity.count(), 0)
+  assert.equal((await review.boundingBox()).height, (await button('Draft').boundingBox()).height)
 
   await review.click()
   await button('Retry node').click()

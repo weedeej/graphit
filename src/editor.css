@@ -289,13 +289,31 @@ button.run svg { width: 15px; }
   overflow-wrap: anywhere;
   white-space: pre-line;
 }
+.task:has(> .task-activity) {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-block: 12px;
+}
+.task:has(> .task-activity) > p { flex: none; margin: 0; }
+/* Keep the handles at the original midpoint inside the card border. */
+.task:has(> .task-activity) .react-flow__handle { top: calc(var(--task-height) / 2 - 1px); }
 .task-activity {
-  margin-top: 14px;
-  padding-top: 14px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--outline) transparent;
+  touch-action: pan-y;
+  cursor: auto;
+  padding-top: 6px;
   border-top: 1px solid var(--outline);
 }
+.task-activity:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .task-activity > :first-child { margin-top: 0; }
 .task-activity > :last-child { margin-bottom: 0; }
+.task.compact { gap: 0; padding-bottom: 6px; }
+.task.compact .task-activity { padding-top: 0; }
 .status { width: 18px; height: 18px; flex: none; display: inline-grid; place-items: center; color: var(--outline); }
 .status.completed { background: var(--green); color: var(--panel); border-radius: 50%; }
 .status.completed svg { width: 13px; stroke-width: 3; }

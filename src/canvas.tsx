@@ -12,12 +12,13 @@ import { ActivityEntry } from './activity-entry'
 import type { BuildDecision } from './build-needs'
 import { connectionStatuses, ConnectionStatus, type WireStatus } from './connection-status'
 import { executionOrder, runPath, startNodeId } from './plan'
-import { arrangeGraph, width, height } from './layout'
+import { arrangeGraph, width, height, rowSpacing } from './layout'
 import { inheritedSelection, lastModelSettings } from './model-preferences'
 
 const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
 const minZoom = 0.1
 const cardGap = 16
+const stackSpacing = height + 36
 export const waitingLabel = 'Waiting for input'
 const labels = {
   running: 'In progress', waiting: waitingLabel, completed: 'Completed', failed: 'Failed', stopped: 'Stopped', rejected: 'Rejected',
@@ -40,6 +41,7 @@ export function Status({ event, rejected, waiting }: { event?: Progress; rejecte
 type TaskNode = Node<{
   step: Step; start: boolean; number?: number; blockedReason?: string; event?: Progress; waiting: boolean; dismiss?: () => void
   activity?: readonly Activity[]
+  maxHeight?: number
 }, 'task'>
 type Wire = FlowEdge<{ remove: () => void; status?: WireStatus }, 'wire'>
 
@@ -47,18 +49,19 @@ function taskTitle(step: Step, start: boolean) {
   return step.title.trim() || (start ? 'Start Node' : 'Untitled node')
 }
 
-function Task({ data: { step, start, number, blockedReason, event, waiting, dismiss, activity }, isConnectable }: NodeProps<TaskNode>) {
+function Task({ data: { step, start, number, blockedReason, event, waiting, dismiss, activity, maxHeight }, isConnectable }: NodeProps<TaskNode>) {
   const addition = !!step.additionOf
   const title = taskTitle(step, start)
   const disconnected = !addition && !step.rejected && number === undefined
     ? blockedReason ?? 'Outside the start path' : undefined
   const state = addition ? 'addition' : step.pending ? 'pending' : step.rejected ? 'rejected' : waiting ? 'waiting' : event?.status
   const startTitle = start && title.toLowerCase() === 'start node'
+  const style = { minHeight: height, maxHeight, '--task-height': height + 'px' }
   return (
     <article
       className={['task', state, start && 'start', disconnected && 'disconnected',
-        dismiss && 'unread'].filter(Boolean).join(' ')}
-      style={{ minHeight: height }}
+        dismiss && 'unread', maxHeight && maxHeight <= stackSpacing && 'compact'].filter(Boolean).join(' ')}
+      style={style}
       onPointerEnter={dismiss} onPointerLeave={dismiss}
     >
       {start && !startTitle && <span className="start-label"><Play fill="currentColor" />Start Node</span>}
@@ -75,7 +78,14 @@ function Task({ data: { step, start, number, blockedReason, event, waiting, dism
       </div>
       {step.instruction && <p>{step.instruction}</p>}
       {!!activity?.length && (
-        <div className="task-activity">
+        <div className="task-activity nowheel nodrag nopan" role="region" aria-label={title + ' activity'} tabIndex={0}
+          onClick={event => event.stopPropagation()}
+          onKeyDown={event => {
+            // Keep native scrolling without activating React Flow's node and pan shortcuts.
+            if (event.key === ' ' || event.key.startsWith('Arrow') || event.key.startsWith('Page') ||
+              event.key === 'Home' || event.key === 'End') event.stopPropagation()
+          }}
+        >
           {activity.map(item => <ActivityEntry key={item.id} item={item} active={!waiting} />)}
         </div>
       )}
@@ -122,21 +132,15 @@ function positions(nodes: TaskNode[]) {
   return new Map(nodes.map(({ id, position }) => [id, position]))
 }
 
-// Recompute from saved positions so only expanded cards and cards they push can move others.
-function makeRoomForActivity(steps: Step[], heights: ReadonlyMap<string, number | undefined>) {
-  const moved = new Map<string, XYPosition>()
-  if (!heights.size) return moved
-  const obstacles: { x: number; bottom: number }[] = []
-  for (const step of steps.toSorted((a, b) => a.y - b.y)) {
-    let y = step.y
-    for (const obstacle of obstacles) {
-      if (Math.abs(step.x - obstacle.x) < width) y = Math.max(y, obstacle.bottom + cardGap)
+// A saved layout can be tighter than Clean graph. Only grow into the free space below this card.
+function activityHeightLimit(step: Step, steps: Step[]) {
+  let spacing = rowSpacing
+  for (const other of steps) {
+    if (other.y > step.y && Math.abs(other.x - step.x) < width) {
+      spacing = Math.min(spacing, other.y - step.y)
     }
-    const size = heights.get(step.id) ?? height
-    if (y !== step.y) moved.set(step.id, { x: step.x, y })
-    if (size > height || y !== step.y) obstacles.push({ x: step.x, bottom: y + size })
   }
-  return moved
+  return Math.max(height, spacing - cardGap)
 }
 
 function fittedViewport(nodes: TaskNode[], w: number, h: number): Viewport {
@@ -216,17 +220,17 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
     }
     return heights
   }, (a, b) => a.size === b.size && [...a].every(([id, value]) => b.has(id) && b.get(id) === value))
-  const moved = useMemo(() => makeRoomForActivity(graph.nodes, liveHeights), [graph.nodes, liveHeights])
   const nodes: TaskNode[] = graph.nodes.map((step) => ({
     id: step.id,
     type: 'task',
     width, height: liveHeights.has(step.id) ? undefined : height,
     measured: { width, height: liveHeights.has(step.id) ? liveHeights.get(step.id) : height },
     selected: selection instanceof Set ? selection.has(step.id) : step.id === selectedId,
-    position: drag?.get(step.id) ?? moved.get(step.id) ?? { x: step.x, y: step.y },
+    position: drag?.get(step.id) ?? { x: step.x, y: step.y },
     connectable: step.additionOf ? false : undefined,
     data: {
       step, start: step.id === startId, number: numbers.get(step.id), event: events.get(step.id), activity: liveActivity.get(step.id),
+      maxHeight: liveHeights.has(step.id) ? activityHeightLimit(step, graph.nodes) : undefined,
       blockedReason: unavailableProducer.has(step.id) ? 'Blocked by a required producer outside the start path'
         : blocked.has(step.id) ? 'Blocked by a rejected node' : undefined,
       waiting: waiting(step.id), dismiss: unread.has(step.id) ? () => dismissAddition(step.id) : undefined,
@@ -343,7 +347,7 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
     const center = flow.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
     const pos = at ?? { x: center.x - width / 2, y: center.y - height / 2 }
     while (graph.nodes.some((n) => Math.abs(n.x - pos.x) < width + cardGap && Math.abs(n.y - pos.y) < height + cardGap)) {
-      pos.y += height + 36
+      pos.y += stackSpacing
     }
     const id = crypto.randomUUID()
     const step: Step = {

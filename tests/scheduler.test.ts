@@ -338,3 +338,22 @@ test('model settings edits invalidate only the changed node and its dependents o
   }
   assert.deepEqual(progressAfterEdit(graph, configured({}), checkpoints), checkpoints)
 })
+
+test('rematching preserves retry history while a manual return to the inherited model invalidates results', () => {
+  const defaults = { model: 'basic' }
+  const automatic = {
+    ...graph, nodes: graph.nodes.map(node => node.id === 'left'
+      ? { ...node, modelSettings: { model: 'advanced' }, inheritedModelSettings: defaults } : node),
+  }
+  const manual = {
+    ...graph, nodes: graph.nodes.map(node => node.id === 'left' ? { ...node, modelSettings: defaults } : node),
+  }
+  const rematched = {
+    ...graph, nodes: manual.nodes.map(node => node.id === 'left' ? { ...node, inheritedModelSettings: defaults } : node),
+  }
+  const prior = progressAfterEdit(automatic, rematched, checkpoints)
+  assert.deepEqual(prior, checkpoints)
+  assert.doesNotThrow(() => progressForRun(rematched, prior, { retry: 'left' }))
+  const edited = progressAfterEdit(automatic, manual, checkpoints)
+  assert.deepEqual(progressForRun(manual, edited, 'resume').map(event => event.nodeId), ['start', 'right'])
+})

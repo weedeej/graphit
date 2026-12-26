@@ -292,7 +292,7 @@ export function Canvas({ projectId, graph, events, unread, dismissAddition, lock
     const id = crypto.randomUUID()
     const step: Step = { id, title: '', instruction: '', x: Math.round(pos.x), y: Math.round(pos.y) }
     const settings = lastModelSettings(projectId)
-    if (settings) step.modelSettings = settings
+    if (settings) step.inheritedModelSettings = step.modelSettings = settings
     const edges = [...graph.edges]
     if (port) edges.push(port.outgoing ? { source: port.id, target: id } : { source: id, target: port.id })
     edit({ ...graph, nodes: [...graph.nodes, step], edges, startId: startId ?? id })

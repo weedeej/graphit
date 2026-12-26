@@ -8,7 +8,7 @@ import { Status } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
 import { interactionTime, minute } from './interaction-time'
-import { lastModelSettings } from './model-preferences'
+import { lastModelSettings, matchTaskSettings } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { ActivityEntry } from './panels'
 import { ProviderSettings } from './provider-settings'
@@ -89,6 +89,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
   const [turns, setTurns] = useState<ChatTurn[]>([])
   const [composer, setComposer] = useState<ComposerState>()
   const [modelSettings, setModelSettings] = useState(() => lastModelSettings(project.id))
+  const [manual, setManual] = useState(false)
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
   const runningTool = waiting && current.activity.findLast(item => item.kind === 'tool' && item.status === 'running')
@@ -146,7 +147,9 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
       })
     })
     try {
-      const reply = await window.graphit.sendChat(id, project.id, draft.text, modelSettings, draft.mentions)
+      const matched = !index && !manual ? matchTaskSettings(project.id, text, modelSettings) : undefined
+      if (matched) setModelSettings(matched)
+      const reply = await window.graphit.sendChat(id, project.id, draft.text, matched ?? modelSettings, draft.mentions)
       update(turn => ({ ...turn, reply, status: 'completed' }))
     } catch (e) {
       const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)
@@ -163,7 +166,10 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
         <MessageCircleMore />
         <h2 title={project.folder}>{label}</h2>
         {visible && <ModelSettingsButton projectId={project.id} value={modelSettings}
-          onChange={setModelSettings} disabled={waiting} />}
+          onChange={value => {
+            setManual(!!value)
+            setModelSettings(value)
+          }} disabled={waiting} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
         <button title="Close chat" aria-label="Close chat" onClick={close}><X /></button>
       </div>

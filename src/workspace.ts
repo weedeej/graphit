@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
-import { lastModelSettings } from './model-preferences'
-import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
+import { lastModelSettings, matchTaskSettings } from './model-preferences'
+import { activityAfterEdit, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
   hasPending, interruptedUsage, updateUsage, type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
 } from './shared'
@@ -210,12 +210,24 @@ export function useWorkspace(initial: Library) {
 
   async function run(doc: Document, mode: RunMode) {
     if (doc.busy || doc.reviewing || hasPending(doc.graph)) return
-    const { id, graph } = doc
-    const before = new Set(graph.nodes.map(node => node.id))
+    const { id } = doc
+    const before = new Set(doc.graph.nodes.map(node => node.id))
     try {
-      const progress = progressForRun(graph, doc.progress, mode)
+      const { retained: progress, pending } = prepareRun(doc.graph, doc.progress, mode)
+      const tasks = new Set(pending)
+      const nodes = doc.graph.nodes.map(node => {
+        if (!tasks.has(node) || (node.modelSettings && node.inheritedModelSettings === undefined)) return node
+        const defaults = node.inheritedModelSettings ?? undefined
+        const matched = matchTaskSettings(doc.projectId, node.title + '\n' + node.instruction, defaults)
+        if (matched) return { ...node, modelSettings: matched, inheritedModelSettings: defaults ?? null }
+        if (defaults) return { ...node, modelSettings: defaults }
+        if (!node.modelSettings) return node
+        const { modelSettings, ...reset } = node
+        return reset
+      })
+      const graph = { ...doc.graph, nodes }
       update(id, prev => ({
-        ...prev, progress, selection: null, showActivity: true, busy: true, stopping: false,
+        ...prev, graph, progress, selection: null, showActivity: true, busy: true, stopping: false,
       }))
       warn('')
       await window.graphit.run(graph, id, mode)
@@ -236,7 +248,7 @@ export function useWorkspace(initial: Library) {
       update(id, prev => ({
         ...prev, busy: false, stopping: false, showActivity: false,
         usageAttempts: interruptedUsage(prev.usageAttempts),
-        progress: doc.progress, activity: settledActivity(prev.activity),
+        graph: doc.graph, progress: doc.progress, activity: settledActivity(prev.activity),
       }))
       warn(message(e))
     }

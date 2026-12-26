@@ -2,6 +2,36 @@ import { validModelSettings, type ModelSettings } from './shared'
 
 // A project's provider can receive private workspace context. Never inherit it in a different project.
 const prefix = 'graphit.modelSettings.'
+const taskPrefix = 'graphit.taskPreferences.'
+
+export type TaskPreference = { text: string; settings: ModelSettings }
+
+function validTaskPreference(rule: unknown): rule is TaskPreference {
+  return !!rule && typeof rule === 'object' && 'text' in rule && typeof rule.text === 'string' &&
+    !!rule.text.trim() && 'settings' in rule && validModelSettings(rule.settings) && !!rule.settings?.model
+}
+
+export function taskPreferences(projectId: string): TaskPreference[] {
+  try {
+    const stored = localStorage.getItem(taskPrefix + projectId)
+    const rules: unknown = stored && JSON.parse(stored)
+    if (Array.isArray(rules)) return rules.filter(validTaskPreference)
+  } catch { /* Ignore unreadable preferences. */ }
+  return []
+}
+
+export function saveTaskPreferences(projectId: string, rules: TaskPreference[]) {
+  const valid = rules.filter(validTaskPreference)
+  if (valid.length) localStorage.setItem(taskPrefix + projectId, JSON.stringify(valid))
+  else localStorage.removeItem(taskPrefix + projectId)
+}
+
+export function matchTaskSettings(projectId: string, text: string, defaults?: ModelSettings) {
+  const task = text.toLowerCase()
+  return taskPreferences(projectId).find(rule =>
+    rule.settings.provider === defaults?.provider && task.includes(rule.text.toLowerCase())
+  )?.settings
+}
 
 export function lastModelSettings(projectId: string): ModelSettings | undefined {
   try {
@@ -22,6 +52,13 @@ export function rememberModelSettings(projectId: string, settings?: ModelSetting
 
 export function forgetProvider(id: string) {
   for (const key of Object.keys(localStorage)) {
+    if (key.startsWith(taskPrefix)) {
+      const project = key.slice(taskPrefix.length)
+      const rules = taskPreferences(project)
+      const remaining = rules.filter(rule => rule.settings.provider !== id)
+      if (remaining.length !== rules.length) saveTaskPreferences(project, remaining)
+      continue
+    }
     if (!key.startsWith(prefix)) continue
     const project = key.slice(prefix.length)
     if (lastModelSettings(project)?.provider === id) rememberModelSettings(project, undefined)

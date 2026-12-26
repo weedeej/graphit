@@ -53,6 +53,8 @@ export type Step = {
   title: string
   instruction: string
   modelSettings?: ModelSettings
+  // Absent on manual selections, null when a preference matched the Codex default.
+  inheritedModelSettings?: ModelSettings | null
   mentions?: { title?: Mention[]; instruction?: Mention[] }
   x: number
   y: number

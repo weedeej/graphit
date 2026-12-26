@@ -162,7 +162,7 @@ export class LibraryStore {
 
   newCanvas(projectId: unknown, modelSettings?: ModelSettings) {
     const canvas = createCanvas(this.project(projectId).id)
-    if (modelSettings) canvas.graph.nodes[0].modelSettings = modelSettings
+    if (modelSettings) Object.assign(canvas.graph.nodes[0], { modelSettings, inheritedModelSettings: modelSettings })
     return this.addCanvas(canvas, canvas.id)
   }
 

@@ -19,7 +19,8 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
       (node.pending === undefined || (node.pending === true && node.additionOf === undefined && !node.rejected)) &&
       (node.rejected === undefined || (node.rejected === true && node.additionOf === undefined)) &&
       typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y) &&
-      validModelSettings(node.modelSettings) && validMentions(node)
+      validModelSettings(node.modelSettings) && validMentions(node) &&
+      (node.inheritedModelSettings === null || validModelSettings(node.inheritedModelSettings))
     ) ||
     !value.edges.every((edge) => typeof edge?.source === 'string' && typeof edge.target === 'string')
   ) throw new Error('Invalid Graphit graph.')

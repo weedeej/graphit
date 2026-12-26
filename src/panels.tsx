@@ -126,6 +126,7 @@ export function Inspector({ node, event, activity, locked, source, changeCompose
         {!node.additionOf && !node.pending && <ModelSettingsButton projectId={source.projectId} value={node.modelSettings}
           disabled={locked} onChange={modelSettings => {
             const updated = { ...node, modelSettings }
+            delete updated.inheritedModelSettings
             if (!modelSettings) delete updated.modelSettings
             update(updated)
           }} />}

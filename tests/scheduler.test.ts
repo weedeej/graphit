@@ -684,6 +684,30 @@ test('no-write handoff steps check worker edits and Resume skips the completed s
   await resumed
 })
 
+test('a queued node reads the referenced output available when it starts', async t => {
+  const canvas = scopedSplit({ left: ['docs'], right: ['docs'] })
+  const right = canvas.nodes.find(node => node.id === 'right')!
+  right.instruction = 'Use @left'
+  right.mentions = { instruction: [{ id: 'canvas', nodeId: 'left', start: 4, end: right.instruction.length }] }
+  const progress = [checkpoints[0]]
+  const { run, turns, controller } = harness(t, canvas, {
+    checkpoint(event) {
+      if (event.status === 'completed') progress.push(event)
+    },
+  })
+  const done = run('resume', progress)
+  await drain()
+  assert.ok(!turns.has('right'))
+  turns.get('left')!.finish('completed', 'Updated guide')
+  await drain()
+  const reference = turns.get('right')!.references?.[0].node
+  controller.abort()
+  await done
+  assert.deepEqual(reference, {
+    id: 'left', title: 'left', instruction: 'Do left', status: 'completed', output: 'Updated guide',
+  })
+})
+
 test('a retry preserves explicit mentions and limits lookup to completed ancestors', async t => {
   const canvas = structuredClone(graph)
   const deeper = canvas.nodes.find(node => node.id === 'deeper')!

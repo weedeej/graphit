@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
 import { steerActivity } from './codex-activity'
+import type { CodexResponder } from './codex-request'
 import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
@@ -84,7 +85,8 @@ function openCanvas() {
     return canvas
   })
   let choosing = false
-  const runs = new Map<string, AbortController>()
+  type ActiveRun = { controller: AbortController; dispatchId: string; stopping: boolean }
+  const runs = new Map<string, ActiveRun>()
   function send(channel: string, ...args: unknown[]) {
     if (!view.isDestroyed() && !view.isCrashed()) view.send(channel, ...args)
   }
@@ -142,8 +144,9 @@ function openCanvas() {
   })
   const prompts = new PromptRegistry(requests => send('prompt', requests))
   handle('answer-prompt', (id, attemptId, answer) => prompts.answer(id, attemptId, answer))
-  function recordActivity(canvasId: string, event: Activity) {
-    const item = store.activity(canvasId, event)
+  function recordActivity(canvasId: string, event: Activity, dispatchId = runs.get(canvasId)?.dispatchId) {
+    if (!dispatchId || !store.isActive(canvasId, dispatchId)) return
+    const item = store.activity(canvasId, event, dispatchId)
     send('activity', item, canvasId)
   }
   function logSteer(target: SteerTarget, text: string, sender?: string) {
@@ -196,33 +199,86 @@ function openCanvas() {
     // Bind the run to the saved project, never to whichever tab is currently visible.
     const folder = store.workspace(canvasId)
     store.edit(canvasId, graph)
-    const progress = store.begin(canvasId, mode)
+    const progress = store.begin(canvasId, mode, preferences)
+    const { dispatchId } = store.canvas(canvasId).run!
     const controller = new AbortController()
-    runs.set(canvasId, controller)
-    const emit = (event: Progress) => {
-      const changedGraph = store.checkpoint(canvasId, event)
+    const run = { controller, dispatchId, stopping: false }
+    runs.set(canvasId, run)
+    const active = () => !controller.signal.aborted && store.isActive(canvasId, dispatchId)
+    const emit = (event: Progress, attempt?: UsageAttempt) => {
+      if (!active()) return
+      const changedGraph = store.checkpoint(canvasId, event, dispatchId, attempt)
+      if (attempt) send('usage', attempt, canvasId)
       send('progress', event, canvasId, changedGraph)
     }
     const onUsage = (event: UsageAttempt) => {
-      store.usage(canvasId, event)
+      if (!active()) return
+      store.usage(canvasId, event, dispatchId)
       send('usage', event, canvasId)
     }
-    const onActivity = (event: Activity) => recordActivity(canvasId, event)
-    const respond = prompts.responder({ canvasId }, controller.signal)
+    const onActivity = (event: Activity) => recordActivity(canvasId, event, dispatchId)
+    const ask = prompts.responder({ canvasId }, controller.signal)
+    // Decision IDs are scoped to this dispatch. Prompts and answers stay in the live session.
+    let nextDecision = 0
+    const respond: CodexResponder = async (method, params, signal, attempt) => {
+      if (!attempt || !active()) throw new Error('This attempt is no longer running.')
+      const { nodeId, attemptId } = attempt
+      const kind = method === 'item/tool/requestUserInput' ? 'input'
+        : method === 'mcpServer/elicitation/request' ? 'elicitation' : 'approval'
+      const id = ++nextDecision
+      store.pendingDecision(canvasId, dispatchId, { id, nodeId, attemptId, kind })
+      try {
+        return await ask(method, params, signal, attempt)
+      } finally {
+        if (active()) store.resolveDecision(canvasId, dispatchId, id)
+      }
+    }
     try {
       const mentionContext = {
         projectId, canvases: store.data.canvases,
         live: (nodeId: string, mentions: Mention[]) => liveTurn(projectId, { canvasId, nodeId }, mentions),
       }
-      await runGraph(graph, folder, emit, controller.signal, respond,
-        { mode, progress, onUsage, onActivity, mentionContext, preferences, resolveProvider: providers.resolve })
+      await runGraph(graph, folder, emit, controller.signal, respond, {
+        mode, progress, onUsage, onActivity, mentionContext, preferences, resolveProvider: providers.resolve,
+        atomicCheckpoints: true,
+      })
     } finally {
-      controller.abort()
       runs.delete(canvasId)
-      store.interrupt(canvasId)
+      settle(canvasId, run)
     }
   })
-  handle('stop', id => runs.get(store.canvas(id).id)?.abort())
+  handle('stop', id => {
+    const canvas = store.canvas(id)
+    const run = runs.get(canvas.id)
+    if (!run) return
+    // Keep the user's intent if a failed write needs another try when the runner unwinds.
+    run.stopping = true
+    settle(canvas.id, run)
+  })
+  function settle(canvasId: string, { controller, dispatchId, stopping }: ActiveRun) {
+    try {
+      if (!store.isActive(canvasId, dispatchId)) return
+      if (!stopping) return store.interrupt(canvasId, dispatchId)
+      const canvas = store.canvas(canvasId)
+      const running = new Set(canvas.progress.filter(p => p.status === 'running').map(p => p.nodeId))
+      const attempts = new Set(canvas.usageAttempts?.filter(a => a.status === 'running').map(a => a.attemptId))
+      const before = canvas.graph
+      store.stop(canvasId, dispatchId)
+      // The aborted runner can no longer publish. Send only the changes saved by Stop.
+      for (const attempt of canvas.usageAttempts ?? []) {
+        if (attempts.has(attempt.attemptId)) send('usage', attempt, canvasId)
+      }
+      // Stopping parallel handoffs commits all their completed additions in one undo step.
+      let changedGraph = canvas.graph !== before ? canvas.graph : undefined
+      for (const event of canvas.progress) {
+        if (!running.has(event.nodeId)) continue
+        send('progress', event, canvasId, changedGraph)
+        changedGraph = undefined
+      }
+    } finally {
+      controller.abort()
+    }
+  }
   handle('list-providers', () => providers.list())
   handle('save-provider', input => providers.save(input))
   handle('delete-provider', id => providers.delete(id))
@@ -330,10 +386,9 @@ function openCanvas() {
   function stopAll() {
     closeChats()
     for (const [id, run] of runs) {
-      run.abort()
-      // Closing the last window may terminate Electron before the run promise settles.
-      // If a disk write fails, the next launch converts the last running checkpoint to stopped.
-      try { store.interrupt(id) } catch (error) { console.error(error) }
+      // The window may close before the run promise settles. Preserve pending decisions
+      // before cancelling their live requests, without recording a user Stop.
+      try { settle(id, run) } catch (error) { console.error(error) }
     }
   }
   win.on('close', stopAll)

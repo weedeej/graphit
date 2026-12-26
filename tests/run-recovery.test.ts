@@ -87,6 +87,36 @@ test('a replaced handoff step result cannot be resumed after an interruption', t
   assert.deepEqual(restored.canvas(id).usageAttempts, [attempt])
 })
 
+for (const end of ['stop', 'interrupt', 'reopen'] as const) {
+  test(end + ' preserves only finished handoff work and only Stop publishes generated cards', t => {
+    const { store, id, open } = setup(t)
+    const graph = structuredClone(example)
+    const [task] = graph.nodes
+    task.instruction = 'Read the guide. Read the release notes.'
+    store.edit(id, graph)
+    store.begin(id, 'run')
+    const source = { title: 'Overview', description: 'Source result' }
+    const guide = { title: 'Guide', description: 'Step result' }
+    store.checkpoint(id, { nodeId: task.id, status: 'running', handoff: {
+      summary: 'Check the documentation.', output: 'Found docs.', additions: [source],
+      steps: [
+        { focus: 'Read the guide.', status: 'completed', output: 'Guide reviewed.', additions: [source, guide] },
+        { focus: 'Read the release notes.', status: 'running', output: 'Unfinished',
+          additions: [{ title: 'Notes', description: 'In progress' }] },
+      ],
+    } })
+    if (end !== 'reopen') store[end](id)
+    const saved = (end === 'reopen' ? open() : store).canvas(id)
+    const [result] = saved.progress
+    assert.equal(result.status, 'stopped')
+    assert.equal(result.output, 'Found docs.\n\nGuide reviewed.')
+    assert.deepEqual(result.handoff?.steps.map(step => step.status), ['completed', 'stopped'])
+    assert.deepEqual(saved.graph.nodes.filter(n => n.additionOf === task.id).map(n => n.title),
+      end === 'stop' ? ['Overview', 'Guide'] : [])
+    assert.deepEqual(open().canvas(id), saved)
+  })
+}
+
 const preferences = [{ text: 'docs', settings: { model: 'chosen' } }]
 const docs = { id: 1, nodeId: 'docs', attemptId: 'review', kind: 'approval' as const }
 const structure = { id: 2, nodeId: 'structure', attemptId: 'inspect', kind: 'input' as const }

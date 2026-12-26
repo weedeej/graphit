@@ -66,9 +66,15 @@ export function settledActivity(activity: Activity[]): Activity[] {
 export function interruptProgress(event: Progress): Progress {
   if (event.status !== 'running') return event
   const stopped: Progress = { ...event, status: 'stopped' }
-  if (event.handoff) stopped.handoff = {
-    ...event.handoff,
-    steps: event.handoff.steps.map(step => step.status === 'running' ? { ...step, status: 'stopped' } : step),
+  if (event.handoff) {
+    const { handoff } = event
+    const finished = [handoff, ...handoff.steps.filter(step => step.status === 'completed')]
+    stopped.output = finished.map(turn => turn.output).filter(Boolean).join('\n\n')
+    stopped.additions = finished.flatMap(turn => turn.additions ?? [])
+    stopped.handoff = {
+      ...handoff,
+      steps: handoff.steps.map(step => step.status === 'running' ? { ...step, status: 'stopped' } : step),
+    }
   }
   return stopped
 }

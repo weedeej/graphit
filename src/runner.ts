@@ -96,7 +96,7 @@ export async function runGraph(
       return { id, title, direct: inputs.has(id), output: results.get(id)!.output }
     }
     const graphPosition = { startId: order[0].id, parents: [...inputs], siblings, children }
-    const references = nodeReferences(node, mentionContext)
+    let references: ReturnType<typeof nodeReferences>
     const parallelTasks = () => order.filter(({ id }) => id !== nodeId && !upstream.has(id) && !ancestors.get(id)!.has(nodeId))
       .map(({ id }) => ({ id, status: peerStatus(id) }))
     const prompt = () => JSON.stringify({
@@ -119,7 +119,13 @@ export async function runGraph(
     await runTask({
       node, workspace, prompt, signal, respond, live, onUsage, preferences, resume,
       onActivity: onActivity && (activity => onActivity({ ...activity, nodeId })),
-      checkpoint, resolveProvider: boundProvider(resolveProvider), dispatch,
+      resolveProvider: boundProvider(resolveProvider), dispatch,
+      checkpoint: (event, attempt) => {
+        // A queued writer may wait while its references change. Capture the
+        // prompt inputs at the same dispatch checkpoint that records their key.
+        if (event.status === 'running' && !results.has(nodeId)) references = nodeReferences(node, mentionContext)
+        checkpoint(event, attempt)
+      },
       stepContext() {
         // Keep large outputs and canvas snapshots out of every fresh prompt.
         // Steps can still look up completed parents and explicitly linked canvases.

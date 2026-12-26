@@ -70,11 +70,19 @@ function settled(canvas: CanvasDoc, stop = false): CanvasDoc {
     !canvas.activity.some(a => a.status === 'running') && !canvas.usageAttempts?.some(a => a.status === 'running')) {
     return canvas
   }
+  let graph = canvas.graph
+  const progress = canvas.progress.map(event => {
+    const next = interruptProgress(event)
+    // Stop replaces the runner's final result. Reopening must never add cards.
+    if (stop && event.status === 'running' && event.handoff && next.additions?.length) {
+      graph = withAdditions(graph, event.nodeId, next.additions)
+    }
+    return next
+  })
   return {
-    ...canvas,
+    ...canvas, graph, progress,
     ...(canvas.run?.status === 'running' && { run: settleRun(canvas.run, stop) }),
     ...(canvas.usageAttempts && { usageAttempts: interruptedUsage(canvas.usageAttempts) }),
-    progress: canvas.progress.map(interruptProgress),
     activity: settledActivity(canvas.activity),
   }
 }

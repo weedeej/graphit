@@ -96,7 +96,6 @@ export function recoverInputs(doc: CanvasDoc, graph: Graph, folder: string, docs
   const valid = new Set(progressAfterEdit(approved, graph, candidates).map(p => p.nodeId))
   const completed = new Set<string>()
   const canvas = { ...doc, graph }
-  if (doc.graph !== graph) docs = docs.map(other => other.id === doc.id ? canvas : other)
   const states = new Map(run?.nodes.map(node => [node.nodeId, node]))
   for (const [id, inputs] of parents) {
     const event = events.get(id)

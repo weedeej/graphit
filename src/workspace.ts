@@ -5,7 +5,7 @@ import type { ComposerState } from './chat-composer'
 import { dispatchModel, lastModelSettings, taskPreferences } from './model-preferences'
 import { activityAfterEdit, interruptProgress, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
-  hasPending, interruptedUsage, updateUsage, type CanvasDoc, type Graph, type Progress, type PromptRequest, type RunMode,
+  hasPending, interruptedUsage, updateUsage, type Activity, type CanvasDoc, type Graph, type Progress, type PromptRequest, type RunMode,
 } from './shared'
 
 // Keep drafts with the attempt when switching nodes or tabs.
@@ -17,6 +17,7 @@ export type NodeProgress = Progress & {
 
 export type Document = Omit<CanvasDoc, 'progress'> & {
   progress: NodeProgress[]
+  liveActivity: ReadonlyMap<string, readonly Activity[]>
   past: Graph[]
   future: Graph[]
   selection: Selection
@@ -29,16 +30,29 @@ export type Document = Omit<CanvasDoc, 'progress'> & {
 
 function openDocument(canvas: CanvasDoc, live?: DesktopSession['live']): Document {
   const run = live?.runs.find(run => run.canvasId === canvas.id)
+  const liveActivity = new Map<string, Activity[]>()
   const progress = run ? canvas.progress.map(event => {
     if (event.status !== 'running') return event
+    liveActivity.set(event.nodeId, [])
     const steer = live?.steers.find(({ target }) =>
       'canvasId' in target && target.canvasId === canvas.id && target.nodeId === event.nodeId)
     return steer ? { ...event, steerId: steer.steerId } : event
   }) : canvas.progress
+  // History survives retries. LibraryStore prefixes each row with its dispatch ID.
+  if (run) {
+    for (const item of canvas.activity) {
+      if (item.id.startsWith(run.dispatchId + ':')) liveActivity.get(item.nodeId)?.push(item)
+    }
+  }
   return {
-    ...canvas, progress, past: [], future: [], selection: null, showActivity: !!run,
+    ...canvas, progress, liveActivity, past: [], future: [], selection: null, showActivity: !!run,
     busy: !!run, reviewing: false, stopping: run?.stopping ?? false, unread: new Set(),
   }
+}
+
+function updateActivity(items: readonly Activity[], event: Activity) {
+  const index = items.findLastIndex(item => item.nodeId === event.nodeId && item.id === event.id)
+  return index < 0 ? [...items, event] : items.with(index, event)
 }
 
 function finishRun(doc: Document, before: Graph, failed = false): Document {
@@ -50,7 +64,7 @@ function finishRun(doc: Document, before: Graph, failed = false): Document {
     }
   }
   return {
-    ...doc, unread, busy: false, stopping: false, activity: settledActivity(doc.activity),
+    ...doc, unread, busy: false, stopping: false, activity: settledActivity(doc.activity), liveActivity: new Map(),
     progress: failed ? doc.progress.map(interruptProgress) : doc.progress,
     usageAttempts: interruptedUsage(doc.usageAttempts),
     showActivity: !failed && doc.showActivity && !!doc.activity.length,
@@ -225,8 +239,11 @@ export function useWorkspace(initial: DesktopSession) {
         }
       }
       const progress = [...doc.progress.filter(p => p.nodeId !== event.nodeId), result]
-      if (!graph) return { ...doc, progress }
-      return { ...doc, graph, progress, past: [...doc.past, doc.graph], future: [] }
+      const liveActivity = new Map(doc.liveActivity)
+      if (event.status !== 'running') liveActivity.delete(event.nodeId)
+      else if (!liveActivity.has(event.nodeId)) liveActivity.set(event.nodeId, [])
+      if (!graph) return { ...doc, progress, liveActivity }
+      return { ...doc, graph, progress, liveActivity, past: [...doc.past, doc.graph], future: [] }
     })
   }), [update])
 
@@ -253,9 +270,11 @@ export function useWorkspace(initial: DesktopSession) {
 
   useEffect(() => window.graphit.onActivity?.((event, id) => {
     update(id, doc => {
-      const index = doc.activity.findLastIndex(item => item.nodeId === event.nodeId && item.id === event.id)
-      const activity = index < 0 ? [...doc.activity, event] : doc.activity.with(index, event)
-      return { ...doc, activity }
+      const activity = updateActivity(doc.activity, event)
+      const rows = doc.liveActivity.get(event.nodeId)
+      if (!rows) return { ...doc, activity }
+      const liveActivity = new Map(doc.liveActivity).set(event.nodeId, updateActivity(rows, event))
+      return { ...doc, activity, liveActivity }
     })
   }), [update])
 

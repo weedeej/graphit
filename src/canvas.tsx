@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Background, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, SelectionMode,
   getBezierPath, getNodesBounds, getViewportForBounds, useReactFlow, useStore, useViewport,
@@ -7,19 +7,15 @@ import {
 import {
   Check, Circle, CircleAlert, CircleQuestionMark, CircleStop, LoaderCircle, Maximize, Minus, Network, Play, Plus, Redo2, Undo2, Unlink2, X,
 } from 'lucide-react'
-import type { Activity, Edge, Graph, Progress, Step } from './shared'
-import { ActivityEntry, useActivityFeed } from './activity-entry'
+import type { Edge, Graph, Progress, Step } from './shared'
 import type { BuildDecision } from './build-needs'
 import { connectionStatuses, ConnectionStatus, type WireStatus } from './connection-status'
 import { executionOrder, runPath, startNodeId } from './plan'
-import { arrangeGraph, width, height, rowSpacing } from './layout'
+import { arrangeGraph, width, height } from './layout'
 import { inheritedSelection, lastModelSettings } from './model-preferences'
 
 const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
 const minZoom = 0.1
-const cardClearance = 16
-const stackGap = 36
-const maxLiveHeight = rowSpacing - stackGap
 export const waitingLabel = 'Waiting for input'
 const labels = {
   running: 'In progress', waiting: waitingLabel, completed: 'Completed', failed: 'Failed', stopped: 'Stopped', rejected: 'Rejected',
@@ -41,7 +37,6 @@ export function Status({ event, rejected, waiting }: { event?: Progress; rejecte
 
 type TaskNode = Node<{
   step: Step; start: boolean; number?: number; blockedReason?: string; event?: Progress; waiting: boolean; dismiss?: () => void
-  activity?: readonly Activity[]
 }, 'task'>
 type Wire = FlowEdge<{ remove: () => void; status?: WireStatus }, 'wire'>
 
@@ -49,30 +44,7 @@ function taskTitle(step: Step, start: boolean) {
   return step.title.trim() || (start ? 'Start Node' : 'Untitled node')
 }
 
-const TaskLog = memo(function TaskLog({ title, activity, active }: {
-  title: string; activity: readonly Activity[]; active: boolean
-}) {
-  const feed = useActivityFeed(activity)
-  return (
-    <div {...feed} className="task-log nodrag nopan nowheel" role="region" aria-label={title + ' activity'} tabIndex={0}
-      onKeyDown={event => {
-        if (event.key === ' ' || event.key.startsWith('Arrow')) event.stopPropagation()
-      }}
-      onClick={event => {
-        // Reading or selecting log text shouldn't open the inspector.
-        if (window.getSelection()?.isCollapsed === false ||
-          (event.target === event.currentTarget && event.nativeEvent.offsetX >= event.currentTarget.clientWidth)) {
-          event.stopPropagation()
-        }
-      }}
-    >
-      {activity.map(item => <ActivityEntry key={item.id} item={item} active={active} />)}
-    </div>
-  )
-})
-
-function Task({ data: { step, start, number, blockedReason, event, waiting, dismiss, activity },
-  height: cardHeight = height, isConnectable }: NodeProps<TaskNode>) {
+function Task({ data: { step, start, number, blockedReason, event, waiting, dismiss }, isConnectable }: NodeProps<TaskNode>) {
   const addition = !!step.additionOf
   const title = taskTitle(step, start)
   const disconnected = !addition && !step.rejected && number === undefined
@@ -82,7 +54,7 @@ function Task({ data: { step, start, number, blockedReason, event, waiting, dism
   return (
     <article
       className={['task', state, start && 'start', disconnected && 'disconnected',
-        dismiss && 'unread', activity && 'logging', activity && cardHeight < maxLiveHeight && 'compact'].filter(Boolean).join(' ')}
+        dismiss && 'unread'].filter(Boolean).join(' ')}
       onPointerEnter={dismiss} onPointerLeave={dismiss}
     >
       {start && !startTitle && <span className="start-label"><Play fill="currentColor" />Start Node</span>}
@@ -98,7 +70,6 @@ function Task({ data: { step, start, number, blockedReason, event, waiting, dism
         {!addition && !disconnected && !step.pending && <Status event={event} rejected={step.rejected} waiting={waiting} />}
       </div>
       {step.instruction && <p>{step.instruction}</p>}
-      {activity && <TaskLog title={title} activity={activity} active={state === 'running'} />}
       {!addition && <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />}
     </article>
   )
@@ -142,18 +113,6 @@ function positions(nodes: TaskNode[]) {
   return new Map(nodes.map(({ id, position }) => [id, position]))
 }
 
-// Saved canvases can have tighter spacing than Clean graph. Keep the next card clear
-// without moving any tasks or growing the node with every incoming entry.
-function liveHeight(step: Step, graph: Graph) {
-  let available = maxLiveHeight
-  for (const other of graph.nodes) {
-    if (other.y > step.y && Math.abs(other.x - step.x) < width) {
-      available = Math.min(available, other.y - step.y - cardClearance)
-    }
-  }
-  return Math.max(height, available)
-}
-
 function fittedViewport(nodes: TaskNode[], w: number, h: number): Viewport {
   if (!nodes.length) return { x: 0, y: 0, zoom: 1 }
   const bounds = getNodesBounds(nodes)
@@ -171,7 +130,6 @@ type Props = {
   graph: Graph
   buildDecisions?: BuildDecision[]
   events: Map<string, Progress>
-  liveActivity: ReadonlyMap<string, readonly Activity[]>
   waiting: (nodeId: string) => boolean
   unread: ReadonlySet<string>
   dismissAddition: (id: string) => void
@@ -202,7 +160,7 @@ function ZoomControls({ onAdjust, onFit }: { onAdjust: () => void; onFit: () => 
   )
 }
 
-export function Canvas({ projectId, graph, buildDecisions, events, liveActivity, waiting, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
+export function Canvas({ projectId, graph, buildDecisions, events, waiting, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
   initialViewport, onViewportChange, fitRequest }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const panelWidth = useStore(state => state.width)
@@ -223,32 +181,26 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
   }, [graph])
   const additionCount = graph.nodes.length - tasks.size
   const selectedId = typeof selection === 'string' ? selection : undefined
-  let logBottom = -Infinity
-  const nodes: TaskNode[] = graph.nodes.map(step => {
-    const entries = liveActivity.get(step.id)
-    const activity = entries?.length ? entries : undefined
-    const measured = { width, height: activity ? liveHeight(step, graph) : height }
-    if (activity) logBottom = Math.max(logBottom, step.y + measured.height)
-    return {
-      id: step.id,
-      type: 'task',
-      // Supply dimensions before resize events so fitting and hit testing agree.
-      ...measured, measured,
-      selected: selection instanceof Set ? selection.has(step.id) : step.id === selectedId,
-      position: drag?.get(step.id) ?? { x: step.x, y: step.y },
-      connectable: step.additionOf ? false : undefined,
-      data: {
-        step, start: step.id === startId, number: numbers.get(step.id), event: events.get(step.id), activity,
-        blockedReason: unavailableProducer.has(step.id) ? 'Blocked by a required producer outside the start path'
-          : blocked.has(step.id) ? 'Blocked by a rejected node' : undefined,
-        waiting: waiting(step.id), dismiss: unread.has(step.id) ? () => dismissAddition(step.id) : undefined,
-      },
-      ariaLabel: taskTitle(step, step.id === startId),
-      ariaRole: 'button',
-      domAttributes: waiting(step.id) ? { 'aria-description': waitingLabel }
-        : step.pending || step.rejected ? { 'aria-description': step.pending ? 'Pending' : 'Rejected' } : undefined,
-    }
-  })
+  const nodes: TaskNode[] = graph.nodes.map((step) => ({
+    id: step.id,
+    type: 'task',
+    width, height,
+    // Fixed card sizes let React Flow retain handle bounds and fit new cards before resize events.
+    measured: { width, height },
+    selected: selection instanceof Set ? selection.has(step.id) : step.id === selectedId,
+    position: drag?.get(step.id) ?? { x: step.x, y: step.y },
+    connectable: step.additionOf ? false : undefined,
+    data: {
+      step, start: step.id === startId, number: numbers.get(step.id), event: events.get(step.id),
+      blockedReason: unavailableProducer.has(step.id) ? 'Blocked by a required producer outside the start path'
+        : blocked.has(step.id) ? 'Blocked by a rejected node' : undefined,
+      waiting: waiting(step.id), dismiss: unread.has(step.id) ? () => dismissAddition(step.id) : undefined,
+    },
+    ariaLabel: taskTitle(step, step.id === startId),
+    ariaRole: 'button',
+    domAttributes: waiting(step.id) ? { 'aria-description': waitingLabel }
+      : step.pending || step.rejected ? { 'aria-description': step.pending ? 'Pending' : 'Rejected' } : undefined,
+  }))
   const statuses = useMemo(() => connectionStatuses(graph, numbers, buildDecisions), [graph, numbers, buildDecisions])
   const edges: Wire[] = graph.edges.map((edge) => {
     const selectable = tasks.has(edge.target)
@@ -291,8 +243,7 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
 
   // React Flow measures the canvas again when a panel opens or the window resizes.
   // Changes to the viewport itself must not trigger another fit.
-  const node = selectedId ? nodes.find(node => node.id === selectedId) : undefined
-  const measure = { panelWidth, panelHeight, fitRequest, fitCount, additionCount, selectedId, selectedHeight: node?.height, logBottom }
+  const measure = { panelWidth, panelHeight, fitRequest, fitCount, additionCount, selectedId }
   const lastMeasure = useRef<typeof measure | null>(null)
   useLayoutEffect(() => {
     if (!flow.viewportInitialized || !panelWidth || !panelHeight) return
@@ -300,14 +251,14 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
     lastMeasure.current = measure
     const resized = last?.panelWidth !== panelWidth || last.panelHeight !== panelHeight
     const refit = last && (last.fitRequest !== fitRequest || last.fitCount !== fitCount || additionCount > last.additionCount)
-    if (refit || ((resized || logBottom !== last?.logBottom) && !selectedId && !manual.current)) {
+    if (refit || (resized && !selectedId && !manual.current)) {
       manual.current = false
       previousView.current = null
       onViewportChange?.(undefined)
       void flow.setViewport(fittedViewport(nodes, panelWidth, panelHeight))
       return
     }
-    if (!resized && last?.selectedId === selectedId && last?.selectedHeight === node?.height) return
+    if (!resized && last?.selectedId === selectedId) return
     if (!selectedId) {
       if (previousView.current) void flow.setViewport(previousView.current)
       previousView.current = null
@@ -315,6 +266,7 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
     }
     // Bring a selected card into view at the current zoom and restore the
     // user's original pan when the inspector closes.
+    const node = nodes.find(n => n.id === selectedId)
     if (!node) return
     const view = flow.getViewport()
     function nudge(start: number, size: number, space: number) {
@@ -322,7 +274,7 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
       return Math.max(28 - start, Math.min(0, space - 28 - start - size))
     }
     const x = nudge(view.x + node.position.x * view.zoom, width * view.zoom, panelWidth)
-    const y = nudge(view.y + node.position.y * view.zoom, (node.height ?? height) * view.zoom, panelHeight - 74)
+    const y = nudge(view.y + node.position.y * view.zoom, height * view.zoom, panelHeight - 74)
     if (x || y) {
       previousView.current ??= view
       void flow.setViewport({ x: view.x + x, y: view.y + y, zoom: view.zoom })
@@ -353,8 +305,8 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
     const rect = frame.current.getBoundingClientRect()
     const center = flow.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
     const pos = at ?? { x: center.x - width / 2, y: center.y - height / 2 }
-    while (graph.nodes.some((n) => Math.abs(n.x - pos.x) < width + cardClearance && Math.abs(n.y - pos.y) < height + cardClearance)) {
-      pos.y += height + stackGap
+    while (graph.nodes.some((n) => Math.abs(n.x - pos.x) < width + 16 && Math.abs(n.y - pos.y) < height + 16)) {
+      pos.y += height + 36
     }
     const id = crypto.randomUUID()
     const step: Step = {

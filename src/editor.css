@@ -249,7 +249,7 @@ button.run svg { width: 15px; }
 .task:hover { border-color: var(--focus); box-shadow: 0 0 0 3px var(--halo), var(--shadow); }
 .react-flow__node.dragging .task { cursor: grabbing; box-shadow: 0 10px 26px #28234f1c; }
 .task-title { display: flex; align-items: center; gap: 11px; }
-.task:not(.logging):not(:has(> p)) .task-title { height: 100%; }
+.task:not(:has(p)) .task-title { height: 100%; }
 .task-title h2 {
   flex: 1;
   margin: 0;
@@ -276,7 +276,7 @@ button.run svg { width: 15px; }
 }
 .task.start .number { background: var(--accent); color: var(--panel); }
 .task .number svg { height: 15px; width: 15px; }
-.task > p {
+.task p {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -289,30 +289,6 @@ button.run svg { width: 15px; }
   overflow-wrap: anywhere;
   white-space: pre-line;
 }
-.task.logging {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-block: 12px;
-}
-.task.logging > p { flex: none; margin: 0; }
-.task-log {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--outline) transparent;
-  border-top: 1px solid var(--line);
-  padding-top: 6px;
-  touch-action: pan-y;
-}
-.task-log:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.task-log > :first-child { margin-top: 0; }
-.task-log > :last-child { margin-bottom: 0; }
-.task.logging.compact { gap: 0; padding-block: 6px; }
-.task.logging.compact:has(> .start-label) { padding-top: 12px; }
-.task.logging.compact .task-log { padding-top: 0; }
 .status { width: 18px; height: 18px; flex: none; display: inline-grid; place-items: center; color: var(--outline); }
 .status.completed { background: var(--green); color: var(--panel); border-radius: 50%; }
 .status.completed svg { width: 13px; stroke-width: 3; }

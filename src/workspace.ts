@@ -256,7 +256,6 @@ export function useWorkspace(initial: Library) {
         }
         return {
           ...prev, unread, busy: false, stopping: false, activity: settledActivity(prev.activity),
-          progress: prev.progress.map(interruptProgress),
           usageAttempts: interruptedUsage(prev.usageAttempts),
           showActivity: prev.showActivity && !!prev.activity.length,
         }

@@ -36,7 +36,11 @@ async function appServer() {
       send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
     } else if (method === 'turn/start') {
       const prompt = params.input[0].text
-      const node = params.outputSchema ? JSON.parse(prompt).currentNode.id : 'chat'
+      const task = params.outputSchema ? JSON.parse(prompt).currentNode : undefined
+      const node = task?.id ?? 'chat'
+      const instruction = task?.instruction ?? prompt
+      const conditionMet = instruction === 'If needed, restart Graphit.'
+      const repeat = node === 'repeat' || prompt === 'Private repeat' || conditionMet
       record(node)
       send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
       if (node === 'review' || node === 'verify') {
@@ -45,19 +49,19 @@ async function appServer() {
         }, 'ask')
         const { result } = JSON.parse((await input.next()).value)
         record(result.answers.field.answers[0] === 'Private answer' ? 'answered' : 'unexpected answer')
-      } else if (node !== 'chat' || prompt === 'Private request' || prompt === 'Private repeat') {
+      } else if (node !== 'chat' || prompt === 'Private request' || repeat) {
         event('item/tool/call', {
-          callId: 'ready', tool: 'graphit_app_restart_ready', arguments: { conditionMet: false },
+          callId: 'ready', tool: 'graphit_app_restart_ready', arguments: { conditionMet },
         }, 'ready')
         const { result } = JSON.parse((await input.next()).value)
         record(result.success ? 'accepted' : 'rejected')
         if (node === 'stopped') continue
-        if (node === 'withdraw' || node === 'repeat' || prompt === 'Private repeat') {
+        if (node === 'withdraw' || repeat) {
           const steer = JSON.parse((await input.next()).value)
           const message = steer.params.input[0].text
           if (steer.method !== 'turn/steer') throw new Error('Expected user steering')
           if (message.includes('Do not restart Graphit.')) record('withdrawn')
-          else if (message.includes('Restart Graphit.') && message.includes('"state":"pending"') &&
+          else if (message.includes(conditionMet ? instruction : 'Restart Graphit.') && message.includes('"state":"pending"') &&
               !message.includes('graphit_app_restart_ready(')) record('pending')
           else record('unexpected guidance')
           await new Promise(resolve => {
@@ -282,13 +286,19 @@ for (const status of ['stopped', 'failed']) {
   })
 }
 
-for (const task of ['repeat', 'chat']) {
-  test('repeating an accepted restart keeps one pending request in ' + (task === 'chat' ? 'Quick Chat' : 'a node'), async t => {
+for (const [task, conditional] of [['repeat'], ['chat'], ['repeat', true], ['chat', true]]) {
+  const target = task === 'chat' ? 'Quick Chat' : 'a node'
+  const kind = conditional ? 'conditional restart' : 'restart'
+  test('repeating an accepted ' + kind + ' keeps one pending request in ' + target, async t => {
     const { id, invoke, chat, connect, events, workspace, relaunches, quit, checkPrivate } = await fixture(t)
-    const request = task === 'chat' ? chat('Private repeat', true) : invoke('run', graph(task), id, 'run')
+    const message = conditional ? 'If needed, restart Graphit.' : 'Restart Graphit.'
+    const canvas = graph(task)
+    if (conditional) canvas.nodes[0] = { ...canvas.nodes[0], instruction: message, restartApp: undefined }
+    const request = task === 'chat' ? (conditional ? chat(message) : chat('Private repeat', true))
+      : invoke('run', canvas, id, 'run')
     await waitForWorker(t, () => assert.deepEqual(events(), [task, 'accepted']))
     const [{ steerId }] = (await connect()).live.steers
-    await invoke('steer', steerId, 'Restart Graphit.', [])
+    await invoke('steer', steerId, message, [])
     assert.deepEqual(events(), [task, 'accepted', 'pending'])
     assert.deepEqual(relaunches, [])
     writeFileSync(join(workspace, 'finish'), '')

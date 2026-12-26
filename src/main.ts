@@ -327,9 +327,13 @@ function startDesktop() {
             const run = canvas?.run
             const current = chat?.pending ?? appRestartSignal(node, run)
             if (current?.state === 'consumed') return current
-            if (current?.state !== 'pending' || change.state !== 'requested') return
+            if (current?.state !== 'pending') return
             const steering = chat?.steering ?? run?.nodes.find(n => n.nodeId === node.id)?.restartSteering
-            if (appRestartDirective(node, steering)?.state === 'requested') return current
+            if (appRestartDirective(node, steering)?.state !== change.state) return
+            if (change.state === 'requested') return current
+            if (change.state === 'conditional' && change.instruction === (steering?.instruction ?? node.instruction).trim()) {
+              return current
+            }
           }
           let message = chatPrompt(draft, store.data.canvases, projectId)
           if (change && node) {

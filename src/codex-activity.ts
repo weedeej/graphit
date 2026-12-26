@@ -27,7 +27,7 @@ function visibleMessage(item: Item) {
   return !item.moderation?.moderated && (!display || display.mode === 'show')
 }
 
-function redact(text: string) {
+export function redact(text: string) {
   const sensitive = /(?:\b[\w-]*(?:password|token|api[_-]?key|secret|authorization|cookie)["']?\s*[:=]|\bbearer\s+|\bsk-)[^\n]*/gi
   return text.replace(sensitive, '[redacted]')
 }

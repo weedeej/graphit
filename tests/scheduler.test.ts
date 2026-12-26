@@ -5,9 +5,12 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { setImmediate as drain } from 'node:timers/promises'
+import type { Live } from '../src/codex'
+import type { TaskPreference } from '../src/model-preferences'
 import { progressAfterEdit, progressForRun, runOrder, runPath, startNodeId } from '../src/plan'
+import type { ResolveProvider } from '../src/providers'
 import { runGraph } from '../src/runner'
-import type { Graph, ModelSettings, Progress, RunMode } from '../src/shared'
+import type { Activity, Graph, ModelSettings, Progress, RunMode, UsageAttempt } from '../src/shared'
 
 // Both branches feed the join, but the left branch has an extra step.
 const graph: Graph = {
@@ -26,7 +29,9 @@ const checkpoints: Progress[] = ['start', 'left', 'right', 'deeper', 'join'].map
 }))
 
 type Prompt = {
-  currentNode: { id: string; title: string }
+  currentNode: { id: string; title: string; instruction: string }
+  step?: { focus: string; summary: string }
+  developerSteering?: string[]
   graphPosition: { startId: string; parents: string[]; siblings: string[]; children: string[] }
   otherUserNodes: { id: string; parents: string[] | null }[]
   upstream: { id: string; title: string; direct: boolean; output: string }[]
@@ -35,14 +40,25 @@ type Prompt = {
 }
 
 type ToolReply = { success: boolean; contentItems: { text: string }[] }
+type Turn = Prompt & {
+  model?: string
+  tools: string[]
+  finish: (status?: string, output?: string) => void
+  lookup: (nodeId: string) => Promise<ToolReply>
+  handoff: (args: unknown) => Promise<ToolReply>
+}
 
 // Hold each Codex turn open until the test returns its result. This exercises
 // concurrent work and joins without wall-clock thresholds or a real CLI.
-function harness(t: TestContext, canvas = graph) {
-  const turns = new Map<string, Prompt & {
-    finish: (status?: string) => void
-    lookup: (nodeId: string) => Promise<ToolReply>
-  }>()
+function harness(t: TestContext, canvas = graph, options: {
+  preferences?: TaskPreference[]
+  resolveProvider?: ResolveProvider
+  live?: (nodeId: string) => Live
+} = {}) {
+  const turns = new Map<string, Turn>()
+  const history: Turn[] = []
+  const threads: { ephemeral: boolean; othersOpen: boolean; closed: () => boolean }[] = []
+  let nextThread = 0
   const previous = process.env.GRAPHIT_CODEX
   process.env.GRAPHIT_CODEX = process.execPath
   t.after(() => {
@@ -53,38 +69,59 @@ function harness(t: TestContext, canvas = graph) {
     const stdin = new PassThrough()
     const stdout = new PassThrough()
     const send = (packet: object) => stdout.write(JSON.stringify(packet) + '\n')
-    const threadId = 'test'
+    const threadId = 'test-' + ++nextThread
     const turnId = 'turn'
-    const tool = 'graphit_ancestor_output'
-    let available = false
+    let tools: string[] = []
     const replies = new Map<string, ToolReply>()
     stdin.on('data', chunk => {
       const { id, method, params, result } = JSON.parse(chunk.toString())
       if (id === undefined) return
       if (!method) return replies.set(id, result)
       if (method === 'thread/start') {
-        available = params.dynamicTools?.some(({ name }: { name: string }) => name === tool)
-        return send({ id, result: { cwd: process.cwd(), thread: { id: threadId } } })
+        tools = params.dynamicTools?.map(({ name }: { name: string }) => name) ?? []
+        threads.push({
+          ephemeral: params.ephemeral, othersOpen: threads.some(thread => !thread.closed()),
+          closed: () => stdin.writableEnded,
+        })
+        return send({ id, result: {
+          cwd: process.cwd(), thread: { id: threadId }, model: 'default', modelProvider: params.modelProvider,
+        } })
       }
       if (method !== 'turn/start') return send({ id, result: {} })
       send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
       const prompt: Prompt = JSON.parse(params.input[0].text)
       const name = prompt.currentNode.title
-      async function lookup(nodeId: string) {
-        assert.ok(available)
-        const callId = 'lookup-' + replies.size
+      async function call(tool: string, args: unknown) {
+        const callId = 'call-' + replies.size
         send({ id: callId, method: 'item/tool/call', params: {
-          threadId, turnId, callId, tool, arguments: { nodeId },
+          threadId, turnId, callId, tool, arguments: args,
         } })
         await drain()
         const reply = replies.get(callId)
         assert.ok(reply)
         return reply
       }
-      turns.set(prompt.currentNode.id, { ...prompt, lookup, finish(status = 'completed') {
-        const text = JSON.stringify({ status, output: 'Result ' + name, additions: [] })
-        send({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text } } })
-        send({ method: 'turn/completed', params: { threadId, turn: { status: 'completed' } } })
+      const turn: Turn = {
+        ...prompt, model: params.model, tools,
+        lookup(nodeId) {
+          assert.ok(tools.includes('graphit_ancestor_output'))
+          return call('graphit_ancestor_output', { nodeId })
+        },
+        handoff: args => call('graphit_handoff', args),
+        finish(status = 'completed', output = 'Result ' + name) {
+          const text = JSON.stringify({ status, output, additions: [] })
+          send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'agentMessage', text } } })
+          send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } })
+        },
+      }
+      turns.set(prompt.currentNode.id, turn)
+      history.push(turn)
+      // Codex item IDs are scoped to a thread. Steps may reuse the same ID.
+      if (prompt.step) send({ method: 'item/completed', params: { threadId, turnId, item: {
+        id: 'work', type: 'agentMessage', phase: 'commentary', text: 'Checking ' + prompt.step.focus,
+      } } })
+      send({ method: 'thread/tokenUsage/updated', params: {
+        threadId, turnId, tokenUsage: { total: { inputTokens: history.length } },
       } })
     })
     return Object.assign(new EventEmitter(), {
@@ -94,14 +131,203 @@ function harness(t: TestContext, canvas = graph) {
   const controller = new AbortController()
   t.after(() => controller.abort())
   const events: Progress[] = []
-  const run = (mode: RunMode = 'run', progress: Progress[] = []) =>
-    runGraph(canvas, process.cwd(), event => events.push(event), controller.signal,
-      async () => assert.fail('Unexpected Codex request'), { mode, progress, mentionContext: {
-        projectId: 'project', live: () => ({}),
-        canvases: [{ id: 'canvas', projectId: 'project', graph: canvas, activity: [], progress }],
-      } })
-  return { turns, events, run, controller }
+  const usage: UsageAttempt[] = []
+  const activity: Activity[] = []
+  const run = (mode: RunMode = 'run', progress: Progress[] = [], signal = controller.signal) =>
+    runGraph(canvas, process.cwd(), event => events.push(event), signal,
+      async () => assert.fail('Unexpected Codex request'), {
+        mode, progress, preferences: options.preferences, resolveProvider: options.resolveProvider,
+        onUsage: event => usage.push(event), onActivity: event => activity.push(event),
+        mentionContext: {
+          projectId: 'project', live: options.live ?? (() => ({})),
+          canvases: [{ id: 'canvas', projectId: 'project', graph: canvas, activity: [], progress }],
+        },
+      })
+  return { turns, history, threads, events, usage, activity, run, controller }
 }
+
+const handoff = {
+  independent: true, summary: 'The entry points are guide.md and setup.sh.',
+  steps: ['Review the onboarding guide.', 'Check the install script.'],
+}
+const preferences = [
+  { text: 'guide', settings: { model: 'docs' } },
+  { text: 'install script', settings: { model: 'code' } },
+]
+const review: Graph = {
+  title: 'Onboarding',
+  nodes: [
+    { id: 'check', title: 'Check', instruction: handoff.steps.join(' '), x: 0, y: 0,
+      modelSettings: { model: 'docs' }, inheritedModelSettings: null },
+    { id: 'report', title: 'Report', instruction: 'Summarize the findings.', x: 0, y: 0 },
+  ],
+  edges: [{ source: 'check', target: 'report' }],
+}
+
+test('a simple task stays intact in one fresh ephemeral thread and one usage attempt', async t => {
+  const { history, threads, events, usage, run } = harness(t, {
+    title: review.title, nodes: [review.nodes[1]], edges: [],
+  })
+  const done = run()
+  await drain()
+  const [turn] = history
+  assert.equal(turn.currentNode.instruction, review.nodes[1].instruction)
+  assert.equal(turn.step, undefined)
+  assert.ok(!turn.tools.includes('graphit_handoff'))
+  assert.equal((await turn.handoff(handoff)).success, false)
+  turn.finish()
+  await done
+  assert.equal(history.length, 1)
+  assert.equal(threads.length, 1)
+  assert.ok(threads[0].ephemeral && threads[0].closed())
+  assert.equal(new Set(usage.map(event => event.attemptId)).size, 1)
+  assert.ok(usage.every(event => event.nodeId === 'report' && event.stepIndex === undefined))
+  assert.equal(usage.at(-1)?.status, 'completed')
+  assert.deepEqual(events.at(-1), { nodeId: 'report', status: 'completed', output: 'Result Report', additions: [] })
+})
+
+test('handoff refuses unapproved work and a failed source cannot start workers', async t => {
+  const { history, events, run } = harness(t, review)
+  const done = run()
+  await drain()
+  const [source] = history
+  const [guide, script] = handoff.steps
+  for (const change of [
+    { independent: false }, { summary: ' ' }, { steps: [guide] }, { steps: [guide, guide] },
+    { steps: [guide, 'install script.'] }, { steps: [guide, 'Publish the guide.'] },
+    { steps: [review.nodes[0].instruction, script] }, { model: 'other' },
+  ]) {
+    assert.equal((await source.handoff({ ...handoff, ...change })).success, false, JSON.stringify(change))
+  }
+  assert.ok((await source.handoff(handoff)).success)
+  assert.equal((await source.handoff(handoff)).success, false)
+  source.finish('failed')
+  await done
+  assert.equal(history.length, 1)
+  assert.equal(events.at(-1)?.status, 'failed')
+  assert.ok(events.every(event => !event.handoff))
+})
+
+test('handoff closes the source, runs fresh steps under the approved node and holds its dependents', async t => {
+  const canvas = structuredClone(review)
+  canvas.nodes.unshift({ id: 'scope', title: 'Scope', instruction: 'Locate entry points.', x: 0, y: 0 })
+  canvas.edges.unshift({ source: 'scope', target: 'check' })
+  const approved = structuredClone(canvas)
+  const developerSteering: string[] = []
+  const { history, threads, events, usage, activity, run } = harness(t, canvas, {
+    preferences, live: id => id === 'check' ? { developerSteering } : {},
+  })
+  const done = run('resume', [{ nodeId: 'scope', status: 'completed', output: 'Workspace paths' }])
+  await drain()
+  const [source] = history
+  developerSteering.push('Read only. Report findings here.')
+  assert.ok(source.tools.includes('graphit_handoff'))
+  assert.ok((await source.handoff(handoff)).success)
+  assert.equal(history.length, 1)
+  assert.ok(events.every(event => !event.handoff))
+  source.finish()
+  const outputs = ['Guide checked', 'Script verified']
+  for (const [index, focus] of handoff.steps.entries()) {
+    await drain()
+    assert.equal(history.length, index + 2)
+    const worker = history.at(-1)!
+    assert.deepEqual(worker.currentNode, source.currentNode)
+    assert.deepEqual(worker.graphPosition, source.graphPosition)
+    assert.deepEqual(worker.step, { focus, summary: handoff.summary })
+    assert.deepEqual(worker.developerSteering, developerSteering)
+    const parent = await worker.lookup('scope')
+    assert.equal(JSON.parse(parent.contentItems[0].text).output, 'Workspace paths')
+    assert.equal((await worker.lookup('report')).success, false)
+    assert.equal(worker.model, preferences[index].settings.model)
+    assert.ok(!worker.tools.includes('graphit_handoff'))
+    assert.equal((await worker.handoff(handoff)).success, false)
+    assert.equal(events.at(-1)?.handoff?.steps[index].status, 'running')
+    worker.finish('completed', outputs[index])
+  }
+  await drain()
+  const report = history.at(-1)!
+  assert.equal(report.currentNode.id, 'report')
+  assert.equal(report.developerSteering, undefined)
+  assert.deepEqual(report.upstream.map(parent => parent.id), ['check'])
+  for (const output of outputs) assert.ok(report.upstream[0].output.includes(output))
+  report.finish()
+  await done
+  assert.deepEqual(canvas, approved)
+  assert.equal(history.length, 4)
+  assert.equal(threads.length, history.length)
+  assert.ok(threads.every(thread => thread.ephemeral && !thread.othersOpen && thread.closed()))
+  const attempts = usage.filter(event => event.nodeId === 'check' && event.status === 'completed')
+  assert.equal(new Set(attempts.map(event => event.attemptId)).size, 3)
+  assert.deepEqual(attempts.map(a => [a.stepIndex, a.model, a.inputTokens]),
+    [[undefined, 'docs', 1], [0, 'docs', 2], [1, 'code', 3]])
+  const completed = events.find(event => event.nodeId === 'check' && event.status === 'completed')
+  assert.deepEqual(completed?.handoff?.steps, handoff.steps.map((focus, index) => ({
+    focus, status: 'completed', output: outputs[index], attemptId: attempts[index + 1].attemptId, additions: [],
+  })))
+  for (const focus of handoff.steps) {
+    assert.ok(activity.some(event => event.nodeId === 'check' && event.text.includes(focus) && event.status === 'completed'))
+  }
+  const notes = activity.filter(item => item.nodeId === 'check' && item.text.startsWith('Checking '))
+  assert.equal(new Set(notes.map(item => item.id)).size, handoff.steps.length)
+})
+
+test('a changed managed provider cannot receive the handoff or start a worker', async t => {
+  const canvas = structuredClone(review)
+  delete canvas.nodes[0].inheritedModelSettings
+  const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
+  canvas.nodes[0].modelSettings = { provider, model: 'chosen' }
+  let baseUrl = 'https://original.invalid'
+  const { history, threads, events, run } = harness(t, canvas, {
+    resolveProvider: () => ({ name: 'Test', baseUrl }),
+  })
+  const done = run()
+  await drain()
+  assert.ok((await history[0].handoff(handoff)).success)
+  baseUrl = 'https://replacement.invalid'
+  history[0].finish()
+  await drain()
+  assert.equal(threads.length, 1)
+  await done
+  const failed = events.at(-1)!
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.handoff?.steps[0].status, 'failed')
+  assert.match(failed.output!, /provider settings changed/i)
+})
+
+test('resume skips completed handoff work and preserves an explicit model on the interrupted step', async t => {
+  const canvas = structuredClone(review)
+  delete canvas.nodes[0].inheritedModelSettings
+  canvas.nodes[0].modelSettings = { model: 'chosen' }
+  canvas.nodes[0].instruction = handoff.steps.join('\n')
+  const { history, events, usage, run } = harness(t, canvas, { preferences })
+  const stop = new AbortController()
+  const done = run('run', [], stop.signal)
+  await drain()
+  assert.ok((await history[0].handoff(handoff)).success)
+  history[0].finish()
+  await drain()
+  history[1].finish('completed', 'Guide checked')
+  await drain()
+  assert.equal(history[2].step?.focus, handoff.steps[1])
+  stop.abort()
+  await done
+  const saved = structuredClone(events.at(-1)!)
+  assert.equal(saved.status, 'stopped')
+  assert.deepEqual(saved.handoff?.steps.map(step => step.status), ['completed', 'stopped'])
+  const resumed = run('resume', [saved])
+  await drain()
+  assert.equal(history[3].step?.focus, handoff.steps[1])
+  assert.ok(history.every(turn => turn.model === 'chosen'))
+  history[3].finish()
+  await drain()
+  assert.equal(history[4].currentNode.id, 'report')
+  assert.ok(history[4].upstream[0].output.includes('Guide checked'))
+  history[4].finish()
+  await resumed
+  const attempts = usage.filter(event => event.stepIndex === 1 && event.status !== 'running')
+  assert.deepEqual(attempts.map(a => a.status), ['stopped', 'completed'])
+  assert.notEqual(attempts[0].attemptId, attempts[1].attemptId)
+})
 
 test('a pending node preserves the preview but blocks run, resume and retry for the entire canvas', async t => {
   const proposal = structuredClone(graph)

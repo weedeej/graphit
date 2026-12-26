@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  forgetProvider, lastModelSettings, matchTaskSettings, rememberModelSettings, saveTaskPreferences, taskPreferences,
+  forgetProvider, lastModelSettings, matchTaskSettings, rememberModelSettings, saveTaskPreferences, settingsForStep, taskPreferences,
 } from '../src/model-preferences'
 
 class MemoryStorage {
@@ -31,6 +31,22 @@ test('matches the first literal phrase for this project and provider, retaining 
   assert.equal(matchTaskSettings('a', task, { provider: 'different' }), undefined)
   assert.equal(matchTaskSettings('b', task, custom), undefined)
   assert.equal(matchTaskSettings('a', 'C code'), undefined)
+})
+
+test('handoff steps match preferences and inherit defaults only within the source provider', () => {
+  const source = { provider: 'private', model: 'source' }
+  const defaults = { provider: 'private', model: 'default' }
+  const node = {
+    id: 'docs', title: 'Docs', instruction: 'Review the guide. Check links.', x: 0, y: 0,
+    modelSettings: source, inheritedModelSettings: defaults,
+  }
+  const rules = [{ text: 'guide', settings: standard }, { text: 'guide', settings: custom }]
+  assert.deepEqual(settingsForStep(node, 'Review the guide.', rules), custom)
+  assert.deepEqual(settingsForStep(node, 'Check links.', rules), defaults)
+  const inconsistent = { ...node, inheritedModelSettings: standard }
+  assert.deepEqual(settingsForStep(inconsistent, 'Review the guide.', rules), source)
+  assert.deepEqual(settingsForStep(inconsistent, 'Check links.', rules), source)
+  assert.equal(settingsForStep({ ...node, modelSettings: undefined }, 'Review the guide.', rules), undefined)
 })
 
 test('blank phrases and incomplete selections cannot trigger a change', () => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
-import { lastModelSettings, matchTaskSettings } from './model-preferences'
+import { lastModelSettings, matchPreference, taskPreferences } from './model-preferences'
 import { activityAfterEdit, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
   hasPending, interruptedUsage, updateUsage, type CanvasDoc, type Graph, type Library, type Progress, type PromptRequest, type RunMode,
@@ -10,6 +10,7 @@ import {
 // Keep drafts with the attempt when switching nodes or tabs.
 export type NodeProgress = Progress & {
   steerId?: string
+  pendingSteerId?: string
   composer?: ComposerState
 }
 
@@ -162,9 +163,18 @@ export function useWorkspace(initial: Library) {
   useEffect(() => window.graphit.onProgress((event, id, graph) => {
     update(id, doc => {
       const previous = doc.progress.find(p => p.nodeId === event.nodeId)
-      const result = event.status === 'running' ? event : {
-        ...event, steerId: previous?.steerId,
-        composer: previous?.composer?.error ? previous.composer : undefined,
+      const result: NodeProgress = { ...event }
+      if (previous?.status === 'running') {
+        // Drafts belong to the node. A steering ID belongs to a single live turn.
+        if (event.status === 'running' || previous.composer?.error || previous.composer?.pending) {
+          result.composer = previous.composer
+          result.pendingSteerId = previous.pendingSteerId
+        }
+        const active = event.handoff?.steps.find(step => step.status === 'running')
+        if (event.status === 'running' && (!event.handoff || (active?.attemptId &&
+          previous.handoff?.steps.some(step => step.status === 'running' && step.attemptId === active.attemptId)))) {
+          result.steerId = previous.steerId
+        }
       }
       const progress = [...doc.progress.filter(p => p.nodeId !== event.nodeId), result]
       if (!graph) return { ...doc, progress }
@@ -183,8 +193,12 @@ export function useWorkspace(initial: Library) {
   function changeComposer(id: string, turn: NodeProgress, composer: ComposerState) {
     update(id, doc => ({
       ...doc, progress: doc.progress.map(p => {
-        if (p.nodeId !== turn.nodeId || p.steerId !== turn.steerId) return p
-        return { ...p, composer: p.status === 'running' || composer.error ? composer : undefined }
+        if (p.nodeId !== turn.nodeId) return p
+        if (p.steerId !== turn.steerId && (!turn.steerId || p.pendingSteerId !== turn.steerId)) return p
+        return {
+          ...p, pendingSteerId: composer.pending ? turn.steerId : undefined,
+          composer: p.status === 'running' || composer.error ? composer : undefined,
+        }
       }),
     }))
   }
@@ -215,10 +229,11 @@ export function useWorkspace(initial: Library) {
     try {
       const { retained: progress, pending } = prepareRun(doc.graph, doc.progress, mode)
       const tasks = new Set(pending)
+      const preferences = taskPreferences(doc.projectId)
       const nodes = doc.graph.nodes.map(node => {
         if (!tasks.has(node) || (node.modelSettings && node.inheritedModelSettings === undefined)) return node
         const defaults = node.inheritedModelSettings ?? undefined
-        const matched = matchTaskSettings(doc.projectId, node.title + '\n' + node.instruction, defaults)
+        const matched = matchPreference(preferences, node.title + '\n' + node.instruction, defaults)
         if (matched) return { ...node, modelSettings: matched, inheritedModelSettings: defaults ?? null }
         if (defaults) return { ...node, modelSettings: defaults }
         if (!node.modelSettings) return node
@@ -230,7 +245,7 @@ export function useWorkspace(initial: Library) {
         ...prev, graph, progress, selection: null, showActivity: true, busy: true, stopping: false,
       }))
       warn('')
-      await window.graphit.run(graph, id, mode)
+      await window.graphit.run(graph, id, mode, preferences)
       update(id, prev => {
         const unread = new Set(prev.unread)
         if (prev.progress.every(event => event.status === 'completed')) {

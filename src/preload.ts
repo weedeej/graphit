@@ -1,10 +1,13 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type { Activity, CanvasDoc, ChatProgress, Graph, Graphit, Progress, PromptRequest, SteerTarget, UsageAttempt } from './shared'
 
-async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
-  const result = await ipcRenderer.invoke(channel, ...args)
+function unwrap<T>(result: { error?: string; value: T }): T {
   if (result.error !== undefined) throw new Error(result.error)
   return result.value
+}
+
+async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
+  return unwrap(await ipcRenderer.invoke(channel, ...args))
 }
 
 const graphit: Graphit = {
@@ -20,15 +23,26 @@ const graphit: Graphit = {
   setTabs: (tabs, activeId) => invoke('set-tabs', tabs, activeId),
   interact: canvasId => invoke('interact', canvasId),
   save: (graph, canvasId) => invoke('save', graph, canvasId),
-  run: (graph, canvasId, mode) => invoke('run', graph, canvasId, mode),
+  run: (graph, canvasId, mode, preferences) => invoke('run', graph, canvasId, mode, preferences),
   stop: (canvasId) => invoke('stop', canvasId),
   codexStatus: () => invoke('codex-status'),
   listModels: (projectId, provider) => invoke('list-models', projectId, provider),
   listProviders: () => invoke('list-providers'),
   saveProvider: input => invoke('save-provider', input),
   deleteProvider: id => invoke('delete-provider', id),
-  sendChat: (chatId, projectId, message, settings, mentions) =>
-    invoke('send-chat', chatId, projectId, message, settings, mentions),
+  async sendChat(...args) {
+    const turnId = crypto.randomUUID()
+    const channel = 'chat-finished-' + turnId
+    const finished = new Promise<void>(resolve => ipcRenderer.once(channel, () => resolve()))
+    try {
+      const result = await ipcRenderer.invoke('send-chat', turnId, ...args)
+      // Keep the turn's listeners until its last progress event has arrived.
+      await finished
+      return unwrap<string>(result)
+    } finally {
+      ipcRenderer.removeAllListeners(channel)
+    }
+  },
   closeChat: (chatId) => invoke('close-chat', chatId),
   steer: (steerId, message, mentions) => invoke('steer', steerId, message, mentions),
   onSteerReady(callback) {

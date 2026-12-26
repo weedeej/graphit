@@ -1,4 +1,5 @@
 import type { CodexAnswer, CodexPrompt } from './codex-request'
+import type { TaskPreference } from './model-preferences'
 
 export type Addition = { title: string; description: string }
 export type Mention = { id: string; nodeId?: string; start: number; end: number }
@@ -94,11 +95,25 @@ export const example: Graph = {
 export type PromptSource = { canvasId: string; chatId?: never } | { chatId: string; canvasId?: never }
 export type SteerTarget = { chatId: string } | { canvasId: string; nodeId: string }
 export type PromptRequest = PromptSource & { id: number; prompt: CodexPrompt }
+export type WorkHandoff = {
+  summary: string
+  output?: string
+  additions?: Addition[]
+  developerSteering?: string[]
+  steps: {
+    focus: string
+    status: 'pending' | Progress['status']
+    attemptId?: string
+    output?: string
+    additions?: Addition[]
+  }[]
+}
 export type Progress = {
   nodeId: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
   output?: string
   additions?: Addition[]
+  handoff?: WorkHandoff
 }
 
 export type UsageSnapshot = {
@@ -111,6 +126,7 @@ export type UsageSnapshot = {
 export type UsageAttempt = UsageSnapshot & {
   attemptId: string
   nodeId: string
+  stepIndex?: number
   status: Progress['status']
 }
 
@@ -170,14 +186,15 @@ export interface Graphit {
   setTabs(tabs: string[], activeId: string): Promise<void>
   interact?(canvasId: string): Promise<void>
   save(graph: Graph, canvasId: string): Promise<void>
-  run(graph: Graph, canvasId: string, mode: RunMode): Promise<void>
+  run(graph: Graph, canvasId: string, mode: RunMode, preferences?: TaskPreference[]): Promise<void>
   stop(canvasId: string): Promise<void>
   codexStatus(): Promise<CodexStatus>
   listModels(projectId: string, provider?: string): Promise<ModelCatalog>
   listProviders(): Promise<Provider[]>
   saveProvider(input: ProviderInput): Promise<Provider[]>
   deleteProvider(id: string): Promise<Provider[]>
-  sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[]): Promise<string>
+  sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[],
+    preferences?: TaskPreference[], defaults?: ModelSettings): Promise<string>
   closeChat(chatId: string): Promise<void>
   steer(steerId: string, message: string, mentions?: Mention[]): Promise<void>
   onSteerReady(callback: (target: SteerTarget, steerId: string) => void): () => void

@@ -1,4 +1,4 @@
-import { validModelSettings, type ModelSettings } from './shared'
+import { validModelSettings, type ModelSettings, type Step } from './shared'
 
 // A project's provider can receive private workspace context. Never inherit it in a different project.
 const prefix = 'graphit.modelSettings.'
@@ -6,7 +6,7 @@ const taskPrefix = 'graphit.taskPreferences.'
 
 export type TaskPreference = { text: string; settings: ModelSettings }
 
-function validTaskPreference(rule: unknown): rule is TaskPreference {
+export function validTaskPreference(rule: unknown): rule is TaskPreference {
   return !!rule && typeof rule === 'object' && 'text' in rule && typeof rule.text === 'string' &&
     !!rule.text.trim() && 'settings' in rule && validModelSettings(rule.settings) && !!rule.settings?.model
 }
@@ -27,10 +27,21 @@ export function saveTaskPreferences(projectId: string, rules: TaskPreference[]) 
 }
 
 export function matchTaskSettings(projectId: string, text: string, defaults?: ModelSettings) {
+  return matchPreference(taskPreferences(projectId), text, defaults)
+}
+
+export function matchPreference(preferences: TaskPreference[], text: string, defaults?: ModelSettings) {
   const task = text.toLowerCase()
-  return taskPreferences(projectId).find(rule =>
+  return preferences.find(rule =>
     rule.settings.provider === defaults?.provider && task.includes(rule.text.toLowerCase())
   )?.settings
+}
+
+export function settingsForStep(node: Step, focus: string, preferences: TaskPreference[] = []): ModelSettings | undefined {
+  if (node.modelSettings && node.inheritedModelSettings === undefined) return node.modelSettings
+  const defaults = node.inheritedModelSettings ?? undefined
+  if (node.modelSettings?.provider !== defaults?.provider) return node.modelSettings
+  return matchPreference(preferences, focus, defaults) ?? defaults
 }
 
 export function lastModelSettings(projectId: string): ModelSettings | undefined {

@@ -4,11 +4,12 @@ import { isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
 import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
+import { validateHandoff } from './handoff'
 import { activityAfterEdit, progressAfterEdit, progressForRun, settledActivity } from './plan'
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
 import {
   example, hasPending, interruptedUsage, updateUsage, type UsageAttempt, type Activity, type CanvasDoc, type Graph, type Library, type ModelSettings,
-  type Progress, type RunMode,
+  type Progress, type RunMode, type Step,
 } from './shared'
 
 function readOptional(path: string): unknown {
@@ -42,6 +43,32 @@ function createCanvas(projectId: string, graph?: Graph): CanvasDoc {
 function validTabs(ids: string[], tabs: unknown, activeId: unknown) {
   return Array.isArray(tabs) && new Set(tabs).size === tabs.length &&
     tabs.every(id => ids.includes(id)) && (tabs.length ? tabs.includes(activeId) : activeId === '')
+}
+
+function validProgress(event: Progress, node: Step | undefined, activity: Activity[]) {
+  if (!node || !['running', 'stopped', 'failed', 'completed'].includes(event.status) ||
+    (event.output !== undefined && typeof event.output !== 'string')) return false
+  const { handoff } = event
+  if (handoff === undefined) return true
+  try {
+    validateHandoff(node.instruction, handoff)
+  } catch { return false }
+  if (event.status !== 'running' && handoff.steps.some(step => step.status === 'running')) return false
+  if (event.status === 'completed' && (!event.output?.trim() ||
+    handoff.steps.some(step => step.status !== 'completed'))) return false
+  // Peer messages and model output cannot grant a resumed worker new permissions.
+  return handoff.developerSteering?.every(text => activity.some(item =>
+    item.nodeId === event.nodeId && item.kind === 'steer' && !item.sender && item.text === text)) ?? true
+}
+
+function interruptProgress(event: Progress): Progress {
+  if (event.status !== 'running') return event
+  const stopped: Progress = { ...event, status: 'stopped' }
+  if (event.handoff) stopped.handoff = {
+    ...event.handoff,
+    steps: event.handoff.steps.map(step => step.status === 'running' ? { ...step, status: 'stopped' } : step),
+  }
+  return stopped
 }
 
 // Keep all disk writes in the main process. A node's result and any generated cards
@@ -81,15 +108,14 @@ export class LibraryStore {
       if (!doc || doc.id !== id || !projects.some(p => p.id === doc.projectId) ||
         !Array.isArray(doc.progress) || !Array.isArray(doc.activity)) throw new Error('Invalid canvas at ' + path)
       checkGraph(doc.graph)
-      const tasks = new Set(doc.graph.nodes.filter(n => !n.additionOf && !n.rejected).map(n => n.id))
+      const tasks = new Map(doc.graph.nodes.filter(n => !n.additionOf && !n.rejected).map(n => [n.id, n]))
       if ((hasPending(doc.graph) && (doc.progress.length || doc.activity.length)) ||
         (doc.usageAttempts !== undefined && (!Array.isArray(doc.usageAttempts) ||
           !doc.usageAttempts.every(a => typeof a?.attemptId === 'string' && typeof a.nodeId === 'string' &&
+            (a.stepIndex === undefined || (Number.isSafeInteger(a.stepIndex) && a.stepIndex >= 0)) &&
             ['running', 'stopped', 'failed', 'completed'].includes(a.status)))) ||
-        !doc.progress.every(p => tasks.has(p?.nodeId) &&
-          ['running', 'stopped', 'failed', 'completed'].includes(p.status) &&
-          (p.output === undefined || typeof p.output === 'string')) ||
-        !doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string')) {
+        !doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string') ||
+        !doc.progress.every(p => validProgress(p, tasks.get(p?.nodeId), doc.activity))) {
         throw new Error('Invalid checkpoint at ' + path)
       }
       // Older canvases have only a file timestamp. Read it before recovering interrupted runs.
@@ -223,11 +249,19 @@ export class LibraryStore {
 
   activity(id: string, event: Activity) {
     // Deltas are transient until the next checkpoint. Avoid writing per token.
-    const { activity } = this.canvas(id)
+    const { activity, progress } = this.canvas(id)
     const item = { ...event, id: (this.activityPrefixes.get(id) ?? '') + event.id }
     const index = activity.findLastIndex(a => a.nodeId === item.nodeId && a.id === item.id)
     if (index < 0) activity.push(item)
     else activity[index] = item
+    // Confirmed user guidance must survive a close before this step returns.
+    if (index < 0 && item.kind === 'steer' && !item.sender) {
+      const running = progress.find(p => p.nodeId === item.nodeId && p.status === 'running')
+      if (running?.handoff) {
+        const developerSteering = [...(running.handoff.developerSteering ?? []), item.text]
+        this.checkpoint(id, { ...running, handoff: { ...running.handoff, developerSteering } })
+      }
+    }
     return item
   }
 
@@ -252,7 +286,7 @@ export class LibraryStore {
     this.write({
       ...canvas,
       usageAttempts: interruptedUsage(canvas.usageAttempts),
-      progress: canvas.progress.map(p => p.status === 'running' ? { ...p, status: 'stopped' } : p),
+      progress: canvas.progress.map(interruptProgress),
       activity: settledActivity(canvas.activity),
     }, canvas)
   }

@@ -133,6 +133,9 @@ export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode) {
       if (!node.instruction.trim()) {
         throw new Error('Add instructions to ' + (node.title.trim() || 'the untitled node') + ' before running.')
       }
+      // Resume schedules unfinished steps, retaining the last checkpoint even
+      // if the run stops before this ready task starts again.
+      if (mode === 'resume' && ready && event?.handoff) retained.push(event)
       pending.push(node)
     }
   }

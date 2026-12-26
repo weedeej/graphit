@@ -8,11 +8,11 @@ import { Status } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
 import { interactionTime, minute } from './interaction-time'
-import { lastModelSettings, matchTaskSettings } from './model-preferences'
+import { lastModelSettings, matchPreference, taskPreferences } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { ActivityEntry } from './panels'
 import { ProviderSettings } from './provider-settings'
-import { canvasName, hasPending, type Activity, type Project, type UsageAttempt } from './shared'
+import { canvasName, hasPending, updateUsage, type Activity, type Project, type UsageAttempt } from './shared'
 import { message, type Document, type Workspace } from './workspace'
 
 export function folderName(folder: string) {
@@ -66,7 +66,7 @@ export function useChats() {
 }
 
 type ChatTurn = {
-  usage?: UsageAttempt
+  usageAttempts?: UsageAttempt[]
   text: string
   activity: Omit<Activity, 'nodeId'>[]
   steerId?: string
@@ -89,6 +89,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
   const [turns, setTurns] = useState<ChatTurn[]>([])
   const [composer, setComposer] = useState<ComposerState>()
   const [modelSettings, setModelSettings] = useState(() => lastModelSettings(project.id))
+  const defaults = useRef(modelSettings)
   const [manual, setManual] = useState(false)
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
@@ -136,7 +137,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
       if (chatId !== id) return
       if (event.kind === 'steer' && !event.sender) follow.current = true
       update(turn => {
-        if (event.kind === 'usage') return { ...turn, usage: event.attempt }
+        if (event.kind === 'usage') return { ...turn, usageAttempts: updateUsage(turn.usageAttempts, event.attempt) }
         if (event.kind === 'answer') return { ...turn, reply: event.text }
         if (event.kind === 'commentary' && !event.text) {
           return { ...turn, activity: turn.activity.filter(item => item.id !== event.id) }
@@ -147,9 +148,11 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
       })
     })
     try {
-      const matched = !index && !manual ? matchTaskSettings(project.id, text, modelSettings) : undefined
+      const preferences = manual ? undefined : taskPreferences(project.id)
+      const matched = !index && preferences ? matchPreference(preferences, text, modelSettings) : undefined
       if (matched) setModelSettings(matched)
-      const reply = await window.graphit.sendChat(id, project.id, draft.text, matched ?? modelSettings, draft.mentions)
+      const reply = await window.graphit.sendChat(id, project.id, draft.text, matched ?? modelSettings, draft.mentions,
+        preferences, defaults.current)
       update(turn => ({ ...turn, reply, status: 'completed' }))
     } catch (e) {
       const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)
@@ -168,6 +171,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
         {visible && <ModelSettingsButton projectId={project.id} value={modelSettings}
           onChange={value => {
             setManual(!!value)
+            defaults.current = undefined
             setModelSettings(value)
           }} disabled={waiting} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>

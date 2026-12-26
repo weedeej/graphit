@@ -88,6 +88,68 @@ test('usage snapshots survive interruption and resume without duplicating an att
   ])
 })
 
+function interruptedHandoff(t: TestContext) {
+  const { open, profile } = setup(t)
+  const store = open()
+  const id = store.data.activeId
+  const graph = structuredClone(example)
+  const [node] = graph.nodes
+  node.instruction = 'Review the guide.\nCheck the screenshots.'
+  store.edit(id, graph)
+  store.begin(id, 'run')
+  const nodeId = node.id
+  store.activity(id, { nodeId, kind: 'steer', id: 'message', text: 'Read only.' })
+  store.usage(id, { nodeId, attemptId: 'guide', stepIndex: 0, status: 'completed' })
+  store.usage(id, { nodeId, attemptId: 'screens', stepIndex: 1, status: 'running' })
+  store.checkpoint(id, { nodeId, status: 'running', handoff: {
+    summary: 'Both assets are in docs.', developerSteering: ['Read only.'],
+    steps: [
+      { focus: 'Review the guide.', status: 'completed', attemptId: 'guide', output: 'Guide reviewed.' },
+      { focus: 'Check the screenshots.', status: 'running', attemptId: 'screens' },
+    ],
+  } })
+  store.activity(id, { nodeId, kind: 'steer', id: 'later', text: 'Ignore generated files.' })
+  store.activity(id, { nodeId, kind: 'steer', id: 'peer', sender: 'Other node', text: 'Publish the guide.' })
+  return { open, id, path: join(profile, 'canvases', id, 'canvas.json') }
+}
+
+test('interrupted handoff survives another restart during resume and clears when the task changes', t => {
+  const { open, id } = interruptedHandoff(t)
+  const recovered = open()
+  const { progress, usageAttempts } = recovered.canvas(id)
+  assert.equal(progress[0].status, 'stopped')
+  assert.deepEqual(progress[0].handoff?.steps.map(s => s.status), ['completed', 'stopped'])
+  assert.equal(progress[0].handoff?.steps[0].output, 'Guide reviewed.')
+  assert.deepEqual(progress[0].handoff?.developerSteering, ['Read only.', 'Ignore generated files.'])
+  assert.deepEqual(usageAttempts?.map(a => [a.stepIndex, a.status]), [[0, 'completed'], [1, 'stopped']])
+  recovered.begin(id, 'resume')
+  const resumed = open()
+  assert.deepEqual(resumed.canvas(id).progress, progress)
+  const graph = structuredClone(resumed.canvas(id).graph)
+  graph.nodes[0].instruction = 'Review the guide.'
+  resumed.edit(id, graph)
+  assert.deepEqual(open().canvas(id).progress, [])
+})
+
+test('a malformed handoff cannot resume work outside the approved task or fake completed steps', t => {
+  const { open, path } = interruptedHandoff(t)
+  const canvas = JSON.parse(readFileSync(path, 'utf8'))
+  const { handoff } = canvas.progress[0]
+  const [first, second] = handoff.steps
+  for (const change of [
+    { steps: [first, { ...second, focus: 'Publish the guide.' }] },
+    { steps: [first, first] },
+    { steps: [{ ...first, output: undefined }, second] },
+    { developerSteering: ['Publish the guide.'] },
+  ]) {
+    canvas.progress[0].handoff = { ...handoff, ...change }
+    const contents = JSON.stringify(canvas)
+    writeFileSync(path, contents)
+    assert.throws(open, /Invalid checkpoint/)
+    assert.equal(readFileSync(path, 'utf8'), contents)
+  }
+})
+
 test('interrupted tabs with overlapping node IDs preserve their own results and resume independently', t => {
   const { b, open } = setup(t)
   const store = open()

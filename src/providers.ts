@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { validateHeaderName, validateHeaderValue } from 'node:http'
 import { join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { saveJson } from './graph-store'
 import { isManagedProvider, type ModelCatalog, type Provider, type ProviderInput } from './shared'
 
@@ -13,6 +14,20 @@ type StoredProvider = Omit<Provider, 'hasApiKey' | 'headerNames'> & {
 }
 export type ResolveProvider = (id: string) => {
   name: string; baseUrl: string; model?: string; apiKey?: string; headers?: Record<string, string>
+}
+
+// A fresh thread must not send earlier work to a changed endpoint or account.
+export function boundProvider(resolve?: ResolveProvider): ResolveProvider | undefined {
+  if (!resolve) return
+  let initial: { id: string; provider: ReturnType<ResolveProvider> } | undefined
+  return id => {
+    const provider = resolve(id)
+    initial ??= { id, provider }
+    if (id !== initial.id || !isDeepStrictEqual(initial.provider, provider)) {
+      throw new Error('Provider settings changed. Start a new task or Quick Chat to use the updated provider.')
+    }
+    return provider
+  }
 }
 
 function required(value: unknown, field: string) {

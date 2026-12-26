@@ -31,12 +31,16 @@ Tasks along a single path run in order. If **Plan** connects to both **Write cod
 
 Parallel tasks share a project folder. Codex receives context about peer tasks, but simultaneous edits to the same files can conflict. Connect tasks in sequence if one depends on the other's changes.
 
+Simple tasks and closely related work stay in one thread. When a short summary can prevent repeated exploration, Codex can hand off independent remaining steps quoted from your instructions. The original thread ends before Graphit starts each step in a fresh thread with the node's permissions. An explicit model choice applies to every step. Otherwise Graphit matches your project preferences to each step. Inspect activity and results under the same node. The canvas and its connections stay unchanged.
+
+Quick Chat uses the same handoff process in a temporary chat. After a handoff, your next message starts a fresh thread with the previous request, confirmed guidance and combined reply for context. Select any needed canvas references again.
+
 ## Stop, retry and resume
 
 **Stop** interrupts active tasks. Closing Graphit also interrupts them. Completed results survive reopening, and neither action undoes file changes. If a task fails, Graphit stops starting new tasks while branches already in progress can finish.
 
-- **Resume** reuses completed checkpoints and runs unfinished tasks. An interrupted task starts again from its beginning, so check any partial edits before resuming.
-- **Retry node** reruns just the selected task using its upstream results. Graphit clears results that depended on the previous attempt. Use **Resume** to continue downstream.
+- **Resume** reuses completed tasks and completed steps within a handoff. Unfinished steps restart from the beginning, as do interrupted tasks without a handoff. Check partial edits before resuming.
+- **Retry node** reruns the entire selected task using its upstream results. Graphit clears results that depended on the previous attempt. Use **Resume** to continue downstream.
 - **Run** starts a fresh execution from Start.
 
 Editing a task's title, instructions, model settings or reachable inputs clears its checkpoint and affected downstream results. Moving cards or renaming the canvas preserves checkpoints. Each node keeps its activity log when you edit or rerun it.

@@ -10,6 +10,8 @@ import {
 import type { Activity, Edge, Graph, Progress, Step } from './shared'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import type { BuildDecision } from './build-needs'
+import { selectCardDetail } from './card-detail'
+import './card-detail.css'
 import { connectionStatuses, ConnectionStatus, type WireStatus } from './connection-status'
 import { dependencyTrace } from './dependency-trace'
 import './dependency-trace.css'
@@ -52,6 +54,7 @@ function taskTitle(step: Step, start: boolean) {
 }
 
 function Task({ data: { step, start, number, blockedReason, event, waiting, dismiss, activity, maxHeight }, isConnectable }: NodeProps<TaskNode>) {
+  const detail = useStore(selectCardDetail)
   const addition = !!step.additionOf
   const title = taskTitle(step, start)
   const disconnected = !addition && !step.rejected && number === undefined
@@ -61,6 +64,7 @@ function Task({ data: { step, start, number, blockedReason, event, waiting, dism
   const style = { minHeight: height, maxHeight, '--task-height': height + 'px' }
   return (
     <article
+      data-detail={detail}
       className={['task', state, start && 'start', disconnected && 'disconnected',
         dismiss && 'unread', maxHeight && maxHeight <= stackSpacing && 'compact'].filter(Boolean).join(' ')}
       style={style}
@@ -75,7 +79,7 @@ function Task({ data: { step, start, number, blockedReason, event, waiting, dism
             {disconnected ? <Unlink2 aria-label={disconnected} /> : startTitle ? <Play fill="currentColor" /> : number}
           </span>
         )}
-        <h2>{title}</h2>
+        <h2 title={title}>{title}</h2>
         {!addition && !disconnected && !step.pending && <Status event={event} rejected={step.rejected} waiting={waiting} />}
       </div>
       {step.instruction && <p>{step.instruction}</p>}

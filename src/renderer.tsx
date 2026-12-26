@@ -13,9 +13,9 @@ import { Canvas, sameEdge, Status, type Selection } from './canvas'
 import { CodexPromptForm } from './codex-dialog'
 import { projectName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
-import { runOrder, startNodeId } from './plan'
+import { progressAfterEdit, runOrder, startNodeId } from './plan'
 import { SelectionSteering } from './selection-steering'
-import { canvasName, example, hasPending, type Graph, type Project, type RunMode, type Step } from './shared'
+import { canvasName, example, hasPending, type Graph, type Progress, type Project, type RunMode, type Step } from './shared'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
 
 type EditorProps = {
@@ -30,6 +30,31 @@ type EditorProps = {
 // Ignore repeat clicks in that gesture while allowing keyboard activation.
 function singleClick(action: () => void) {
   return (event: MouseEvent) => { if (event.detail <= 1) action() }
+}
+
+// The scheduler can be working on a child before it has a node result. Use
+// this status only for the header, leaving the inspector and checkpoints alone.
+function handoffProgress({ graph, run, busy }: Document, results: ReadonlyMap<string, Progress>): Progress | undefined {
+  if (!run?.buildDecisions) return
+  const completed = (id: string) => results.get(id)?.status === 'completed'
+  if (run.status === 'stopped') {
+    // Stop clears decisions. Only link a still-valid consumer whose parents finished.
+    const consumers = new Set(run.graph.nodes.filter(n => n.needs?.some(need => need.kind !== 'source')).map(n => n.id))
+    const stopped = (run.nodes ?? []).filter(({ nodeId, parents, status }) =>
+      status !== 'stale' && consumers.has(nodeId) && !results.has(nodeId) && parents.every(completed) &&
+      (typeof run.mode !== 'object' || run.mode.retry === nodeId))
+    return progressAfterEdit(run.graph, graph, stopped.map(({ nodeId }) => ({ nodeId, status: 'stopped' })))[0]
+  }
+  if (busy && run.status === 'running') {
+    const active = run.buildDecisions.find(d => d.state === 'building' || d.state === 'restarting' || d.state === 'confirmed')
+    if (active) return { nodeId: active.childId, status: 'running' }
+  }
+  const failure = run.buildDecisions.find(d => d.state === 'failed')
+  if (failure) return { nodeId: failure.childId, status: 'failed', output: failure.reason }
+  if (busy && run.status === 'running') {
+    const checking = run.buildDecisions.find(d => d.state !== 'satisfied' && d.need.producerIds.every(completed))
+    if (checking) return { nodeId: checking.childId, status: 'running' }
+  }
 }
 
 function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
@@ -51,7 +76,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
   const waiting = (nodeId: string) => prompts.some(request => request.nodeId === nodeId)
   const current = progress.find(p => waiting(p.nodeId)) ?? progress.find(p => p.status === 'running') ?? progress.find(p => p.status === 'failed')
-    ?? progress.find(p => p.status === 'stopped') ?? progress.at(-1)
+    ?? progress.find(p => p.status === 'stopped') ?? handoffProgress(doc, results) ?? progress.at(-1)
   const title = canvasName(doc, workspace.documents)
   const activityOpen = doc.showActivity && !selected
   const select = useCallback((next: Selection) => {

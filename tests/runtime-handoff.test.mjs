@@ -27,26 +27,42 @@ const graph = {
 graph.nodes[1].needs = [
   { kind: 'runtime', producerIds: ['start'], target: 'graphit_canvas_progress', reason: 'Read progress.' },
 ]
+graph.nodes[2].needs = [{ kind: 'source', producerIds: ['start'], reason: 'Read the prepared source.' }]
 
 // This is the only provider. Record which runtime actually launched each turn.
 function appServer() {
+  const fs = require('node:fs')
   const send = packet => console.log(JSON.stringify(packet))
   const threadId = String(process.pid)
-  const turnId = 'turn'
-  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
-    const { method, id, params } = JSON.parse(line)
-    if (id === undefined) return
-    if (method === 'thread/start') return send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
-    if (method !== 'turn/start') return send({ id, result: {} })
-    const { currentNode, buildDecisions, graphit_preview, graphit_export } = JSON.parse(params.input[0].text)
-    const runtime = process.env.GRAPHIT_FIXTURE_RUNTIME
-    const record = { node: currentNode.id, runtime, buildDecisions, graphit_preview, graphit_export }
-    require('node:fs').appendFileSync(process.env.GRAPHIT_FIXTURE_LOG, JSON.stringify(record) + '\n')
-    send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
-    const text = JSON.stringify({ status: 'completed', output: currentNode.id + ' on ' + runtime, additions: [] })
+  let turnId, turns = 0
+  function finish(text) {
     const item = { type: 'agentMessage', id: 'answer', phase: 'final_answer', text }
     send({ method: 'item/completed', params: { threadId, turnId, item } })
     send({ method: 'turn/completed', params: { threadId, turnId, turn: { id: turnId, status: 'completed' } } })
+  }
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const { method, id, params, result } = JSON.parse(line)
+    if (id === undefined) return
+    if (id === 'progress') return finish(result.contentItems[0].text)
+    if (method === 'thread/start') return send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
+    if (method !== 'turn/start') return send({ id, result: {} })
+    turnId = String(++turns)
+    send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
+    if (!params.outputSchema) {
+      // Quick Chat observes the mentioned canvas even when D cannot start.
+      return send({ id: 'progress', method: 'item/tool/call', params: {
+        threadId, turnId, callId: 'progress', tool: 'graphit_canvas_progress', arguments: { canvasId: 'handoff' },
+      } })
+    }
+    const { currentNode, buildDecisions, graphit_preview, graphit_export } = JSON.parse(params.input[0].text)
+    const runtime = process.env.GRAPHIT_FIXTURE_RUNTIME
+    const record = { node: currentNode.id, runtime, buildDecisions, graphit_preview, graphit_export }
+    fs.appendFileSync(process.env.GRAPHIT_FIXTURE_LOG, JSON.stringify(record) + '\n')
+    if (currentNode.id === 'C') {
+      const lock = new Int32Array(new SharedArrayBuffer(4))
+      while (!fs.existsSync(process.env.GRAPHIT_FIXTURE_GATE + '.parents')) Atomics.wait(lock, 0, 0, 25)
+    }
+    finish(JSON.stringify({ status: 'completed', output: currentNode.id + ' on ' + runtime, additions: [] }))
   })
 }
 
@@ -117,6 +133,7 @@ test('a join switches only the dependent task and respects Stop and failed start
   let gate, app
   t.after(async () => {
     if (app) {
+      writeFileSync(gate + '.parents', 'finish')
       writeFileSync(gate, 'finish')
       await app.close()
     }
@@ -149,7 +166,38 @@ test('a join switches only the dependent task and respects Stop and failed start
   const replacementBuild = canvas => canvas.run.buildDecisions.find(d => d.childId === 'D').build
   const updates = () => page.evaluate(() => window.updates)
   const ended = () => page.waitForFunction(() => window.ended)
-  const restarting = page.getByRole('img', { name: 'Restarting for Check result' })
+  const markers = page.getByRole('img', { name: /^(Build|Restart|Runtime)/ })
+  const publicDecisions = decisions => decisions.map(({ build, ...decision }) => decision)
+  async function checkHeader(status, text, target = 'Check result') {
+    const control = page.getByRole('button').filter({ hasText: text, has: page.getByTitle(status, { exact: true }) })
+    await control.click()
+    const inspector = page.getByRole('complementary', { name: 'Node' })
+    assert.equal(await inspector.getByLabel('Title', { exact: true }).inputValue(), target)
+    if (target === 'Check result') {
+      assert.equal(await inspector.getByRole('button', { name: 'Retry node' }).count(), 0)
+      assert.equal(await inspector.getByRole('heading', { name: /Running|Output|Error|Stopped/ }).count(), 0)
+    }
+    await inspector.getByRole('button', { name: 'Close', exact: true }).click()
+  }
+  async function checkStatus(run, label, state) {
+    const reply = await page.evaluate(({ id, title }) => {
+      const message = '@' + title
+      return window.graphit.sendChat('observer', 'test', message, undefined, [{ id, start: 0, end: message.length }])
+    }, { id, title: graph.title })
+    const live = JSON.parse(reply)
+    assert.equal(live.canvasId, id)
+    assert.deepEqual(live.buildDecisions ?? [], publicDecisions(run.buildDecisions))
+    assert.deepEqual((await updates()).at(-1).buildDecisions, run.buildDecisions)
+    if (label) {
+      const marker = page.getByRole('img', { name: label + ' for Check result', exact: true })
+      await button('Activity').hover()
+      await marker.hover()
+      const { reason } = run.buildDecisions.find(d => d.childId === 'D')
+      await page.getByRole('tooltip').getByText(reason, { exact: true }).waitFor()
+      assert.equal(await markers.count(), 1)
+    } else await markers.waitFor({ state: 'hidden' })
+    await screenshots(state)
+  }
   async function screenshots(state) {
     if (!process.env.GRAPHIT_TEST_SCREENSHOTS) return
     for (const colorScheme of ['light', 'dark']) {
@@ -160,12 +208,27 @@ test('a join switches only the dependent task and respects Stop and failed start
   }
   await button('Run').waitFor()
   await page.evaluate(() => {
+    window.nodes = {}
+    window.graphit.onProgress(event => { window.nodes[event.nodeId] = event.status })
     window.graphit.onBuildDecisions(update => window.updates.push(update))
     window.graphit.onRunEnded(() => { window.ended = true })
   })
-  async function begin(action) {
+  async function begin(action, inspectParents = false) {
     await page.evaluate(() => { window.ended = false; window.updates = [] })
     await button(action).click()
+    if (inspectParents) {
+      await page.waitForFunction(() => window.nodes.A === 'completed' && window.nodes.B === 'completed' &&
+        window.nodes.C === 'running')
+      const { run } = json(path)
+      const expected = publicDecisions(run.buildDecisions)
+      assert.deepEqual(expected.filter(d => d.childId === 'D').map(d => [d.need, d.state]),
+        needs.map(need => [need, 'anticipated']))
+      assert.deepEqual(expected.filter(d => d.childId === 'B').map(d => [d.need, d.state]),
+        [[graph.nodes[2].needs[0], 'satisfied']])
+      await checkStatus(run, 'Restart anticipated', 'anticipated')
+      await checkHeader('In progress', '3 / 5', 'Producer C')
+      writeFileSync(gate + '.parents', 'continue')
+    }
     await page.waitForFunction(() => window.ended || window.updates.some(u =>
       u.buildDecisions.some(d => d.state === 'restarting')))
     const saved = json(path)
@@ -180,13 +243,16 @@ test('a join switches only the dependent task and respects Stop and failed start
     return saved
   }
 
-  const first = await begin('Run')
+  const first = await begin('Run', true)
+  const expected = publicDecisions((await updates())[0].buildDecisions)
+  assert.deepEqual(turns().map(t => t.node).sort(), [...producers, 'start'])
+  for (const { node, buildDecisions } of turns()) {
+    assert.deepEqual(buildDecisions, expected.filter(d => d.childId === node || d.need.producerIds.includes(node)))
+  }
   await t.waitFor(() => assert.ok(existsSync(gate + '.starts')))
   if (process.env.GRAPHIT_TEST_KEEP && !existsSync(cache)) cpSync(builds, cache, { recursive: true })
-  await restarting.waitFor()
-  await restarting.hover()
-  await page.getByRole('tooltip').getByText(first.run.buildDecisions.find(d => d.childId === 'D').reason).waitFor()
-  await screenshots('restarting')
+  await checkStatus(first.run, 'Restarting', 'restarting')
+  await checkHeader('In progress', '4 / 5')
   writeFileSync(gate, 'continue')
   await ended()
   const completed = json(path)
@@ -207,15 +273,24 @@ test('a join switches only the dependent task and respects Stop and failed start
   assert.ok(turns().filter(turn => turn.node !== 'D').every(turn =>
     !('graphit_preview' in turn) && !('graphit_export' in turn)))
   assert.deepEqual(child.buildDecisions.map(d => [d.need, d.state]), needs.map(need => [need, 'satisfied']))
-  await restarting.waitFor({ state: 'hidden' })
-  await screenshots('completed')
+  assert.deepEqual(child.buildDecisions, publicDecisions(completed.run.buildDecisions.filter(d => d.childId === 'D')))
+  await checkStatus(completed.run, undefined, 'completed')
 
   unlinkSync(gate)
   const retry = await begin('Run')
   await t.waitFor(() => assert.equal(readFileSync(gate + '.starts', 'utf8'), 'started\nstarted\n'))
+  assert.deepEqual(replacementBuild(retry), replacementBuild(first))
+  assert.ok(!(await updates()).some(update => update.buildDecisions.some(d => d.state === 'building')))
+  await checkStatus(retry.run, 'Restarting', 'reuse')
+  await checkHeader('In progress', '4 / 5')
+  const beforeStop = turns()
   await button('Stop').click()
   await ended()
   assert.equal(json(path).run.status, 'stopped')
+  assert.deepEqual(json(path).run.buildDecisions, [])
+  await checkStatus(json(path).run, undefined, 'stopped')
+  await checkHeader('Stopped', 'Stopped')
+  assert.deepEqual(turns(), beforeStop)
   assert.deepEqual(checkpoints(json(path)), checkpoints(retry))
   const resumed = await begin('Resume')
   assert.equal(resumed.run.id, retry.run.id)
@@ -227,6 +302,9 @@ test('a join switches only the dependent task and respects Stop and failed start
   assert.equal(failed.run.status, 'interrupted')
   assert.equal(failed.run.nodes.find(n => n.nodeId === 'D').status, 'waiting')
   assert.ok(failed.run.buildDecisions.some(d => d.childId === 'D' && d.state === 'failed'))
+  await checkStatus(failed.run, 'Runtime failed', 'failed')
+  await checkHeader('Failed', 'Failed')
+  assert.deepEqual(turns(), beforeStop)
   assert.deepEqual(checkpoints(failed), checkpoints(retry))
   assert.deepEqual(failed.usageAttempts, retry.usageAttempts)
   assert.equal(turns().filter(turn => turn.node === 'D').length, 1)
@@ -247,4 +325,6 @@ test('a join switches only the dependent task and respects Stop and failed start
   assert.deepEqual(checkpoints(restored).filter(parent), checkpoints(retry))
   assert.deepEqual(restored.usageAttempts.filter(parent), retry.usageAttempts.filter(parent))
   assert.deepEqual(turns(), [...previousTurns, child])
+  await checkStatus(restored.run, undefined, 'restored')
+  await page.evaluate(() => window.graphit.closeChat('observer'))
 })

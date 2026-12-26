@@ -1,3 +1,5 @@
+.result-with-thumbnail { display: flex; gap: 11px; }
+.result-with-thumbnail > .output { flex: 1; min-width: 0; }
 .result-tools {
   display: flex;
   align-items: center;

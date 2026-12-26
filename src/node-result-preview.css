@@ -1,10 +1,14 @@
 .node-result-preview {
+  display: flex;
+  gap: 11px;
   margin-top: 11px;
   padding-top: 11px;
   border-top: 1px solid var(--outline);
   pointer-events: none;
 }
 .node-result-preview .agent-reply {
+  flex: 1;
+  min-width: 0;
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;

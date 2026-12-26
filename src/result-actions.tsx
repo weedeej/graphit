@@ -5,6 +5,7 @@ import { previewChoices } from './preview-choices'
 import type { PassageNote, ResultEvidence, ResultNote } from './result-evidence'
 import { ResultPreview, type PreviewChoice } from './result-preview'
 import type { ResultSource } from './result-source'
+import { ResultThumbnail } from './result-thumbnail'
 import { selectionSensitivity, useSelectionSteering } from './selection-steering'
 import { message } from './workspace'
 import './result-actions.css'
@@ -13,6 +14,8 @@ type ResultProps = { projectId: string; source: string; text: string; draftKey?:
 type OutputProps = ResultProps & {
   extraAction?: (result: ResultProps & { passage: () => string; disabled: boolean }) => ReactNode
   failed?: boolean
+  showThumbnail?: boolean
+  onThumbnailReady?: () => void
   plain?: boolean
   notes?: ResultNote[]
   saveNotes: (notes: ResultNote[]) => Promise<void>
@@ -317,11 +320,19 @@ function ResultBody(props: OutputProps) {
     setTargets(previews)
   }
 
+  const reply = (
+    <div className={className ? 'output ' + className : 'output'} ref={output} role={failed ? 'alert' : undefined}>
+      {plain ? text : <AgentReply text={text} />}
+    </div>
+  )
   return (
     <div className="result-output" role="group" aria-label="Result">
-      <div className={className ? 'output ' + className : 'output'} ref={output} role={failed ? 'alert' : undefined}>
-        {plain ? text : <AgentReply text={text} />}
-      </div>
+      {props.showThumbnail && previews.length > 0 ? (
+        <div className="result-with-thumbnail">
+          {reply}
+          <ResultThumbnail projectId={projectId} choices={previews} onReady={props.onThumbnailReady} />
+        </div>
+      ) : reply}
       <div className="result-tools" onMouseDown={event => event.preventDefault()}>
         <Action label="Select output" onClick={() => selectText(output.current!)}><TextSelect /></Action>
         <Action label={toggle} onClick={() => setPlain(!plain)}>{plain ? <BookOpen /> : <FileText />}</Action>

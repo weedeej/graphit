@@ -1,11 +1,16 @@
 import MarkdownIt from 'markdown-it'
 import type { PreviewChoice } from './result-preview'
+import type { PreviewContent } from './result-source'
 
 const markdown = new MarkdownIt({ html: false })
 const documentStart = /^\s*(?:<!doctype\s+html\b|<html(?:\s|>))/i
 
+export async function loadPreviewChoice(projectId: string, { source, html }: PreviewChoice): Promise<PreviewContent> {
+  return html === undefined ? window.graphit.openResultPreview(projectId, source) : { kind: 'html', html }
+}
+
 // Discover candidates from the reply only. The project file loader checks
-// containment and reads the chosen file when the developer opens the preview.
+// containment before reading a chosen file.
 export function previewChoices(text: string): PreviewChoice[] {
   if (documentStart.test(text)) return [{ source: 'HTML 1', html: text }]
   if (!/\.(?:html?|png|jpe?g|webp)\b|\x60{3}|~{3}/i.test(text)) return []

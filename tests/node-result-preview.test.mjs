@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 
-test('a compact formatted preview tracks only the current completed result', async t => {
+async function openPreview(t) {
   const { outputFiles } = await build({
     bundle: true, write: false, outdir: '.', jsx: 'automatic',
     stdin: {
@@ -16,7 +16,8 @@ test('a compact formatted preview tracks only the current completed result', asy
         import { NodeResultPreview } from './node-result-preview'
 
         const root = createRoot(document.querySelector('section'))
-        window.show = event => flushSync(() => root.render(<NodeResultPreview event={event} />))
+        window.show = ({ projectId, event }) => flushSync(() =>
+          root.render(<NodeResultPreview projectId={projectId} event={event} />))
       `,
     },
   })
@@ -27,7 +28,13 @@ test('a compact formatted preview tracks only the current completed result', asy
   await page.addStyleTag({ content: outputFiles.find(file => file.path.endsWith('.css')).text })
   await page.addScriptTag({ content: outputFiles.find(file => file.path.endsWith('.js')).text })
   const preview = page.locator('section')
-  const show = event => page.evaluate(event => window.show(event), event)
+  const show = (event, projectId = 'site') => page.evaluate(props => window.show(props), { event, projectId })
+  const afterPaint = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  return { page, preview, show, afterPaint }
+}
+
+test('a compact formatted preview tracks only the current completed result', async t => {
+  const { preview, show } = await openPreview(t)
   const height = () => preview.evaluate(element => element.scrollHeight)
 
   const output = '**Report** saved to `report.md`.\n\n' + 'Additional detail.\n\n'.repeat(20)
@@ -59,4 +66,100 @@ test('a compact formatted preview tracks only the current completed result', asy
   assert.equal(await height(), 0)
   await show({ ...done, output: 'Revised report' })
   assert.equal(await preview.innerText(), 'Revised report')
+})
+
+test('project screenshots display only for the current result and fall back to formatted text', async t => {
+  const { page, preview, show, afterPaint } = await openPreview(t)
+  await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.getContext('2d').fillRect(0, 0, canvas.width, canvas.height)
+    window.graphit = {
+      async openResultPreview(project, source) {
+        if (source === 'broken.jpg') return { kind: 'image', url: 'data:image/jpeg;base64,/9j//9k=' }
+        if (project !== 'site' || source !== 'assets/my%20view.png') throw new Error('Unavailable')
+        return { kind: 'image', url: canvas.toDataURL() }
+      },
+    }
+  })
+  const done = { nodeId: 'design', status: 'completed', output: '**Saved** ![View](<assets/my view.png>)' }
+  await show(done)
+  const image = preview.locator('img')
+  await image.waitFor()
+  await image.evaluate(image => image.decode())
+
+  await show(done, 'another-project')
+  await image.waitFor({ state: 'hidden' })
+  assert.equal(await preview.locator('strong').innerText(), 'Saved')
+  assert.match(await preview.innerText(), /View/)
+  assert.equal(await preview.getByRole('alert').count(), 0)
+
+  await show({ ...done, output: '**Design** in `layout.svg`' })
+  assert.equal(await preview.innerText(), 'Design in layout.svg')
+  assert.equal(await preview.locator('iframe, img').count(), 0)
+
+  await show({ ...done, output: '**Draft** `broken.jpg`' })
+  await afterPaint()
+  assert.equal(await preview.innerText(), 'Draft broken.jpg')
+  assert.equal(await image.isVisible(), false)
+
+  await show({ ...done, output: '`broken.jpg` and ' + done.output })
+  await image.waitFor()
+  await image.evaluate(image => image.decode())
+})
+
+test('project and inline interface thumbnails isolate markup, scripts, styles and remote resources', async t => {
+  const { page, preview, show } = await openPreview(t)
+  const requests = []
+  await page.route('https://preview.invalid/**', route => {
+    requests.push(route.request().url())
+    return route.abort()
+  })
+  const html = label => `<style>section { display: none }</style><button id="buy">${label}</button>
+    <script>document.getElementById('buy').textContent='Executed'</script>
+    <img src="https://preview.invalid/tracker.png" onerror="document.getElementById('buy').textContent='Failed'">`
+  await page.evaluate(html => {
+    window.graphit = {
+      async openResultPreview(project, source) {
+        if (project !== 'site' || source !== 'shop.html') throw new Error('Unavailable')
+        return { kind: 'html', html }
+      },
+    }
+  }, html('Checkout'))
+
+  const done = { nodeId: 'design', status: 'completed' }
+  const frame = preview.locator('iframe')
+  for (const [output, label] of [
+    ['[Shop](shop.html#L5)', 'Checkout'],
+    [['~~~html', html('Order'), '~~~'].join('\n'), 'Order'],
+  ]) {
+    await show({ ...done, output })
+    const button = frame.contentFrame().locator('#buy')
+    await button.filter({ hasText: label }).waitFor()
+    await frame.waitFor()
+    assert.equal(await button.innerText(), label)
+    assert.equal(await page.locator('#buy').count(), 0)
+    assert.deepEqual(requests, [])
+  }
+  await show({ ...done, status: 'running', output: '[Shop](shop.html#L5)' })
+  assert.equal(await frame.count(), 0)
+})
+
+test('a late file read cannot restore a thumbnail after the result changes', async t => {
+  const { page, preview, show, afterPaint } = await openPreview(t)
+  await page.evaluate(() => {
+    window.graphit = {
+      async openResultPreview() {
+        await new Promise(resolve => { window.finishRead = resolve })
+        return { kind: 'html', html: '<button>Old design</button>' }
+      },
+    }
+  })
+  const done = { nodeId: 'design', status: 'completed', output: 'See `design.html`' }
+  await show(done)
+  await page.waitForFunction(() => !!window.finishRead)
+  await show({ ...done, output: 'Revised design' })
+  await page.evaluate(() => window.finishRead())
+  await afterPaint()
+  assert.equal(await preview.innerText(), 'Revised design')
+  assert.equal(await preview.locator('iframe').count(), 0)
 })

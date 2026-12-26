@@ -1,0 +1,18 @@
+.result-thumbnail {
+  flex: none;
+  width: 5lh;
+  height: 3lh;
+  overflow: clip;
+  pointer-events: none;
+  border: 1px solid var(--outline);
+  border-radius: 8px;
+  background: var(--canvas);
+}
+.result-thumbnail img { object-fit: contain; }
+/* Lay the interface out at page size before scaling it into the thumbnail. */
+.result-thumbnail > iframe {
+  --scale: .125;
+  width: calc(100% / var(--scale));
+  height: calc(100% / var(--scale));
+  transform: scale(var(--scale));
+}

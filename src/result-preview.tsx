@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Crosshair, Eye, Minus, MousePointer2, Plus, SquareDashed, Trash2, X } from 'lucide-react'
+import { loadPreviewChoice } from './preview-choices'
 import { PreviewSurface, type PreviewMark } from './preview-surface'
 import type { PreviewNote, PreviewTarget, ResultNote } from './result-evidence'
-import type { PreviewContent } from './result-source'
 import { useSelectionSteering } from './selection-steering'
 import { message } from './workspace'
 import './result-preview.css'
@@ -18,15 +18,13 @@ type Props = {
   close: () => void
 }
 
-async function loadPreview(projectId: string, { source, html }: PreviewChoice) {
-  const content: PreviewContent = html === undefined
-    ? await window.graphit.openResultPreview(projectId, source)
-    : { kind: 'html', html }
+async function loadPreview(projectId: string, choice: PreviewChoice) {
+  const content = await loadPreviewChoice(projectId, choice)
   // Hash the snapshot sent to the surface, never a second read of a mutable file.
   const bytes = new TextEncoder().encode(content.kind === 'html' ? content.html : content.url)
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   const revision = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-  return { content, preview: { source, revision } }
+  return { content, preview: { source: choice.source, revision } }
 }
 
 // Match the canvas zoom controls.

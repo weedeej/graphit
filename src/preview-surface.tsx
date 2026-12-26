@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
+import { useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type Ref } from 'react'
 import type { PreviewRect, PreviewSize, PreviewTarget } from './result-evidence'
 import type { PreviewContent } from './result-source'
 import './preview-surface.css'
@@ -45,6 +45,28 @@ async function renderDocument(doc: Document, html: string) {
   doc.replaceChild(root, doc.documentElement)
   await Promise.allSettled(Array.from(doc.images, image => image.decode()))
   return { width: root.scrollWidth, height: root.scrollHeight }
+}
+
+// Thumbnails use the same isolated document as the interactive surface,
+// without its focus, scrolling or annotation controls.
+export function PreviewMedia({ content, frame, frameStyle, onReady, onError }: {
+  content: PreviewContent
+  frame?: Ref<HTMLIFrameElement>
+  frameStyle?: CSSProperties
+  onReady: (size: PreviewSize) => void
+  onError: () => void
+}) {
+  return content.kind === 'html' ? (
+    <iframe ref={frame} inert tabIndex={-1} title="Preview document" sandbox="allow-same-origin"
+      srcDoc={frameSource} style={frameStyle} onError={onError}
+      onLoad={event => {
+        const doc = event.currentTarget.contentDocument
+        if (doc?.URL === 'about:srcdoc') renderDocument(doc, content.html).then(onReady, onError)
+      }} />
+  ) : (
+    <img src={content.url} alt="Preview image" draggable={false} onError={onError}
+      onLoad={({ currentTarget: image }) => onReady({ width: image.naturalWidth, height: image.naturalHeight })} />
+  )
 }
 
 function selectorFor(element: Element) {
@@ -212,17 +234,8 @@ export function PreviewSurface({ content, mode, zoom, target, mark, onMark, onEl
           }}
           onPointerLeave={() => { if (!start.current) setOutline(undefined) }}
           onLostPointerCapture={cancelPress} onPointerCancel={cancelPress}>
-          {content.kind === 'html' ? (
-            <iframe ref={frame} inert tabIndex={-1} title="Preview document" sandbox="allow-same-origin"
-              srcDoc={frameSource} style={{ ...viewport, transform: `scale(${scale})` }}
-              onLoad={event => {
-                const doc = event.currentTarget.contentDocument
-                if (doc?.URL === 'about:srcdoc') renderDocument(doc, content.html).then(loaded, () => setFailed(true))
-              }} />
-          ) : (
-            <img src={content.url} alt="Preview image" draggable={false} onError={() => setFailed(true)}
-              onLoad={({ currentTarget: image }) => loaded({ width: image.naturalWidth, height: image.naturalHeight })} />
-          )}
+          <PreviewMedia content={content} frame={frame} frameStyle={{ ...viewport, transform: `scale(${scale})` }}
+            onReady={loaded} onError={() => setFailed(true)} />
           {rect && <div className="preview-selection" ref={selection} role={target ? 'img' : undefined}
             aria-label={target && 'Selected ' + target.kind} style={{
               left: rect.x * 100 + '%', top: rect.y * 100 + '%', width: rect.width * 100 + '%', height: rect.height * 100 + '%',

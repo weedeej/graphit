@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
   ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, GitBranch, LoaderCircle, MessageCircleMore, Minus,
   PanelLeft, Plus, Settings, Workflow, X,
@@ -130,19 +130,18 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
     if (visible) input.current?.focus()
   }, [visible, input])
 
-  useLayoutEffect(() => {
-    const element = log.current!
-    const resize = new ResizeObserver(() => {
-      if (follow.current) element.scrollTop = element.scrollHeight
-    })
-    resize.observe(element)
-    return () => resize.disconnect()
-  }, [])
-
-  useLayoutEffect(() => {
+  const followLatest = useCallback(() => {
     const element = log.current!
     if (visible && follow.current) element.scrollTop = element.scrollHeight
-  }, [turns, visible])
+  }, [visible])
+
+  useLayoutEffect(() => {
+    const resize = new ResizeObserver(followLatest)
+    resize.observe(log.current!)
+    return () => resize.disconnect()
+  }, [followLatest])
+
+  useLayoutEffect(followLatest, [turns, followLatest])
 
   useEffect(() => {
     function update(change: (turn: ChatTurn) => ChatTurn) {
@@ -237,6 +236,7 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
               ))}
               {reply && (status === 'waiting' ? <div className="output agent"><AgentReply text={reply} /></div> : (
                 <ResultOutput projectId={project.id} source={source} text={reply} failed={status === 'error'}
+                  showThumbnail={status === 'completed'} onThumbnailReady={followLatest}
                   extraAction={result => <>
                     {status === 'completed' && <PinResultButton {...result} origin={origin} />}
                     <BranchResultButton origin={{ ...origin, projectId: project.id }} output={reply}

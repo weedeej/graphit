@@ -12,8 +12,10 @@ import type { CodexResponder } from './codex-request'
 import { desktopBuilds } from './desktop-builds'
 import { completedEdits, nodeResultEdits, resultBranch } from './experiment'
 import { gitChanges, gitFile } from './git-changes'
+import { gitCommit, gitCommitPreview, validCommitAction, validCommitRequest } from './git-commit'
 import { gitReview, type GitReviewState } from './git-review'
-import { gitReviewKey, type GitReviewAction, type GitReviewFile } from './git-types'
+import { gitStage } from './git-stage'
+import { gitReviewKey, type GitReviewAction, type GitReviewFile, type GitStageAction } from './git-types'
 import { resultRevisions } from './git-worktree'
 import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
@@ -72,6 +74,14 @@ function validReviewAction(value: unknown): value is GitReviewAction | undefined
     typeof action.text === 'string' && !!action.text.trim()
   return (action.kind === 'accept' || action.kind === 'reject') && Array.isArray(action.ids) && action.ids.length > 0 &&
     new Set(action.ids).size === action.ids.length && [...action.ids].every(id => typeof id === 'string' && !!id)
+}
+
+function validStageAction(value: unknown): value is GitStageAction {
+  const action = value as GitStageAction | null
+  return (action?.kind === 'stage' || action?.kind === 'unstage') &&
+    typeof action.revision === 'string' && !!action.revision.trim() && !action.revision.includes('\0') &&
+    (action.hunk === undefined || (Number.isSafeInteger(action.hunk) && action.hunk >= 0)) &&
+    Object.keys(action).every(key => key === 'kind' || key === 'revision' || key === 'hunk')
 }
 
 function checkPreferences(value: unknown): asserts value is TaskPreference[] | undefined {
@@ -474,13 +484,14 @@ function startDesktop() {
     turns[index] = applyChatProgress(turns[index], event)
     send('chat-progress', event, chatId)
   }
-  function gitSource(target: unknown) {
+  function gitSource(target: unknown, writing: boolean) {
     if (target && typeof target === 'object' && Object.keys(target).length === 2) {
       if ('canvasId' in target && 'nodeId' in target) return store.nodeGit(target.canvasId, target.nodeId)
       if ('chatId' in target && 'projectId' in target) {
         const { chatId, projectId } = target
         checkChatId(chatId)
         checkProjectId(projectId)
+        if (writing && !chats.has(chatId)) throw new Error('This chat is no longer open.')
         const chat = chatFor(chatId, projectId)
         return {
           projectId,
@@ -493,21 +504,22 @@ function startDesktop() {
     }
     throw new Error('Invalid Git target.')
   }
-  function gitContext(target: unknown): [folder: string, editedPaths: string[]] {
-    const source = gitSource(target)
-    return [store.projectFolder(source.projectId), [...new Set(source.activity().flatMap(completedEdits))]]
-  }
-  handle('git-changes', target => gitChanges(...gitContext(target)))
-  handle('git-file', (target, request) => gitFile(...gitContext(target), request))
-  handle('git-review', async (target, file, action) => {
-    if (!validReviewFile(file) || !validReviewAction(action)) throw new Error('Invalid Git review request.')
-    const source = gitSource(target)
+  function gitContext(target: unknown, writing = false, file?: GitReviewFile) {
+    const source = gitSource(target, writing)
     const folder = store.projectFolder(source.projectId)
     const edits = () => source.activity().filter(event => completedEdits(event).length)
     const activity = edits()
-    const previous = source.review(file)
-    const current = () => source.current() && source.review(file) === previous &&
+    const previous = file && source.review(file)
+    const current = () => source.current() && (!file || source.review(file) === previous) &&
       isDeepStrictEqual(activity, edits()) && store.projectFolder(source.projectId) === folder
+    const checkout: [folder: string, editedPaths: string[]] = [folder, [...new Set(activity.flatMap(completedEdits))]]
+    return { source, folder, activity, previous, current, checkout }
+  }
+  handle('git-changes', target => gitChanges(...gitContext(target).checkout))
+  handle('git-file', (target, request) => gitFile(...gitContext(target).checkout, request))
+  handle('git-review', async (target, file, action) => {
+    if (!validReviewFile(file) || !validReviewAction(action)) throw new Error('Invalid Git review request.')
+    const { source, folder, activity, previous, current } = gitContext(target, !!action, file)
     const { review, state } = await gitReview(folder, activity, file, previous, action, current)
     if (state) {
       try {
@@ -519,6 +531,36 @@ function startDesktop() {
       }
     }
     return review
+  })
+  // Closing the last window must not strand an index lock.
+  let gitWrites = 0
+  async function gitWrite<T>(operation: () => Promise<T>) {
+    gitWrites++
+    try {
+      return await operation()
+    } finally {
+      gitWrites--
+      quitIfIdle()
+    }
+  }
+  handle('git-stage', (target, file, action) => {
+    if (!validReviewFile(file) || !validStageAction(action)) throw new Error('Invalid Git staging request.')
+    const { folder, activity, previous, current } = gitContext(target, true, file)
+    return gitWrite(() => gitStage(folder, activity, file, previous, action, current))
+  })
+  handle('git-commit-preview', async (target, request) => {
+    if (!validCommitRequest(request)) throw new Error('Invalid Git commit request.')
+    const { checkout, current } = gitContext(target)
+    const preview = await gitCommitPreview(...checkout, request)
+    if (!current()) throw new Error('The review changed. Refresh Git changes.')
+    return preview
+  })
+  handle('git-commit', (target, request, action) => {
+    if (!validCommitRequest(request) || !request.picks.length || !validCommitAction(action)) {
+      throw new Error('Invalid Git commit request.')
+    }
+    const { checkout, current } = gitContext(target, true)
+    return gitWrite(() => gitCommit(...checkout, request, action, current))
   })
   const creating = new Set<ResultOrigin>()
   const closeAfterBranch = new Set<string>()
@@ -659,7 +701,7 @@ function startDesktop() {
     }
   })
   function quitIfIdle() {
-    if (!quitting && !window && !runs.size && !chats.size && !creating.size) app.quit()
+    if (!quitting && !window && !runs.size && !chats.size && !creating.size && !gitWrites) app.quit()
   }
   function openCanvas() {
     if (quitting) return

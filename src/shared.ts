@@ -1,6 +1,9 @@
 import type { ChildNeed } from './child-needs'
 import type { CodexAnswer, CodexPrompt } from './codex-request'
-import type { GitFileRequest, GitRepository, GitReview, GitReviewAction, GitReviewFile, GitTarget } from './git-types'
+import type {
+  GitCommitAction, GitCommitPreview, GitCommitRequest, GitFileRequest, GitRepository, GitReview, GitReviewAction,
+  GitReviewFile, GitStageAction, GitTarget,
+} from './git-types'
 import type { TaskPreference } from './model-preferences'
 import type { ContextLinks } from './node-context'
 import type { PinDraft, PinKind, PinOrigin, PinScope, ProjectPin } from './project-pins'
@@ -237,6 +240,9 @@ export interface Graphit {
   gitChanges(target: GitTarget): Promise<GitRepository[]>
   gitFile(target: GitTarget, request: GitFileRequest): Promise<string>
   gitReview(target: GitTarget, file: GitReviewFile, action?: GitReviewAction): Promise<GitReview>
+  gitStage(target: GitTarget, file: GitReviewFile, action: GitStageAction): Promise<void>
+  gitCommitPreview(target: GitTarget, request: GitCommitRequest): Promise<GitCommitPreview>
+  gitCommit(target: GitTarget, request: GitCommitRequest, action: GitCommitAction): Promise<string>
   branchBases(origin: ResultOrigin, output: string): Promise<BranchBase[]>
   branchResult(origin: ResultOrigin, output: string, base: BranchBase, branch: string, instruction: string): Promise<void>
   projectRules(projectId: string): Promise<{ path: string; text: string }[]>

@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { gitSelection, readGitFile } from './git-changes'
 import { diffLines } from './git-diff-lines'
 import { changeEvidence, matchedChanges, parseChanges, type DiffBlock, type GitEvidence } from './git-evidence'
-import type { GitReview, GitReviewAction, GitReviewFile } from './git-types'
+import type { GitChange, GitReview, GitReviewAction, GitReviewFile } from './git-types'
 import type { Activity } from './shared'
 
 export type GitReviewState = {
@@ -19,7 +19,7 @@ export type GitReviewState = {
 }
 
 type Event = Omit<Activity, 'nodeId'>
-type WorkingFile = { key: string; mode: number; bytes?: Buffer }
+type WorkingFile = { key: string; mode: number; bytes?: Buffer; missingParent?: boolean }
 
 const stale = 'The file, index or review changed. Refresh Git changes and review the diff again.'
 const unsafe = 'Review requires a regular file in this checkout. Check for links, missing folders or inaccessible files.'
@@ -30,14 +30,23 @@ function hash(value: string | Buffer) {
 
 // Resolve neither links nor junctions on the way to the file. Keep the file
 // identity and all bytes in the revision, including lines omitted by Git.
-function workingFile(root: string, path: string): WorkingFile {
+function workingFile(root: string, path: string, allowMissingParent = false): WorkingFile {
   const parts = path.split('/')
   if (parts.some(part => !part || part === '.' || part === '..' || /^\.git$/i.test(part) ||
       (sep === '\\' && (/[\\:]/.test(part) || /[ .]$/.test(part))))) throw new Error(unsafe)
   let parent = root
   for (const part of parts.slice(0, -1)) {
-    parent = join(parent, part)
-    if (!lstatSync(parent).isDirectory()) throw new Error(unsafe)
+    const child = join(parent, part)
+    const entry = lstatSync(child, { throwIfNoEntry: false })
+    if (!entry && allowMissingParent) {
+      // Index-only operations can handle a deleted parent. Restoring a
+      // file during review still requires the original parent to exist.
+      if (relative(parent, realpathSync.native(parent))) throw new Error(unsafe)
+      const directory = lstatSync(parent, { bigint: true })
+      return { key: [parent, directory.dev, directory.ino].join('/'), mode: 0, missingParent: true }
+    }
+    if (!entry?.isDirectory()) throw new Error(unsafe)
+    parent = child
   }
   if (relative(parent, realpathSync.native(parent))) throw new Error(unsafe)
   const file = join(root, path)
@@ -117,44 +126,80 @@ function completedEdits(activity: Event[]) {
     }))
 }
 
+// Read exact literal paths from the non-rename porcelain records. For a
+// rename, both sides must be safe to change as a unit in the index.
+function stagePlan(change: GitChange, work: WorkingFile | undefined, index: string, status: string,
+  diff: string, text: boolean) {
+  const { path, originalPath, group } = change
+  if (!work || group === 'conflicted' || path.includes('\uFFFD') || originalPath?.includes('\uFFFD') ||
+      !['Modified', 'Added', 'Deleted', 'Untracked', 'Renamed'].includes(change.status)) return
+  const records = status.split('\0').filter(line => line.startsWith('1 '))
+  function entry(name: string) {
+    for (const line of records) {
+      const fields = line.split(' ', 8)
+      if (line.slice(fields.join(' ').length + 1) === name) return fields
+    }
+  }
+  const regular = (mode?: string) => mode === '100644' || mode === '100755'
+  const selected = entry(path)
+  const mode = group === 'untracked' ? /^new file mode (\d+)$/m.exec(diff)?.[1] : selected?.[5]
+  if (index && (!/^100(?:644|755) [a-f0-9]+ 0\t/.test(index) ||
+      index.slice(index.indexOf('\t') + 1) !== path + '\0')) return
+  if (originalPath) {
+    const old = entry(originalPath)
+    if (group === 'staged' ? old?.[1] !== 'D.' || !regular(old[3]) : old?.[1] !== '.D' || !regular(old[4])) return
+  }
+  if (group === 'staged') {
+    if (change.status === 'Deleted' ? index || !regular(selected?.[3]) : !index) return
+  } else if (change.status === 'Deleted' ? !index || work.bytes : !work.bytes || !regular(mode)) return
+  const hunks = change.status === 'Modified' && text
+    ? diff.split('\n').flatMap((line, i) => line.startsWith('@@ ') ? [i] : []) : []
+  return { mode, hunks }
+}
+
 async function snapshot(folder: string, activity: Event[], file: GitReviewFile) {
   const { root, branch, head, group, path } = file
   const events = completedEdits(activity)
-  const selection = await gitSelection(folder, events.flatMap(event => event.paths), { ...file, view: 'diff' })
+  const selection = await gitSelection(folder, events.flatMap(event => event.paths), { ...file, view: 'diff' }, true)
   const { repo, git, change } = selection
   if (branch !== repo.branch || head !== repo.head) throw new Error('The checkout changed. Refresh Git changes.')
   const absolute = join(root, path)
   const edits = events.filter(event => event.paths.includes(absolute))
   const evidence = edits.flatMap(event => event.evidence.filter(proof => proof?.path === absolute))
+  const paths = change.originalPath ? [path, change.originalPath] : [path]
   let work: WorkingFile | undefined
-  try { work = workingFile(root, path) } catch { /* Explain unsafe paths without following them. */ }
+  try { work = workingFile(root, path, true) } catch { /* Explain unsafe paths without following them. */ }
 
   const [diff, index, attrs] = await Promise.all([
     // Tracked diffs use Git's index and worktree handling, including a
     // symlink's target text or a deletion whose whole folder disappeared.
     work || group !== 'untracked' ? readGitFile(selection) : '',
     git(['ls-files', '--stage', '-z', '--', path]),
-    git(['check-attr', '-z', 'filter', 'ident', 'working-tree-encoding', '--', path]),
+    git(['check-attr', '-z', 'filter', 'ident', 'working-tree-encoding', '--', ...paths]),
   ])
   // Sample again after Git has computed the diff. Porcelain v2 includes
   // branch, HEAD, file modes and the selected index object (including stages
   // for conflicts). Unrelated files cannot invalidate this selection.
   const status = await git(['status', '--porcelain=v2', '-z', '--branch', '--no-ahead-behind',
-    '--untracked-files=all', '--no-renames', '--ignore-submodules=dirty', '--', path])
+    '--untracked-files=all', '--no-renames', '--ignore-submodules=dirty', '--', ...paths])
   const key = hash(JSON.stringify([root, branch, head, change, status, index, attrs, work?.key,
     hash(diff), edits.map(event => event.id), evidence]))
   const blocks = parseChanges(diff)
+  const transformed = attrs.split('\0').some((value, i) => i % 3 === 2 && value !== 'unset' && value !== 'unspecified')
+  // Staging is an explicit Git operation. It doesn't require agent evidence
+  // or an accepted review, and works in either direction on the index.
+  const staging = transformed ? undefined : stagePlan(change, work, index, status, diff, !!blocks.length && !diff.includes('\uFFFD'))
   const kind: GitEvidence['kind'] = group === 'untracked' ? 'add' : change.status === 'Deleted' ? 'delete' : undefined
   const lines = work?.bytes?.toString('utf8').match(/[^\n]*\n|[^\n]+$/g) ?? []
   let conflict: string | undefined
   if (group === 'conflicted') conflict = 'Resolve the Git merge conflict before reviewing this file.'
   else if (group === 'staged') conflict = 'These changes are staged in Git. Review decisions apply only to working tree changes.'
-  else if (!work) conflict = unsafe
+  else if (!work || work.missingParent) conflict = unsafe
   else if (!change.reportedEdit || !evidence.length) conflict = 'No matching edit was recorded for this file. Other edits are protected.'
   else if (kind === 'add' ? !!index || !work.bytes : !/^100(?:644|755) [a-f0-9]+ 0\t/.test(index) ||
       (kind === 'delete') !== !work.bytes || (!kind && change.status !== 'Modified') || /^old mode /m.test(diff)) {
     conflict = 'The file type, permissions or Git status changed. Review these changes in Git.'
-  } else if (attrs.split('\0').some((value, i) => i % 3 === 2 && value !== 'unset' && value !== 'unspecified')) {
+  } else if (transformed) {
     conflict = 'Git transforms this file on checkout. Review it in Git to protect its contents.'
   } else if (!blocks.length || diff.includes('\uFFFD') || (work.bytes && (!isUtf8(work.bytes) || work.bytes.includes(0)))) {
     conflict = 'Review decisions require a UTF-8 text diff. Binary and unsupported diffs are read-only.'
@@ -162,7 +207,8 @@ async function snapshot(folder: string, activity: Event[], file: GitReviewFile) 
       block.added.some((line, i) => line !== lines[block.newStart + i]?.replace(/\r\n$/, '\n') && line !== lines[block.newStart + i]))) {
     conflict = 'The diff does not match the working file. Refresh Git changes before reviewing.'
   }
-  return { key, absolute, work, lines, blocks, evidence, index, diff, kind, conflict }
+  const unchanged = () => workingFile(root, path, true).key === work?.key
+  return { key, absolute, work, lines, blocks, evidence, index, diff, kind, conflict, staging, change, git, unchanged }
 }
 
 type Snapshot = Awaited<ReturnType<typeof snapshot>>
@@ -211,6 +257,7 @@ function present(source: Snapshot, state: GitReviewState) {
   }
   const review: GitReview = {
     revision: hash(JSON.stringify(state)), diff, changes, comments: state.comments, ...(conflict && { conflict }),
+    ...(source.staging && { staging: { hunks: source.staging.hunks } }),
   }
   return { review, choices, restore }
 }
@@ -251,11 +298,17 @@ function remapComments(comments: GitReview['comments'], from: string, to: string
   })
 }
 
+export async function reviewedFile(folder: string, activity: Event[], file: GitReviewFile, previous?: GitReviewState) {
+  const source = await snapshot(folder, activity, file)
+  const state = savedState(source, previous)
+  return { source, state, ...present(source, state) }
+}
+
 export async function gitReview(folder: string, activity: Event[], file: GitReviewFile, previous?: GitReviewState,
   action?: GitReviewAction, current?: () => boolean): Promise<{ review: GitReview; state?: GitReviewState }> {
-  const source = await snapshot(folder, activity, file)
-  let state = savedState(source, previous)
-  const { review, choices, restore } = present(source, state)
+  const opened = await reviewedFile(folder, activity, file, previous)
+  const { source, review, choices, restore } = opened
+  let { state } = opened
   if (!action) return { review }
   if (action.revision !== review.revision) throw new Error(stale)
   if (action.kind === 'comment') {
@@ -274,7 +327,7 @@ export async function gitReview(folder: string, activity: Event[], file: GitRevi
     }
     if (action.kind === 'accept') state = { ...state, accepted: [...state.accepted, ...action.ids] }
   }
-  if ((current && !current()) || (source.work && workingFile(file.root, file.path).key !== source.work.key)) {
+  if ((current && !current()) || (source.work && !source.unchanged())) {
     throw new Error(stale)
   }
   if (action.kind !== 'reject') return { review: present(source, state).review, state }

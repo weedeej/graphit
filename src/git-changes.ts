@@ -1,7 +1,11 @@
 import { constants as buffer } from 'node:buffer'
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import {
+  closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync,
+  realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
+} from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { GitChange, GitFileRequest, GitRepository } from './git-types'
@@ -30,14 +34,26 @@ export function gitCommand(root: string) {
   return { binary, env, options }
 }
 
-export async function reader(root: string, exactRevision = false) {
+export async function reader(root: string, exactRevision = false, index?: string) {
   const { binary, env, options } = gitCommand(root)
   if (exactRevision) env.GIT_NO_REPLACE_OBJECTS = '1'
-  async function git(args: string[], allowOne = false) {
+  if (index) {
+    env.GIT_INDEX_FILE = index
+    options.push('-c', 'core.splitIndex=false')
+  }
+  async function git(args: string[], allowOne = false, input?: string | Buffer) {
     try {
-      const { stdout } = await execute(binary, [...options, ...args], {
+      const command = execute(binary, [...options, ...args], {
         env, windowsHide: true, encoding: 'utf8', maxBuffer: buffer.MAX_STRING_LENGTH,
       })
+      let writeFailed = false
+      if (input !== undefined) {
+        // Git can reject a command before reading its input. Report the
+        // command failure below instead of leaking an unhandled pipe error.
+        command.child.stdin!.on('error', () => { writeFailed = true }).end(input)
+      }
+      const { stdout } = await command
+      if (writeFailed) throw new Error('Could not send input to Git.')
       return stdout
     } catch (error) {
       // No matching config keys and a successful --no-index diff both return 1.
@@ -63,6 +79,74 @@ export async function reader(root: string, exactRevision = false) {
     env['GIT_CONFIG_VALUE_' + i] = key.endsWith('.required') ? 'false' : ''
   })
   return git
+}
+
+type Git = Awaited<ReturnType<typeof reader>>
+
+// Let Git read and update an isolated index. Callers can initialize it
+// either with read-tree or with an exact copy of the locked checkout index.
+export async function withTemporaryIndex<T>(root: string, run: (git: Git, path: string) => Promise<T>) {
+  const directory = mkdtempSync(join(tmpdir(), 'graphit-index-'))
+  const path = join(directory, 'index')
+  try {
+    return await run(await reader(root, true, path), path)
+  } finally {
+    if (existsSync(path + '.lock')) unlinkSync(path + '.lock')
+    if (existsSync(path)) unlinkSync(path)
+    rmdirSync(directory)
+  }
+}
+
+type IndexLock = { before?: Buffer; assertCurrent: () => void; install: (bytes: Buffer) => void }
+
+// Honor Git's own lock protocol, including the per-checkout index in a
+// linked worktree. Never remove another process's lock or replace its work.
+export async function withIndexLock<T>(root: string, git: Git, run: (lock: IndexLock) => Promise<T>) {
+  const index = (await git(['rev-parse', '--path-format=absolute', '--git-path', 'index'])).replace(/\r?\n$/, '')
+  if (!isAbsolute(index) || basename(index) !== 'index' || relative(dirname(index), realpathSync.native(dirname(index))) ||
+      relative(root, realpathSync.native(root))) throw new Error('Cannot locate a safe Git index.')
+  const lock = index + '.lock'
+  let fd: number, installed = false
+  try {
+    const original = lstatSync(index, { throwIfNoEntry: false })
+    fd = openSync(lock, 'wx', original && (original.mode & 0o777))
+  } catch {
+    throw new Error('Cannot lock the Git index. Check for another Git operation and refresh Git changes.')
+  }
+  const { dev, ino } = fstatSync(fd, { bigint: true })
+  const ownsLock = () => {
+    const entry = lstatSync(lock, { bigint: true, throwIfNoEntry: false })
+    return entry?.isFile() && (!entry.dev || entry.dev === dev) && entry.ino === ino && entry.nlink === 1n
+  }
+  function readIndex() {
+    const entry = lstatSync(index, { throwIfNoEntry: false })
+    if (!entry) return
+    if (!entry.isFile() || entry.nlink !== 1) throw new Error('Cannot safely read this Git index.')
+    return readFileSync(index)
+  }
+  try {
+    const before = readIndex()
+    function assertCurrent() {
+      const latest = readIndex()
+      if (!ownsLock() || (before ? !latest?.equals(before) : latest)) {
+        throw new Error('The Git index changed. Refresh Git changes.')
+      }
+    }
+    function install(bytes: Buffer) {
+      if (!ownsLock()) throw new Error('The Git index lock changed. Refresh Git changes.')
+      writeFileSync(fd, bytes)
+      fsyncSync(fd)
+      closeSync(fd)
+      fd = -1
+      assertCurrent()
+      renameSync(lock, index)
+      installed = true
+    }
+    return await run({ before, assertCurrent, install })
+  } finally {
+    if (fd !== -1) closeSync(fd)
+    if (!installed && ownsLock()) unlinkSync(lock)
+  }
 }
 
 // Both a checkout's .git directory and a linked worktree's .git file
@@ -149,14 +233,14 @@ export async function gitChanges(folder: string, editedPaths: string[]): Promise
   return repos
 }
 
-export async function gitSelection(folder: string, editedPaths: string[], request: unknown) {
+export async function gitSelection(folder: string, editedPaths: string[], request: unknown, exactRevision = false) {
   const { root, path, group, view, branch, head } = (request ?? {}) as Partial<GitFileRequest>
   if (typeof root !== 'string' || typeof path !== 'string' || (view !== 'history' && view !== 'diff')) {
     throw new Error('Invalid Git file request.')
   }
   const edits = (await checkouts(folder, editedPaths)).get(root)
   if (!edits) throw new Error('Git repository unavailable.')
-  const git = await reader(root)
+  const git = await reader(root, exactRevision)
   const repo = await status(root, edits, git)
   if ((branch !== undefined && repo.branch !== branch) || (head !== undefined && repo.head !== head)) {
     throw new Error('The checkout has changed. Refresh Git changes.')

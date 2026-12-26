@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, GitBranch, History, Pencil, RefreshCw } from 'lucide-react'
-import type { GitChange, GitFileRequest, GitGroup, GitRepository, GitReviewAction, GitReviewFile, GitTarget } from './git-types'
+import { ArrowLeft, GitBranch, GitCommitHorizontal, History, Pencil, RefreshCw } from 'lucide-react'
+import type { GitChange, GitFileRequest, GitGroup, GitRepository, GitReviewAction, GitReviewFile, GitStageAction, GitTarget } from './git-types'
+import { GitCommitView } from './git-commit-view'
 import { GitReviewView } from './git-review-view'
 import { InspectorPopover } from './inspector-popover'
 import { message } from './workspace'
@@ -10,7 +11,8 @@ const groups: Record<GitGroup, string> = {
   staged: 'Staged', unstaged: 'Unstaged', untracked: 'Untracked', conflicted: 'Conflicted',
 }
 type View = GitFileRequest['view']
-type Selection = { repo: GitRepository; change: GitChange; view: View }
+type FileSelection = { repo: GitRepository; change: GitChange; view: View }
+type Selection = FileSelection | { repo: GitRepository; view: 'commit'; draft?: string }
 
 // Each target, refresh or file view mounts a new read. A late reply only reaches its own view.
 function GitRead<T>({ read, children }: { read: () => Promise<T>; children: (value: T) => ReactNode }) {
@@ -45,7 +47,14 @@ function FileList({ repo, evidence, open }: {
         if (!changes.length) return null
         return (
           <div role="group" key={group} aria-label={groups[group]} className={'git-group ' + group}>
-            <strong>{groups[group]}</strong>
+            {group === 'staged' ? (
+              <div className="git-staged-heading">
+                <strong>{groups[group]}</strong>
+                <button type="button" onClick={event => open({ repo, view: 'commit' }, event.currentTarget)}>
+                  <GitCommitHorizontal />Review commit
+                </button>
+              </div>
+            ) : <strong>{groups[group]}</strong>}
             {changes.map(change => (
               <div key={change.path} className="git-file">
                 <button type="button" title="Diff" aria-label={'Diff for ' + change.path}
@@ -72,7 +81,7 @@ function GitChanges({ target }: { target: GitTarget }) {
   const [saving, setSaving] = useState(false)
   const opener = useRef<HTMLButtonElement>(null)
   const reload = useRef<HTMLButtonElement>(null)
-  const file = selection && {
+  const file = selection && selection.view !== 'commit' && {
     root: selection.repo.root, branch: selection.repo.branch, head: selection.repo.head,
     path: selection.change.path, group: selection.change.group,
   }
@@ -90,10 +99,15 @@ function GitChanges({ target }: { target: GitTarget }) {
       const list = await window.graphit.gitChanges(target)
       setRepos(list)
       if (!previous) return
-      // Reopen only the same file on the same checkout, with a fresh review and no selection.
+      // Reopen only the same checkout, with a fresh review and no picks.
       const repo = list.find(r => r.root === previous.repo.root && r.branch === previous.repo.branch && r.head === previous.repo.head)
-      const change = repo?.changes.find(c => c.path === previous.change.path && c.group === previous.change.group)
-      if (repo && change) setSelection({ repo, change, view: previous.view })
+      if (!repo) return
+      if (previous.view === 'commit') {
+        if (repo.changes.some(c => c.group === 'staged')) setSelection({ ...previous, repo })
+        return
+      }
+      const change = repo.changes.find(c => c.path === previous.change.path && c.group === previous.change.group)
+      if (change) setSelection({ repo, change, view: previous.view })
     } catch (e) {
       setError(message(e))
     }
@@ -102,6 +116,16 @@ function GitChanges({ target }: { target: GitTarget }) {
   function open(file: Selection, button: HTMLButtonElement) {
     opener.current = button
     setSelection(file)
+  }
+
+  async function stage(file: GitReviewFile, action: GitStageAction) {
+    setSaving(true)
+    try {
+      await window.graphit.gitStage(target, file, action)
+      await refresh()
+    } finally {
+      setSaving(false)
+    }
   }
 
   async function apply(file: GitReviewFile, action: GitReviewAction) {
@@ -116,7 +140,12 @@ function GitChanges({ target }: { target: GitTarget }) {
   }
 
   return <>
-    <div className="git-toolbar">
+    {selection?.view === 'commit' ? (
+      <GitCommitView target={target} repo={selection.repo} initialDraft={selection.draft}
+        cancel={() => setSelection(undefined)} refresh={draft => refresh({ ...selection, draft })} committed={() => refresh()}>
+        <Repository {...selection.repo} />
+      </GitCommitView>
+    ) : <div className="git-toolbar">
       {selection ? <>
         <button type="button" autoFocus title="Back to Git changes" aria-label="Back to Git changes" disabled={saving}
           onClick={() => setSelection(undefined)}><ArrowLeft /></button>
@@ -130,7 +159,7 @@ function GitChanges({ target }: { target: GitTarget }) {
         <button type="button" ref={reload} title="Refresh" aria-label="Refresh" disabled={saving || (!repos && !error)}
           onClick={() => refresh(selection)}><RefreshCw /></button>
       )}
-    </div>
+    </div>}
     <div className="git-list" hidden={!!selection}>
       {error ? <div role="alert">{error}</div> : !repos ? <div role="status">Loading…</div>
         : repos.length ? repos.map(repo => <FileList key={repo.root} repo={repo} evidence={evidence} open={open} />)
@@ -144,7 +173,8 @@ function GitChanges({ target }: { target: GitTarget }) {
         </GitRead>
       ) : (
         <GitRead key="diff" read={() => window.graphit.gitReview(target, file)}>
-          {review => <GitReviewView initial={review} saving={saving} apply={action => apply(file, action)} />}
+          {review => <GitReviewView initial={review} saving={saving} staged={file.group === 'staged'}
+            stage={action => stage(file, action)} apply={action => apply(file, action)} />}
         </GitRead>
       )}
     </>}

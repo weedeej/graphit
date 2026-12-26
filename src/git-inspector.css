@@ -8,12 +8,17 @@
 .inspector-head > .git-inspector[popover]:has(.git-toolbar [aria-pressed]) {
   width: min(820px, 100% - 16px);
 }
+.inspector-head > .git-inspector[popover]:has(.git-commit) {
+  width: min(960px, 100% - 16px);
+  container-type: inline-size;
+}
 .git-inspector strong { color: var(--ink); font-weight: 620; }
 .git-inspector button { width: auto; flex-shrink: 0; font-size: 12px; }
 .git-inspector :is(button, pre, .git-diff):focus-visible { outline-offset: -2px; }
 .git-inspector [role=alert] { color: var(--red); }
 .git-inspector [role=status] { padding-top: 4px; }
-.git-toolbar, .git-repository, .git-repository span, .git-file, .git-review, .git-comment {
+.git-toolbar, .git-repository, .git-repository span, .git-file, .git-review, .git-comment,
+.git-staged-heading, .git-commit-actions {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -21,7 +26,12 @@
 .git-toolbar { flex: none; margin-right: -6px; }
 .git-toolbar strong, .git-review strong { flex: 1; }
 .git-toolbar button:first-child { margin-left: -6px; }
-.git-toolbar button[aria-pressed=true] { color: var(--accent); background: var(--wash); }
+.git-toolbar button[aria-pressed=true], .git-staged-heading button, .git-inspector .git-stage {
+  color: var(--accent);
+  background: var(--wash);
+  /* Keep the foreground and background in the same theme during a switch. */
+  transition-property: box-shadow;
+}
 .git-repository {
   flex: none;
   flex-wrap: wrap;
@@ -39,7 +49,9 @@
 }
 .git-list > [role=group] + [role=group] { margin-top: 12px; }
 .git-group { padding-top: 6px; font-size: 12px; }
-.git-group.staged > strong { color: var(--green); }
+.git-staged-heading { justify-content: space-between; }
+.git-staged-heading strong { color: var(--green); }
+.git-staged-heading button { gap: 4px; }
 .git-group.conflicted > strong { color: var(--red); }
 .git-file { gap: 4px; }
 .git-file button:first-child {
@@ -77,6 +89,16 @@
 .git-diff { padding-inline: 0; }
 .git-row { display: flex; width: max-content; min-width: 100%; min-height: 1.5em; }
 .git-source { align-self: center; padding-inline: 10px; white-space: pre; }
+.workbench .git-inspector .git-stage {
+  position: sticky;
+  left: 0;
+  margin: 2px 6px;
+  height: 24px;
+  min-width: 96px;
+  justify-content: center;
+  font-family: "Inter Variable", "Segoe UI", sans-serif;
+}
+.git-stage:hover:enabled { box-shadow: inset 0 0 0 1px currentColor; }
 .git-gutter {
   position: sticky;
   left: 0;
@@ -106,8 +128,8 @@
 .git-choice.pending { border-color: var(--outline); }
 .git-choice.accepted { color: var(--green); background: var(--success); border-color: var(--green); }
 .git-choice.selected { background: var(--wash); border-color: var(--accent); }
-.git-choice input[type=checkbox] { width: auto; padding: 0; margin: 0; accent-color: var(--accent); cursor: pointer; }
-.git-choice input:disabled { cursor: default; }
+.git-inspector input[type=checkbox] { width: auto; flex: none; padding: 0; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.git-inspector input:disabled { cursor: default; }
 .git-comment {
   position: sticky;
   left: 0;
@@ -120,7 +142,7 @@
 .git-comment .lucide { margin-top: 2px; color: var(--accent); }
 .git-comment > span { min-width: 0; overflow-wrap: anywhere; }
 form.git-comment { flex-wrap: wrap; justify-content: flex-end; }
-.git-comment textarea {
+.git-comment textarea, .git-commit textarea {
   width: 100%;
   min-width: 0;
   padding: 6px 8px;
@@ -131,4 +153,50 @@ form.git-comment { flex-wrap: wrap; justify-content: flex-end; }
   border: 1px solid var(--outline);
   border-radius: 7px;
   resize: vertical;
+}
+.git-commit {
+  display: grid;
+  grid-template-columns: minmax(13em, 1fr) minmax(0, 2fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+  height: 56vh;
+  min-height: 15em;
+}
+.git-commit-form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 8px;
+}
+.git-commit-form .git-list { flex: 1; min-height: 5em; }
+.git-commit label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px;
+  margin: 0;
+  color: var(--ink);
+  white-space: pre-wrap;
+  font: 12px/1.5 var(--mono);
+  letter-spacing: normal;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.git-commit label.hunk { padding-left: 24px; }
+.git-commit label:hover:has(:enabled) { background: var(--hover); }
+.git-commit label:has(:disabled) { cursor: default; }
+.git-commit textarea {
+  min-height: 6em;
+  color: var(--ink);
+  line-height: 1.5;
+}
+.git-commit textarea::placeholder { color: var(--soft); }
+.git-commit-actions { justify-content: flex-end; }
+@container (max-width: 420px) {
+  .git-commit {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(15em, 1fr) minmax(0, 1fr);
+    min-height: 22em;
+    height: 70vh;
+  }
 }

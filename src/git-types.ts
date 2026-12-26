@@ -32,11 +32,26 @@ export type GitReviewAction = { revision: string } & (
   { kind: 'accept' | 'reject'; ids: string[] } | { kind: 'comment'; line: number; text: string }
 )
 
+export type GitStageAction = { kind: 'stage' | 'unstage'; revision: string; hunk?: number }
+
+export type GitCommitPick = { path: string; hunks?: number[]; revision: string }
+
+export type GitCommitRequest = Pick<GitRepository, 'root' | 'branch' | 'head'> & { picks: GitCommitPick[] }
+
+export type GitCommitPreview = {
+  files: { path: string; revision: string; hunks: { line: number; header: string }[] }[]
+  diff: string
+  revision: string
+}
+
+export type GitCommitAction = { revision: string; message: string }
+
 export type GitReview = {
   revision: string
   diff: string
   changes: { id: string; start: number; end: number; accepted?: boolean }[]
   comments: { line: number; text: string }[]
+  staging?: { hunks: number[] }
   conflict?: string
   clean?: boolean
 }

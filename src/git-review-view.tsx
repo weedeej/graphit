@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState } from 'react'
 import { Check, CircleCheck, MessageSquare, X } from 'lucide-react'
 import { diffLines } from './git-diff-lines'
-import type { GitReview, GitReviewAction } from './git-types'
+import type { GitReview, GitReviewAction, GitStageAction } from './git-types'
 import { message } from './workspace'
 
 function LineComment({ disabled, save, cancel }: {
@@ -28,17 +28,20 @@ function LineComment({ disabled, save, cancel }: {
 type ReviewProps = {
   initial: GitReview
   saving: boolean
+  staged: boolean
+  stage: (action: GitStageAction) => Promise<void>
   apply: (action: GitReviewAction) => Promise<GitReview>
 }
 
-export function GitReviewView({ initial, saving, apply }: ReviewProps) {
+export function GitReviewView({ initial, saving, staged, stage, apply }: ReviewProps) {
   const [review, setReview] = useState(initial)
   const [selected, setSelected] = useState<string[]>([])
   const [commenting, setCommenting] = useState<number>()
   const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState('')
-  const { diff, changes, comments, revision, conflict } = review
+  const { diff, changes, comments, revision, conflict, staging } = review
   const lines = useMemo(() => diffLines(diff), [diff])
+  const hunks = useMemo(() => new Map(staging?.hunks.map((line, i) => [line, i + 1])), [staging])
   const notes = new Map<number, string[]>()
   for (const { line, text } of comments) {
     if (!notes.has(line)) notes.set(line, [])
@@ -61,9 +64,20 @@ export function GitReviewView({ initial, saving, apply }: ReviewProps) {
 
   const locked = saving || !!error
   const disabled = locked || commenting !== undefined || !selected.length
+  function stageButton(hunk?: number) {
+    const label = (staged ? 'Unstage' : 'Stage') + (hunk === undefined ? ' file' : ' hunk')
+    const action: GitStageAction = { kind: staged ? 'unstage' : 'stage', revision }
+    if (hunk !== undefined) action.hunk = hunk
+    return <button type="button" className="git-stage" disabled={locked || confirming || commenting !== undefined}
+      aria-label={hunk === undefined ? label : label + ' ' + hunks.get(hunk)}
+      onClick={() => stage(action).catch(e => setError(message(e)))}>{label}</button>
+  }
+
   let index = 0
   return <>
-    {(error || conflict) && <div role="alert">{error || conflict}</div>}
+    {error ? <div role="alert">{error}</div> : conflict && !(staged && staging) && (
+      <div role={staging ? 'note' : 'alert'}>{conflict}</div>
+    )}
     {!!changes.length && !conflict && (
       <div className="git-review" role="group" aria-label="Review without staging">
         {confirming ? <>
@@ -80,7 +94,7 @@ export function GitReviewView({ initial, saving, apply }: ReviewProps) {
         </>}
       </div>
     )}
-    {!diff ? <div role="status">No diff</div> : (
+    {!diff ? <div role="status">No diff{staging && stageButton()}</div> : (
       <div className="git-diff" tabIndex={0} aria-busy={saving}>
         {lines.map(({ text, before, after }, line) => {
           if (!text && line === lines.length - 1) return null
@@ -92,6 +106,8 @@ export function GitReviewView({ initial, saving, apply }: ReviewProps) {
           const kind = text.startsWith('+') ? 'added' : text.startsWith('-') ? 'removed' : text.startsWith('@@') ? 'hunk' : ''
           return <Fragment key={line}>
             <div className={'git-row ' + kind}>
+              {line === 0 && staging && stageButton()}
+              {hunks.has(line) && stageButton(line)}
               {(before !== undefined || after !== undefined) && (
                 <div className="git-gutter">
                   {!!changes.length && (

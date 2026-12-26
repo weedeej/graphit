@@ -21,11 +21,30 @@ async function open(t) {
   return page
 }
 
+test('a wide canvas keeps zoom at bottom left, actions centered and the minimap at bottom right', async t => {
+  const page = await open(t)
+  const button = name => page.getByRole('button', { name, exact: true }).boundingBox()
+  await t.waitFor(async () => {
+    const [canvas, zoom, fit, undo, add, map] = await Promise.all([
+      page.getByRole('application').boundingBox(), button('Zoom out'), button('Fit graph'),
+      button('Undo'), button('Add node'), page.getByTestId('rf__minimap').boundingBox(),
+    ])
+    const middle = canvas.x + canvas.width / 2
+    assert.ok(zoom.x >= canvas.x && zoom.x - canvas.x < undo.x - (fit.x + fit.width))
+    assert.ok(undo.x < middle && add.x + add.width > middle)
+    assert.ok(add.x + add.width < map.x && map.x + map.width <= canvas.x + canvas.width)
+    for (const box of [zoom, fit, undo, add, map]) {
+      assert.ok(box.y > canvas.y + canvas.height / 2 && box.y + box.height <= canvas.y + canvas.height)
+    }
+  })
+})
+
 for (const surface of ['canvas', 'minimap']) {
   test(surface + ' zoom restores card details, the reading position and connected ports', async t => {
     const page = await open(t)
     const draft = page.getByRole('button', { name: 'Draft', exact: true })
     const review = page.getByRole('button', { name: 'Review', exact: true })
+    const draftInstructions = draft.getByText('Write release notes.')
     const instructions = review.getByText('Check references.')
     const log = review.getByRole('region', { name: 'Review activity' })
     const preview = draft.getByText('release.md', { exact: true })
@@ -33,9 +52,20 @@ for (const surface of ['canvas', 'minimap']) {
     const target = surface === 'canvas' ? page.getByRole('application') : page.getByTestId('rf__minimap')
 
     async function checkPreview() {
-      const [card, instruction, result] = await Promise.all([
-        draft.boundingBox(), draft.getByText('Write release notes.').boundingBox(), preview.boundingBox(),
+      const [card, instruction, output, result] = await Promise.all([
+        draft.boundingBox(), draftInstructions.boundingBox(), draft.locator('.node-result-preview').boundingBox(), preview.boundingBox(),
       ])
+      const lines = await draftInstructions.evaluate(element => {
+        const range = document.createRange()
+        range.selectNodeContents(element)
+        const box = element.getBoundingClientRect()
+        return [...range.getClientRects()].filter(line => line.width && line.top < box.bottom)
+          .map(line => ({ top: line.top, bottom: line.bottom }))
+      })
+      assert.equal(new Set(lines.map(line => line.top)).size, 3, 'Draft shows three lines of its own instructions')
+      assert.ok(lines.every(line => line.bottom <= instruction.y + instruction.height), 'No instruction line is cut off')
+      assert.ok(output.y >= instruction.y + instruction.height && result.y + result.height <= output.y + output.height,
+        'The preview does not overlap the instructions or clip its last line')
       assert.ok(result && result.x >= card.x && result.x + result.width <= card.x + card.width)
       assert.ok(result.y >= instruction.y + instruction.height && result.y + result.height <= card.y + card.height,
         'The last line of the preview fits below the instruction inside Draft')
@@ -53,22 +83,29 @@ for (const surface of ['canvas', 'minimap']) {
       assert.ok(Math.abs(wire.x + wire.width - input.x) < input.width)
     }
 
-    async function header(node, name, status) {
+    async function header(node, name, status, text) {
       const card = await node.boundingBox()
+      const icon = await node.locator('.task-icon svg').boundingBox()
       const title = await node.getByRole('heading', { name }).boundingBox()
       const state = await node.getByLabel(status).boundingBox()
-      for (const box of [title, state]) {
+      const instruction = await text.boundingBox()
+      for (const box of [icon, title, state]) {
         assert.ok(box && box.x >= card.x && box.x + box.width <= card.x + card.width, name + ' header fits horizontally')
         assert.ok(box.y >= card.y && box.y + box.height <= card.y + card.height, name + ' header fits vertically')
       }
+      assert.ok(icon.x + icon.width <= title.x && icon.y < title.y + title.height && title.y < icon.y + icon.height,
+        name + ' icon sits beside its title')
+      assert.ok(title.y + title.height <= instruction.y, name + ' instructions sit below the title')
+      assert.ok(icon.x + icon.width <= instruction.x || icon.y + icon.height <= instruction.y, name + ' icon clears instructions')
+      assert.ok(instruction.y + instruction.height <= card.y + card.height, name + ' instructions fit inside the card')
       return { width: card.width, title: title.height / card.width, state: state.width / card.width }
     }
 
     async function checkHeaders() {
       assert.ok(await instructions.isVisible(), 'Running node instructions stay visible')
-      assert.ok(await draft.getByText('Write release notes.').isVisible(), 'Completed node instructions stay visible')
-      await header(review, 'Review', 'In progress')
-      return header(draft, 'Draft', 'Completed')
+      assert.ok(await draftInstructions.isVisible(), 'Completed node instructions stay visible')
+      await header(review, 'Review', 'In progress', instructions)
+      return header(draft, 'Draft', 'Completed', draftInstructions)
     }
 
     await log.waitFor()

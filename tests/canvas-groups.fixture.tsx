@@ -4,6 +4,7 @@ import { Handle, Position, ReactFlow, ReactFlowProvider, type Node, type NodePro
 import '@xyflow/react/dist/style.css'
 import '../src/editor.css'
 import '../src/shell.css'
+import '../src/canvas-controls.css'
 import { CanvasGroup, GroupSelectionButton } from '../src/canvas-group-node'
 import { useCanvasGroups } from '../src/canvas-groups'
 import { width, height, columnSpacing, rowSpacing } from '../src/layout'

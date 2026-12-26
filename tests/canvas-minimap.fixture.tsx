@@ -4,6 +4,7 @@ import { ReactFlow, ReactFlowProvider, type Node, type NodeProps } from '@xyflow
 import '@xyflow/react/dist/style.css'
 import '../src/editor.css'
 import '../src/shell.css'
+import '../src/canvas-controls.css'
 import { CanvasGroup, GroupSelectionButton } from '../src/canvas-group-node'
 import { useCanvasGroups } from '../src/canvas-groups'
 import { CanvasMiniMap } from '../src/canvas-minimap'
@@ -38,7 +39,7 @@ function Fixture() {
   ], [])
   return (
     <main className="workbench">
-      <nav className="sidebar" />
+      <nav className="sidebar" style={{ width: 'var(--sidebar-width)' }} />
       <section className="canvas-page">
         <div className="workspace-body">
           <div className="canvas">

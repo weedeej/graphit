@@ -7,30 +7,26 @@
 .task[data-detail]:not([data-detail=full]) > .task-activity {
   visibility: hidden;
   position: absolute;
-  inset-inline: 20px;
+  inset-inline: var(--card-inset);
   height: 0;
 }
 
-.task:is([data-detail=overview], [data-detail=title]),
-.task[data-detail=instructions]:not(:has(> p)) {
-  display: flex;
-  flex-direction: column;
+.task[data-detail]:not([data-detail=full]):not(:has(> .task-questions)) {
   justify-content: center;
 }
 
 /* Reserve space below the enlarged title for the node's own instructions.
    Cards without instructions can still use the entire height for the title. */
+.task[data-detail=title] { --title-lines: 3; }
 .task[data-detail=title] .task-title { font-size: 28px; }
-.task[data-detail=overview] .task-title { font-size: 42px; --title-lines: 2; }
-.task[data-detail=overview] .number:not(:has(svg)) { display: none; }
+.task[data-detail=overview] { --title-lines: 2; }
+.task[data-detail=overview] .task-title { font-size: 42px; }
 .task:is([data-detail=overview], [data-detail=title]):has(> p) {
   padding: 12px;
-  gap: 4px;
+  --title-gap: 6px;
   --title-lines: 2;
 }
-.task:is([data-detail=overview], [data-detail=title]):has(> p) .task-title { gap: 6px; }
 .task:is([data-detail=overview], [data-detail=title]) > p {
-  margin: 0;
   font-size: 18px;
   line-height: 1.25;
   -webkit-line-clamp: 2;
@@ -39,16 +35,9 @@
 .task[data-detail=overview] > p { font-size: 24px; -webkit-line-clamp: 1; }
 .task.compact:has(> .task-questions) .task-title { --title-lines: 1; }
 .task:is([data-detail=overview], [data-detail=title]) .task-title h2 {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: var(--title-lines, 3);
-  white-space: normal;
-  overflow-wrap: anywhere;
-  font-size: inherit;
   line-height: 1.15;
 }
-.task:is([data-detail=overview], [data-detail=title]) .task-title :is(.status, .status svg) {
+.task:is([data-detail=overview], [data-detail=title]) .task-title .status {
   width: 1em;
   height: 1em;
 }
-.task:is([data-detail=overview], [data-detail=title]) .status.completed svg { width: calc(13em / 18); }

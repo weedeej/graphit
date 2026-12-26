@@ -1,0 +1,24 @@
+/* Follow the actual curve so the chevron remains tangent as either port moves. */
+.wire-arrow {
+  offset-anchor: 0 0;
+  offset-distance: max(50%, 100% - 12px);
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.25;
+  pointer-events: none;
+}
+.react-flow__edge.selectable:is(:hover, :focus-visible) .wire-arrow,
+.react-flow__edge.selectable:focus-visible .react-flow__edge-path {
+  stroke: var(--focus) !important;
+}
+.react-flow__edge.trace-unrelated:not(.animated, .selected, :hover, :focus-within) .wire-arrow { opacity: .55; }
+
+/* Keep the wire solid and convey activity with a pulse instead of React Flow's dashes. */
+.react-flow__edge-wire.animated path { animation: none; stroke-dasharray: none; }
+.wire-progress { offset-anchor: 0 0; offset-distance: 56%; }
+.wire-progress circle:first-child { animation: wire-pulse 1.6s ease-out infinite; }
+@keyframes wire-pulse {
+  from { r: 6px; }
+  to { r: 13px; opacity: 0; }
+}

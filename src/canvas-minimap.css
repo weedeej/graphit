@@ -3,11 +3,18 @@
   --xy-minimap-mask-background-color: color-mix(in srgb, var(--canvas) 54%, transparent);
   --xy-minimap-node-background-color: var(--wire);
   overflow: hidden;
-  border-radius: 12px;
-  box-shadow: 0 0 0 1px var(--outline), var(--shadow);
   cursor: grab;
 }
 .canvas-minimap:active { cursor: grabbing; }
+.canvas-minimap .map-wire {
+  fill: none;
+  stroke: color-mix(in srgb, var(--wire) 64%, transparent);
+  stroke-width: 1.45px;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.canvas-minimap:hover .react-flow__minimap-mask,
+.canvas-minimap:active .react-flow__minimap-mask { stroke: var(--focus); }
 .canvas-minimap .react-flow__minimap-node {
   shape-rendering: geometricPrecision;
   vector-effect: non-scaling-stroke;

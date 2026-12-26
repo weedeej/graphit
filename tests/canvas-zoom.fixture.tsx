@@ -11,7 +11,10 @@ import type { Activity, Graph, Progress } from '../src/shared'
 const graph: Graph = {
   title: 'Release notes',
   nodes: [
-    { id: 'draft', title: 'Draft', instruction: 'Write release notes.', x: 0, y: rowSpacing / 2 },
+    {
+      id: 'draft', title: 'Draft', x: 0, y: rowSpacing / 2,
+      instruction: 'Write release notes.\nList the fixes.\nLink the issues.\nConfirm owners.',
+    },
     { id: 'review', title: 'Review', instruction: 'Check references.', x: columnSpacing, y: 0 },
   ],
   edges: [{ source: 'draft', target: 'review' }],

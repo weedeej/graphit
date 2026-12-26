@@ -1,21 +1,24 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  Background, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, SelectionMode,
-  getBezierPath, getNodesBounds, getViewportForBounds, useReactFlow, useStore, useViewport,
-  type Edge as FlowEdge, type EdgeProps, type Node, type NodeProps, type Viewport, type XYPosition,
+  Background, Handle, Position, ReactFlow, SelectionMode,
+  getNodesBounds, getViewportForBounds, useReactFlow, useStore, useViewport,
+  type Node, type NodeProps, type Viewport, type XYPosition,
 } from '@xyflow/react'
 import {
-  Check, Circle, CircleAlert, CircleQuestionMark, CircleStop, LoaderCircle, Maximize, Minus, Network, Play, Plus, Redo2, Undo2, Unlink2, X,
+  Check, Circle, CircleAlert, CircleQuestionMark, CircleStop, LoaderCircle, Maximize, Minus,
+  Network, NotepadText, PanelTop, Play, Plus, Redo2, Undo2, Unlink2,
 } from 'lucide-react'
 import type { Activity, Edge, Graph, Progress, Step } from './shared'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import type { BuildDecision } from './build-needs'
 import { CanvasGroup, GroupSelectionButton, type CanvasGroupNode } from './canvas-group-node'
 import { useCanvasGroups } from './canvas-groups'
-import { CanvasMiniMap, fittedMap, miniMapSize, type MapPlacement } from './canvas-minimap'
+import { CanvasMiniMap, fittedMap, mapPosition, miniMapSize, type MapPlacement } from './canvas-minimap'
+import './canvas-controls.css'
+import { Connection, wireAppearance, type Wire } from './canvas-wire'
 import { selectCardDetail } from './card-detail'
 import './card-detail.css'
-import { connectionStatuses, ConnectionStatus, type WireStatus } from './connection-status'
+import { connectionStatuses } from './connection-status'
 import { dependencyTrace } from './dependency-trace'
 import './dependency-trace.css'
 import { executionOrder, runPath, startNodeId } from './plan'
@@ -24,6 +27,7 @@ import { inheritedSelection, lastModelSettings } from './model-preferences'
 import { NodeResultPreview, nodeResultPreviewText } from './node-result-preview'
 
 const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
+const toolbarClearance = 74
 const minZoom = 0.1
 const cardGap = 16
 const stackSpacing = height + 36
@@ -53,7 +57,6 @@ type TaskNode = Node<{
   questions?: ReactNode
   maxHeight?: number
 }, 'task'>
-type Wire = FlowEdge<{ remove: () => void; status?: WireStatus }, 'wire'>
 
 function taskTitle(step: Step, start: boolean) {
   return step.title.trim() || (start ? 'Start Node' : 'Untitled node')
@@ -67,6 +70,7 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
     ? blockedReason ?? 'Outside the start path' : undefined
   const state = addition ? 'addition' : step.pending ? 'pending' : step.rejected ? 'rejected' : waiting ? 'waiting' : event?.status
   const startTitle = start && title.toLowerCase() === 'start node'
+  const Icon = addition ? Plus : start ? NotepadText : PanelTop
   const compact = maxHeight && (maxHeight <= stackSpacing ||
     (detail === 'full' && nodeResultPreviewText(event) && maxHeight < rowSpacing - cardGap))
   const style = { minHeight: height, maxHeight, '--task-height': height + 'px' }
@@ -82,11 +86,10 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
       {step.pending && <span className="pending-badge">Pending</span>}
       <Handle type="target" position={Position.Left} isConnectable={isConnectable} title={addition ? undefined : 'Input'} />
       <div className="task-title">
-        {!addition && !step.rejected && (
-          <span className="number" title={disconnected}>
-            {disconnected ? <Unlink2 aria-label={disconnected} /> : startTitle ? <Play fill="currentColor" /> : number}
-          </span>
-        )}
+        <span className="task-icon" title={disconnected ?? number?.toString()}>
+          {disconnected ? <Unlink2 aria-label={disconnected} />
+            : startTitle ? <Play fill="currentColor" aria-hidden="true" /> : <Icon aria-hidden="true" />}
+        </span>
         <h2 title={title}>{title}</h2>
         {!addition && !disconnected && !step.pending && <Status event={event} rejected={step.rejected} waiting={waiting} />}
       </div>
@@ -113,32 +116,6 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
       )}
       {!addition && <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />}
     </article>
-  )
-}
-
-function Connection({ selected, data, ...props }: EdgeProps<Wire>) {
-  const [path, x, y] = getBezierPath({ ...props, targetX: props.targetX - 5 })
-  return (
-    <>
-      <BaseEdge id={props.id} path={path} style={props.style} markerEnd={props.markerEnd} />
-      {data?.status && <ConnectionStatus x={x} y={y} status={data.status} />}
-      {selected && (
-        <EdgeLabelRenderer>
-          <button
-            className={'disconnect nodrag nopan' + (data?.status ? ' with-status' : '')}
-            style={{ transform: 'translate(-50%, -50%) translate(' + x + 'px,' + y + 'px)' }}
-            aria-label="Remove connection" title="Remove connection"
-            onClick={event => {
-              // The label portal bubbles to the edge, which would reselect it over the dependent.
-              event.stopPropagation()
-              data?.remove()
-            }}
-          >
-            <X size={16} />
-          </button>
-        </EdgeLabelRenderer>
-      )}
-    </>
   )
 }
 
@@ -276,15 +253,15 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
     const from = events.get(edge.source)?.status
     const to = events.get(edge.target)?.status
     const active = from === 'completed' && to === 'running' && !waiting(edge.target)
-    const color = selected || active ? 'var(--focus)' : trace?.isBlocker(edge) ? 'var(--amber)'
-      : from === 'completed' ? 'var(--green)'
-      : disconnected ? 'var(--outline)' : 'var(--wire)'
     return {
       ...edge, id: edge.source + ':' + edge.target, type: 'wire',
       className: trace?.edgeClass(edge),
       selected, selectable, focusable: selectable, animated: active, data: { remove, status: statuses.get(edge) },
-      style: { stroke: color, strokeWidth: selected || active ? 2.6 : 2, strokeDasharray: disconnected ? '5 5' : undefined },
-      markerEnd: { type: MarkerType.ArrowClosed, color, markerUnits: 'userSpaceOnUse', width: 20, height: 20 },
+      ...wireAppearance({
+        selected, active, disconnected, blocked: !!trace?.isBlocker(edge),
+        sourceStart: edge.source === startId, completed: from === 'completed',
+        targetSelected: edge.target === selectedId, targetCompleted: to === 'completed',
+      }),
     }
   })
   const groups = useCanvasGroups(nodes, edges, node => !!node.data.activity?.length || !!node.data.questions)
@@ -368,10 +345,12 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
     const left = view.x + node.position.x * view.zoom
     const x = nudge(left, width * view.zoom, panelWidth)
     const map = miniMapSize(panelWidth, panelHeight, mapPlacement?.maxWidth)
-    const nearMap = mapPlacement?.position === 'top-left' ? left + x < map.width + map.margin
+    const mapCorner = mapPosition(panelWidth, mapPlacement)
+    const nearMap = mapCorner === 'top-left' ? left + x < map.width + map.margin
       : left + x + width * view.zoom > panelWidth - map.width - map.margin
-    const top = nearMap ? map.height + map.margin : 0
-    const y = nudge(view.y + node.position.y * view.zoom - top, (node.measured?.height ?? height) * view.zoom, panelHeight - 74 - top)
+    const top = nearMap && mapCorner !== 'bottom-right' ? map.height + map.margin : 0
+    const bottom = nearMap && mapCorner === 'bottom-right' ? Math.max(toolbarClearance, map.height + map.margin) : toolbarClearance
+    const y = nudge(view.y + node.position.y * view.zoom - top, (node.measured?.height ?? height) * view.zoom, panelHeight - bottom - top)
     if (x || y) {
       previousView.current ??= view
       void flow.setViewport({ x: view.x + x, y: view.y + y, zoom: view.zoom })
@@ -400,7 +379,11 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
   function add(at?: XYPosition, port?: { id: string; outgoing: boolean }) {
     if (locked || !frame.current) return
     const rect = frame.current.getBoundingClientRect()
-    const center = flow.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 })
+    // Redo restores the saved position without the inspector's temporary pan.
+    // Start the stack in the center of the usable canvas above the controls.
+    const center = flow.screenToFlowPosition({
+      x: rect.left + rect.width / 2, y: rect.top + (rect.height - toolbarClearance) / 2,
+    })
     const pos = at ?? { x: center.x - width / 2, y: center.y - height / 2 }
     while (graph.nodes.some((n) => Math.abs(n.x - pos.x) < width + cardGap && Math.abs(n.y - pos.y) < height + cardGap)) {
       pos.y += stackSpacing
@@ -470,11 +453,11 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
         <Background gap={20} size={1.15} color="var(--dot)" />
         <CanvasMiniMap onAdjust={adjust} placement={mapPlacement} />
       </ReactFlow>
+      <ZoomControls onAdjust={adjust} onFit={() => setFitCount(n => n + 1)} />
       <div className="toolbar">
-        <ZoomControls onAdjust={adjust} onFit={() => setFitCount(n => n + 1)} />
-        <i />
         <button title="Undo (Ctrl+Z)" aria-label="Undo" onClick={undo} disabled={!undo}><Undo2 /></button>
         <button title="Redo (Ctrl+Shift+Z)" aria-label="Redo" onClick={redo} disabled={!redo}><Redo2 /></button>
+        <i />
         <button title="Clean graph" aria-label="Clean graph" onClick={cleanGraph} disabled={locked || graph.nodes.length < 2}>
           <Network />
         </button>

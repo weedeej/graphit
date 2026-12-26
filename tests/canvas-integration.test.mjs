@@ -142,3 +142,39 @@ test('a collapsed connection keeps its indicator, deletion guard and dependency 
   assert.ok(await stroke('plan:review') > original)
   assert.equal(await inspector.getByLabel('Instructions').inputValue(), 'Review the preview.')
 })
+
+test('redoing Add node keeps the restored card visible and clear of the canvas controls', async t => {
+  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } })
+  // Both central positions are occupied, so Add node places the card below them.
+  await installCanvas(page, graph)
+  await page.route('https://graphit.test/', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
+  await page.goto('https://graphit.test/')
+  await page.addStyleTag({ content: outputFiles.find(file => file.path.endsWith('.css')).text })
+  await page.addScriptTag({ content: outputFiles.find(file => file.path.endsWith('.js')).text })
+  const button = name => page.getByRole('button', { name, exact: true })
+  const card = button('Untitled node')
+  const inspector = page.getByRole('complementary', { name: 'Node' })
+  const map = page.getByTestId('rf__minimap')
+  await map.waitFor()
+  await button('Add node').click()
+  await card.waitFor()
+  await inspector.waitFor()
+  await button('Undo').click()
+  await card.waitFor({ state: 'hidden' })
+  await inspector.waitFor({ state: 'hidden' })
+  await button('Redo').click()
+  await card.waitFor()
+  const [node, canvas, toolbar, zoom, minimap] = await Promise.all([
+    card.boundingBox(), page.getByRole('application').boundingBox(), page.locator('.toolbar').boundingBox(),
+    page.locator('.zoom').boundingBox(), map.boundingBox(),
+  ])
+  assert.ok(node.x >= canvas.x && node.x + node.width <= canvas.x + canvas.width)
+  assert.ok(node.y >= canvas.y && node.y + node.height <= canvas.y + canvas.height)
+  for (const [name, control] of Object.entries({ toolbar, zoom, minimap })) {
+    assert.ok(node.x + node.width <= control.x || control.x + control.width <= node.x ||
+      node.y + node.height <= control.y || control.y + control.height <= node.y,
+      'The restored card overlaps the ' + name)
+  }
+})

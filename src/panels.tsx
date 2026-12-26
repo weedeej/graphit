@@ -4,6 +4,7 @@ import { AgentReply } from './agent-reply'
 import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
+import { GitButton } from './git-inspector'
 import { useMentionPicker, type MentionSource } from './mention-picker'
 import { ModelSettingsButton } from './model-settings'
 import { startNodeId } from './plan'
@@ -166,6 +167,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
     <aside className="node-inspector" aria-label="Node">
       <div className="inspector-head">
         {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
+        {!node.additionOf && !node.pending && <GitButton canvasId={doc.id} nodeId={node.id} />}
         {!node.additionOf && !node.pending && <UsageButton doc={doc} nodeId={node.id} />}
         {!node.additionOf && !node.pending && <WriteScopeEditor value={node.writeScope} disabled={locked}
           onChange={writeScope => {

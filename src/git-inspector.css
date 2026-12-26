@@ -1,0 +1,71 @@
+.inspector-head > .git-inspector[popover]:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(520px, 100% - 16px);
+  user-select: text;
+}
+.inspector-head > .git-inspector[popover]:has(.git-toolbar [aria-pressed]) {
+  width: min(820px, 100% - 16px);
+}
+.git-inspector strong { color: var(--ink); font-weight: 620; }
+.git-inspector button { width: auto; flex-shrink: 0; font-size: 12px; }
+.git-inspector button:focus-visible, .git-inspector pre:focus-visible { outline-offset: -2px; }
+.git-inspector [role=alert] { color: var(--red); }
+.git-inspector [role=status] { padding-top: 4px; }
+.git-toolbar, .git-repository, .git-repository span, .git-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.git-toolbar { flex: none; margin-right: -6px; }
+.git-toolbar strong { flex: 1; }
+.git-toolbar button:first-child { margin-left: -6px; }
+.git-toolbar button[aria-pressed=true] { color: var(--accent); background: var(--wash); }
+.git-repository {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-block: 7px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+.git-repository span { color: var(--accent); }
+.git-list, .git-inspector pre {
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--outline) transparent;
+  overscroll-behavior: contain;
+}
+.git-list > [role=group] + [role=group] { margin-top: 12px; }
+.git-group { padding-top: 6px; font-size: 12px; }
+.git-group.staged > strong { color: var(--green); }
+.git-group.conflicted > strong { color: var(--red); }
+.git-file { gap: 4px; }
+.git-file button:first-child {
+  flex: 1;
+  height: auto;
+  min-height: 30px;
+  padding-block: 4px;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-weight: 400;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  text-align: left;
+}
+.git-file [role=img] { display: flex; color: var(--accent); }
+.git-file [role=img] .lucide { width: 14px; height: 14px; }
+.git-inspector pre {
+  margin: 0;
+  padding: 8px 10px;
+  font: 12px/1.5 var(--mono);
+  letter-spacing: normal;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas);
+}
+.git-inspector .added { color: var(--green); background: var(--success); }
+.git-inspector .removed { color: var(--red); background: var(--fail); }
+.git-inspector .hunk { color: var(--accent); }

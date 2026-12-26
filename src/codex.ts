@@ -381,6 +381,7 @@ function openSession(
   // Workers have their own turn IDs. Remember which ones ended with an earlier chat message.
   const retired = new Set<string>()
   const requestTurns = new Set<string>()
+  const workerFolders = new Map<string, string>()
   const patches = new PatchScope(path => turn?.live?.checkWrite?.(path))
   let previousScoped = false
   let threadId: string | undefined
@@ -618,6 +619,9 @@ function openSession(
         }
         continue
       }
+      if (method === 'thread/started' && params?.thread?.id && typeof params.thread.cwd === 'string') {
+        workerFolders.set(params.thread.id, params.thread.cwd)
+      }
       // Check worker patches before retiring their turn, even without an activity feed.
       if (turn && threadId && params && (params.item?.type === 'fileChange' ||
           method === 'item/fileChange/patchUpdated' || method === 'turn/completed')) {
@@ -627,6 +631,10 @@ function openSession(
         if (current) {
           if (key) requestTurns.add(key)
           patches.observe(method, params)
+          if (params.threadId && params.threadId !== threadId && key &&
+              (method === 'turn/completed' || method === 'item/completed')) {
+            turn.notify?.(method, params, { cwd: workerFolders.get(params.threadId), workerTurn: key })
+          }
         }
       }
       if (params?.threadId !== threadId && (method === 'turn/started' || method === 'turn/completed')) {
@@ -666,7 +674,7 @@ function openSession(
         if (changed) turn.onUsage?.({ ...turn.usage })
         continue
       }
-      const answer = turn.notify?.(method, params)
+      const answer = turn.notify?.(method, params, { cwd: initial.cwd })
       if (typeof answer === 'string') turn.answer = answer
       if (kind === 'node' && method === 'item/completed' &&
           params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {

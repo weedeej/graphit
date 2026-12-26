@@ -55,6 +55,8 @@ Codex receives context about peer tasks. Parallel tasks share the project folder
 
 The node's task and applicable `AGENTS.md` instructions can direct Codex to another folder if your permissions allow it. For example, when a node starts in `graphit`, the shared Graphit rules direct Codex to make desktop app changes in `graphit-prototype`, where the local prototype instructions also apply.
 
+Open **Git changes** in a node or Quick Chat. Graphit finds Git worktrees by looking up the project folder and the paths Codex reported editing. Each worktree shows its root, current branch and changes, including work by others. A pencil means Codex reported editing that path in this node or chat. It doesn't identify which lines Codex changed. Click a file for its diff, choose **History** for its commits or **Refresh** in the file list to check again.
+
 ## Local storage
 
 Graphit stores the project list and tabs in `%APPDATA%\graphit-prototype\library.json`. Each `canvases\<canvas-id>\canvas.json` contains the graph, progress and activity for that canvas. Upgrading imports the previous `workspace.json` and `graph.json` once and leaves them and the old `versions` folder intact.

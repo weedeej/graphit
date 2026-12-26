@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { basename } from 'node:path'
+import { basename, isAbsolute, parse, resolve, sep } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type { Activity, ChatProgress } from './shared'
 
 type Entry = Omit<Activity, 'nodeId'>
-type Change = { path: string; kind?: { type: string } }
+type Change = { path: string; kind?: { type: string; move_path?: string | null; movePath?: string | null } }
 type Item = {
   id: string
   type: string
@@ -20,7 +21,8 @@ type Item = {
   server?: string
   namespace?: string
 }
-type Notification = { item?: Item; itemId?: string; delta?: string; changes?: Change[] }
+type Notification = { item?: Item; itemId?: string; delta?: string; changes?: Change[]; turn?: { items?: Item[] } }
+type Source = { cwd?: string; workerTurn?: string }
 
 function visibleMessage(item: Item) {
   const display = item.moderation?.display
@@ -62,6 +64,20 @@ function fileEdits(changes?: Change[]) {
   }).join(', ')
 }
 
+function editPaths(changes: Change[], cwd?: string) {
+  const paths = new Set<string>()
+  for (const { path, kind } of changes) {
+    for (const file of [path, kind?.move_path ?? kind?.movePath]) {
+      if (typeof file !== 'string' || !file || file.includes('\0')) continue
+      // Never resolve against Graphit's process directory or a drive's implicit cwd.
+      if (parse(file).root && !isAbsolute(file)) continue
+      if (cwd && isAbsolute(cwd)) paths.add(resolve(cwd, file))
+      else if (isAbsolute(file) && (sep !== '\\' || parse(file).root.length > 1)) paths.add(resolve(file))
+    }
+  }
+  return [...paths]
+}
+
 function toolName(item: Item) {
   switch (item.type) {
     case 'commandExecution': return commandName(item)
@@ -86,7 +102,8 @@ export function activityFeed(emit: (event: Entry) => void) {
 
   function publish(event: Entry) {
     const previous = latest.get(event.id)
-    if (previous?.text === event.text && previous.status === event.status) return
+    if (previous?.text === event.text && previous.status === event.status &&
+        isDeepStrictEqual(previous.editedPaths, event.editedPaths)) return
     latest.set(event.id, event)
     emit(event)
   }
@@ -96,8 +113,26 @@ export function activityFeed(emit: (event: Entry) => void) {
     publish({ id, kind: 'commentary', text: redact(text) })
   }
 
-  return (method: string, params: Notification) => {
+  function completedEdit(item: Item, source?: Source) {
+    if (item.type !== 'fileChange' || !item.id || item.status !== 'completed' || item.exitCode || !item.changes?.length) return
+    const editedPaths = editPaths(item.changes, source?.cwd)
+    if (!editedPaths.length) return
+    const id = source?.workerTurn ? source.workerTurn + ':' + item.id : item.id
+    publish({ id, kind: 'tool', text: fileEdits(item.changes), status: 'completed', editedPaths })
+    return true
+  }
+
+  return (method: string, params: Notification, source?: Source) => {
     const { item, itemId, delta, changes } = params
+    // A turn summary can be the only report of an edit. Only confirmed edits
+    // from workers belong in the parent feed, never worker messages or proposals.
+    if (method === 'turn/completed') {
+      for (const entry of params.turn?.items ?? []) completedEdit(entry, source)
+      return
+    }
+    const done = method === 'item/completed'
+    if (done && item && completedEdit(item, source)) return
+    if (source?.workerTurn) return
     if (method === 'item/agentMessage/delta' && itemId && delta && commentary.has(itemId)) {
       const text = commentary.get(itemId)! + delta
       commentary.set(itemId, text)
@@ -106,7 +141,6 @@ export function activityFeed(emit: (event: Entry) => void) {
     if (method === 'item/fileChange/patchUpdated' && itemId && changes) {
       publish({ id: itemId, kind: 'tool', text: fileEdits(changes), status: 'running' })
     }
-    const done = method === 'item/completed'
     if ((!done && method !== 'item/started') || !item?.id) return
     const { id } = item
     if (item.type === 'agentMessage') {
@@ -135,7 +169,8 @@ export function chatFeed(emit?: (event: ChatProgress) => void) {
   const hidden = new Set<string>()
   let reply: { id: string; text: string } | undefined
 
-  return (method: string, params: Notification) => {
+  return (method: string, params: Notification, source?: Source) => {
+    if (source?.workerTurn) return activity?.(method, params, source)
     const { item, itemId, delta } = params
     const id = item?.id ?? itemId
     const blocked = (item?.type === 'agentMessage' && !visibleMessage(item)) || (id != null && hidden.has(id))
@@ -143,7 +178,7 @@ export function chatFeed(emit?: (event: ChatProgress) => void) {
       hidden.add(id)
       if (shownCommentary.delete(id)) emit?.({ id, kind: 'commentary', text: '' })
     }
-    if (!blocked) activity?.(method, params)
+    if (!blocked) activity?.(method, params, source)
     if (method === 'item/agentMessage/delta' && delta && !blocked && reply && itemId === reply.id) {
       reply.text += delta
       emit?.({ kind: 'answer', text: reply.text })

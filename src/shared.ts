@@ -1,4 +1,5 @@
 import type { CodexAnswer, CodexPrompt } from './codex-request'
+import type { GitFileRequest, GitRepository, GitTarget } from './git-types'
 import type { TaskPreference } from './model-preferences'
 import type { ResultEvidence, ResultNote } from './result-evidence'
 
@@ -164,6 +165,7 @@ export type Activity = {
   text: string
   sender?: string
   status?: 'running' | 'completed' | 'failed'
+  editedPaths?: string[]
 }
 export type ChatProgress = Omit<Activity, 'nodeId'> | { kind: 'answer'; text: string }
   | { kind: 'usage'; attempt: UsageAttempt }
@@ -197,6 +199,8 @@ export interface Graphit {
   load(): Promise<Library>
   chooseWorkspace(): Promise<{ project: Project; canvas: CanvasDoc } | null>
   newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
+  gitChanges(target: GitTarget): Promise<GitRepository[]>
+  gitFile(target: GitTarget, request: GitFileRequest): Promise<string>
   saveResultNotes(canvasId: string, nodeId: string, output: string, notes: ResultNote[], attemptId?: string): Promise<void>
   proposeFollowUp(projectId: string, instruction: string, evidence: ResultEvidence): Promise<void>
   openResultSource(projectId: string, target: string): Promise<import('./result-source').ResultSource | null>

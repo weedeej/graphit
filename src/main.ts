@@ -1,13 +1,14 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
 import { steerActivity } from './codex-activity'
 import type { CodexResponder } from './codex-request'
+import { gitChanges, gitFile } from './git-changes'
 import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
@@ -16,7 +17,7 @@ import { PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore, type ResolveProvider } from './providers'
 import { openResultSource } from './result-source'
 import { runGraph, runTask } from './runner'
-import { isManagedProvider, validWriteScope, type Activity, type Mention, type Progress, type RunMode,
+import { isManagedProvider, validWriteScope, type Activity, type ChatProgress, type Mention, type Progress, type RunMode,
   type SteerTarget, type UsageAttempt } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
@@ -41,6 +42,11 @@ function checkChatId(id: unknown): asserts id is string {
 
 function checkProjectId(id: unknown): asserts id is string {
   if (typeof id !== 'string' || !id.trim()) throw new Error('Unknown project.')
+}
+
+function completedEdits(event: ChatProgress) {
+  if (event.kind !== 'tool' || event.status !== 'completed' || !Array.isArray(event.editedPaths)) return []
+  return event.editedPaths.filter(path => typeof path === 'string' && isAbsolute(path) && !path.includes('\0'))
 }
 
 function checkPreferences(value: unknown): asserts value is TaskPreference[] | undefined {
@@ -301,22 +307,50 @@ function openCanvas() {
     return provider && isManagedProvider(provider) ? providers.listModels(provider) : listModels(folder, provider)
   })
 
-  const chats = new Map<string, {
-    projectId: string
+  type ChatSession = {
     controller: AbortController
     provider?: string
     resolveProvider?: ResolveProvider
     session?: ReturnType<typeof createChat>
     context?: { message: string; steering?: string[]; reply: string }
     busy: boolean
-  }>()
+  }
+  // A failed turn ends the session, but its completed edits still belong to the open chat.
+  type Chat = { projectId: string; editedPaths: Set<string>; active?: ChatSession }
+  const chats = new Map<string, Chat>()
+  function chatFor(chatId: string, projectId: string) {
+    const chat = chats.get(chatId)
+    if (chat ? chat.projectId !== projectId : [...chats.values()].some(open => open.projectId === projectId)) {
+      throw new Error('This message does not belong to the open chat.')
+    }
+    return chat
+  }
+  function gitContext(target: unknown): [folder: string, editedPaths: string[]] {
+    if (target && typeof target === 'object' && Object.keys(target).length === 2) {
+      if ('canvasId' in target && 'nodeId' in target) {
+        const canvas = store.canvas(target.canvasId)
+        if (!canvas.graph.nodes.some(node => node.id === target.nodeId)) throw new Error('Unknown node.')
+        const paths = canvas.activity.filter(event => event.nodeId === target.nodeId).flatMap(completedEdits)
+        return [store.projectFolder(canvas.projectId), [...new Set(paths)]]
+      }
+      if ('chatId' in target && 'projectId' in target) {
+        checkChatId(target.chatId)
+        checkProjectId(target.projectId)
+        const chat = chatFor(target.chatId, target.projectId)
+        return [store.projectFolder(target.projectId), chat ? [...chat.editedPaths] : []]
+      }
+    }
+    throw new Error('Invalid Git target.')
+  }
+  handle('git-changes', target => gitChanges(...gitContext(target)))
+  handle('git-file', (target, request) => gitFile(...gitContext(target), request))
   function closeChats() {
-    for (const chat of chats.values()) chat.controller.abort()
+    for (const chat of chats.values()) chat.active?.controller.abort()
     chats.clear()
   }
   handle('close-chat', id => {
     checkChatId(id)
-    chats.get(id)?.controller.abort()
+    chats.get(id)?.active?.controller.abort()
     chats.delete(id)
   })
   // Invoke replies can overtake webContents.send. Mark the end of the turn on
@@ -339,24 +373,28 @@ function openCanvas() {
         (preferences && defaults?.provider !== settings?.provider)) throw new Error('Invalid model settings.')
     if (!validRanges(message, mentions)) throw new Error('Invalid chat mentions.')
     if (!validWriteScope(writeScope)) throw new Error('Invalid write scope.')
-    let chat = chats.get(chatId)
-    if (chat ? chat.projectId !== projectId : [...chats.values()].some(open => open.projectId === projectId)) {
-      throw new Error('This message does not belong to the open chat.')
-    }
+    const state: Chat = chatFor(chatId, projectId) ?? { projectId, editedPaths: new Set() }
+    let chat = state.active
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
     const controller = chat?.controller ?? new AbortController()
     try {
       const folder = store.projectFolder(projectId)
       if (!chat) {
         chat = {
-          projectId, controller, busy: false,
+          controller, busy: false,
           provider: settings?.provider, resolveProvider: boundProvider(providers.resolve),
         }
-        chats.set(chatId, chat)
+        state.active = chat
+        chats.set(chatId, state)
       }
       if (settings?.provider !== chat.provider) throw new Error('Start a new Quick Chat to change model providers.')
       chat.busy = true
       const currentChat = chat
+      const onActivity = (event: ChatProgress) => {
+        if (controller.signal.aborted) return
+        for (const path of completedEdits(event)) state.editedPaths.add(path)
+        send('chat-progress', event, chatId)
+      }
       const respond = prompts.responder({ chatId }, controller.signal)
       const draft = { text: message, mentions: mentions ?? [] }
       const input = chatInput(draft, store.data.canvases, projectId)
@@ -370,11 +408,10 @@ function openCanvas() {
         node: { id: chatId, title: '', instruction: message, x: 0, y: 0, writeScope, modelSettings: settings,
           inheritedModelSettings: preferences ? defaults ?? null : undefined },
         workspace: folder, prompt, signal: controller.signal, respond, preferences,
-        chat: () => currentChat.session ??= createChat(folder, controller.signal, respond,
-          event => send('chat-progress', event, chatId), currentChat.resolveProvider),
+        chat: () => currentChat.session ??= createChat(folder, controller.signal, respond, onActivity, currentChat.resolveProvider),
         live: liveTurn(projectId, { chatId }, draft.mentions), resolveProvider: chat.resolveProvider,
         stepContext: () => ({ references: stepReferences(input.references) }),
-        onActivity: activity => send('chat-progress', activity, chatId),
+        onActivity,
         onUsage: attempt => send('chat-progress', { kind: 'usage', attempt }, chatId),
       })
       controller.signal.throwIfAborted()
@@ -389,8 +426,7 @@ function openCanvas() {
       return reply
     } catch (error) {
       controller.abort()
-      // A closed chat can still be unwinding after its replacement has opened.
-      if (chats.get(chatId)?.controller === controller) chats.delete(chatId)
+      state.active = undefined
       throw error
     }
   })

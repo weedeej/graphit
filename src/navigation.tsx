@@ -8,6 +8,7 @@ import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
 import { CodexPromptForm } from './codex-dialog'
+import { GitButton } from './git-inspector'
 import { interactionTime, minute } from './interaction-time'
 import { lastModelSettings, matchPreference, taskPreferences } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
@@ -179,6 +180,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
       <div className="inspector-head">
         {prompts.length ? <Status waiting /> : <MessageCircleMore />}
         <h2 title={project.folder}>{label}</h2>
+        {visible && <GitButton chatId={id} projectId={project.id} />}
         {visible && <UsageButton turns={turns} />}
         {visible && <WriteScopeEditor value={writeScope} onChange={setWriteScope} disabled={waiting} />}
         {visible && <ModelSettingsButton projectId={project.id} value={modelSettings}

@@ -26,7 +26,7 @@ for (const surface of ['canvas', 'minimap']) {
     const page = await open(t)
     const draft = page.getByRole('button', { name: 'Draft', exact: true })
     const review = page.getByRole('button', { name: 'Review', exact: true })
-    const description = review.getByText('Check references.')
+    const instructions = review.getByText('Check references.')
     const log = review.getByRole('region', { name: 'Review activity' })
     const preview = draft.getByText('release.md', { exact: true })
     const percentage = async () => parseInt(await page.getByTitle('Actual size').innerText(), 10)
@@ -65,13 +65,15 @@ for (const surface of ['canvas', 'minimap']) {
     }
 
     async function checkHeaders() {
+      assert.ok(await instructions.isVisible(), 'Running node instructions stay visible')
+      assert.ok(await draft.getByText('Write release notes.').isVisible(), 'Completed node instructions stay visible')
       await header(review, 'Review', 'In progress')
       return header(draft, 'Draft', 'Completed')
     }
 
     await log.waitFor()
     await preview.waitFor()
-    await description.waitFor()
+    await instructions.waitFor()
     await t.waitFor(checkPreview)
     await t.waitFor(checkConnection)
     const initial = await checkHeaders()
@@ -95,29 +97,31 @@ for (const surface of ['canvas', 'minimap']) {
     await target.hover()
     let turns = 0
     const step = 60
-    while (await description.isVisible()) {
+    let distant = initial
+    while (await log.isVisible() || distant.title <= initial.title || distant.state <= initial.state) {
       await wheel(step)
+      distant = await checkHeaders()
       turns++
     }
     assert.equal(await log.isVisible(), false)
     assert.equal(await preview.isVisible(), false)
-    const distant = await checkHeaders()
     assert.ok(distant.width < initial.width)
     assert.ok(distant.title > initial.title && distant.state > initial.state)
     await t.waitFor(checkConnection)
     await page.evaluate(() => window.appendActivity('References checked.'))
 
-    let sawDescriptionOnly = false
+    let sawInstructionsOnly = false
     for (let i = 0; i < turns; i++) {
       await wheel(-step)
-      if (await description.isVisible() && !await log.isVisible()) {
-        sawDescriptionOnly = true
+      assert.ok(await instructions.isVisible())
+      if (!await log.isVisible()) {
+        sawInstructionsOnly = true
         assert.equal(await preview.isVisible(), false)
         await t.waitFor(checkConnection)
       }
     }
-    assert.ok(sawDescriptionOnly, 'The description returns before the log and preview')
-    assert.ok(await description.isVisible())
+    assert.ok(sawInstructionsOnly, 'Instructions remain visible before the log and preview return')
+    assert.ok(await instructions.isVisible())
     assert.ok(await preview.isVisible())
     await t.waitFor(checkPreview)
     await log.getByText('References checked.').waitFor()
@@ -137,7 +141,7 @@ for (const surface of ['canvas', 'minimap']) {
       await log.waitFor({ state: 'hidden' })
       const overview = await checkHeaders()
       assert.ok(overview.width < distant.width)
-      assert.equal(await description.isVisible(), false)
+      assert.equal(await instructions.isVisible(), true)
       assert.equal(await preview.isVisible(), false)
       await t.waitFor(checkConnection)
       await page.evaluate(() => window.appendActivity('Preparing summary.'))

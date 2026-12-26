@@ -4,6 +4,29 @@ import test from 'node:test'
 import { chromium } from 'playwright-core'
 import { installCanvas } from './canvas-bridge.mjs'
 
+test('fitting a wide graph keeps node instructions visible below the title', async t => {
+  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const nodes = [
+    { id: 'draft', title: 'Draft', instruction: 'Write the release notes.', x: 0, y: 0 },
+    { id: 'review', title: 'Check the release notes', instruction: 'Verify the links and check the spelling.', x: 2070, y: 0 },
+  ]
+  await installCanvas(page, { title: 'Notes', nodes, edges: [{ source: 'draft', target: 'review' }] })
+  await page.goto(new URL('../dist/index.html', import.meta.url).href)
+  const actualSize = page.getByTitle('Actual size')
+  await t.waitFor(async () => assert.ok(parseInt(await actualSize.innerText(), 10) < 100))
+  for (const { title, instruction } of nodes) {
+    const card = page.getByRole('button', { name: title, exact: true })
+    const heading = await card.getByRole('heading', { name: title }).boundingBox()
+    const text = card.getByText(instruction, { exact: true })
+    assert.ok(await text.isVisible(), title + ' instructions should be visible at fit zoom')
+    const preview = await text.boundingBox()
+    const box = await card.boundingBox()
+    assert.ok(preview.y >= heading.y + heading.height && preview.y + preview.height <= box.y + box.height)
+  }
+})
+
 test('undo and redo keep a matched model and its downstream results after a canvas rename', async t => {
   const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
   t.after(() => browser.close())

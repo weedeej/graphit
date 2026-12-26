@@ -1,4 +1,3 @@
-.task:is([data-detail=overview], [data-detail=title]) > p,
 .task[data-detail]:not([data-detail=full]) > .node-result-preview {
   display: none;
 }
@@ -13,17 +12,31 @@
 }
 
 .task:is([data-detail=overview], [data-detail=title]),
-.task[data-detail=description]:not(:has(> p)) {
+.task[data-detail=instructions]:not(:has(> p)) {
   display: flex;
   flex-direction: column;
   justify-content: center;
 }
 
-/* Use the same space for three lines at badge size or two larger lines.
-   Keep the start and disconnected icons when the ordinal no longer fits. */
+/* Reserve space below the enlarged title for the node's own instructions.
+   Cards without instructions can still use the entire height for the title. */
 .task[data-detail=title] .task-title { font-size: 28px; }
 .task[data-detail=overview] .task-title { font-size: 42px; --title-lines: 2; }
 .task[data-detail=overview] .number:not(:has(svg)) { display: none; }
+.task:is([data-detail=overview], [data-detail=title]):has(> p) {
+  padding: 12px;
+  gap: 4px;
+  --title-lines: 2;
+}
+.task:is([data-detail=overview], [data-detail=title]):has(> p) .task-title { gap: 6px; }
+.task:is([data-detail=overview], [data-detail=title]) > p {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.25;
+  -webkit-line-clamp: 2;
+}
+.task[data-detail=overview]:has(> p) .task-title { font-size: 32px; }
+.task[data-detail=overview] > p { font-size: 24px; -webkit-line-clamp: 1; }
 .task.compact:has(> .task-questions) .task-title { --title-lines: 1; }
 .task:is([data-detail=overview], [data-detail=title]) .task-title h2 {
   display: -webkit-box;

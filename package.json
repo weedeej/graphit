@@ -1,7 +1,7 @@
 {
   "name": "graphit-prototype",
   "productName": "Graphit",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "private": true,
   "main": "dist/main.cjs",
   "scripts": {

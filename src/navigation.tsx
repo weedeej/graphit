@@ -13,7 +13,9 @@ import { ComparisonButton } from './comparison-view'
 import { ContextEditor, contextForMentions } from './context-editor'
 import { GitButton } from './git-inspector'
 import { interactionTime, minute } from './interaction-time'
-import { lastModelSettings, matchPreference, taskPreferences } from './model-preferences'
+import {
+  chatSelection, chooseModel, inheritedSelection, isAutomaticSelection, lastModelSettings, settingsForStep, taskPreferences,
+} from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import type { ContextLinks } from './node-context'
 import { ActivityEntry } from './panels'
@@ -104,12 +106,11 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
   const label = projectName(project)
   const [turns, setTurns] = useState<ChatTurn[]>(restored?.turns ?? [])
   const [composer, setComposer] = useState<ComposerState>()
-  const [modelSettings, setModelSettings] = useState(() => restored ? restored.settings : lastModelSettings(project.id))
+  const [selection, setSelection] = useState(() =>
+    restored ? chatSelection(restored) : inheritedSelection(lastModelSettings(project.id)))
   const [writeScope, setWriteScope] = useState(restored?.writeScope)
   const [submitted, setSubmitted] = useState(restored?.submitted)
   const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
-  const defaults = useRef(restored ? restored.defaults : modelSettings)
-  const [manual, setManual] = useState(restored?.manual ?? false)
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
   const prompts = workspace.prompts.filter(request => request.chatId === id)
@@ -184,12 +185,15 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
     setSubmitted({ draft, context })
     setTurns(prev => [...prev, { text, activity: [], reply: '', status: 'waiting' }])
     try {
-      const preferences = manual ? undefined : taskPreferences(project.id)
-      const matched = !index && preferences ? matchPreference(preferences, text, modelSettings) : undefined
-      if (matched) setModelSettings(matched)
+      const preferences = isAutomaticSelection(selection) ? taskPreferences(project.id) : undefined
+      const defaults = selection.inheritedModelSettings ?? undefined
+      // Keep the first turn's match for follow-ups until the developer resets it.
+      const continuing = index && selection.inheritedModelSettings !== undefined
+      const settings = continuing ? selection.modelSettings : settingsForStep(selection, text, preferences)
+      if (preferences && !continuing) setSelection(chatSelection({ settings, defaults, manual: false }))
       const options: [string[]?, ContextLinks?] = context ? [writeScope, context] : writeScope ? [writeScope] : []
-      const reply = await window.graphit.sendChat(id, project.id, draft.text, matched ?? modelSettings, draft.mentions,
-        preferences, defaults.current, ...options)
+      const reply = await window.graphit.sendChat(id, project.id, draft.text, settings, draft.mentions,
+        preferences, defaults, ...options)
       finish(index, 'completed', reply)
     } catch (e) {
       const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)
@@ -209,12 +213,8 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
           draft={waiting ? submitted?.draft : composer} value={waiting ? submitted?.context : context}
           onChange={setContext} disabled={waiting} />}
         {visible && <WriteScopeEditor value={writeScope} onChange={setWriteScope} disabled={waiting} />}
-        {visible && <ModelSettingsButton projectId={project.id} value={modelSettings}
-          onChange={value => {
-            setManual(!!value)
-            defaults.current = undefined
-            setModelSettings(value)
-          }} disabled={waiting} />}
+        {visible && <ModelSettingsButton projectId={project.id} value={selection.modelSettings}
+          onChange={value => setSelection(chooseModel(selection, value))} disabled={waiting} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
         <button title="Close chat" aria-label="Close chat" onClick={close}><X /></button>
       </div>

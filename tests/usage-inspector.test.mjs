@@ -104,6 +104,49 @@ test('Usage keeps the failed attempt after retry and counts shared work once aft
   }
 })
 
+test('Usage shows the rerouted models and one combined estimate on nodes and Quick Chat', async t => {
+  const attempt = {
+    provider: 'openai', model: 'gpt-5.4-mini', attemptId: 'first', nodeId: 'draft', status: 'completed',
+    inputTokens: 140, cachedInputTokens: 35, outputTokens: 9,
+    modelUsage: [
+      { model: 'gpt-5.3-codex', inputTokens: 100, cachedInputTokens: 25, outputTokens: 5 },
+      { model: 'gpt-5.4-mini', inputTokens: 40, cachedInputTokens: 10, outputTokens: 4 },
+    ],
+  }
+  const { page, button, dialog, open, close, check } = await editor(t, { run: [attempt] })
+  const totals = { 'Total tokens': '149', 'Standard API estimate': '$0.000246875' }
+  const details = { ...totals, Model: 'gpt-5.3-codex → gpt-5.4-mini', 'Input tokens': '140',
+    'Of which cached': '35', 'Output tokens': '9' }
+  await button('Run').click()
+  await button('Draft').click()
+  const node = page.getByRole('complementary', { name: 'Node' })
+  await open(node)
+  await check('Node total', totals)
+  await check('Attempt 1', details)
+  assert.equal(await dialog.getByRole('group', { name: /Attempt/ }).count(), 1)
+  await close()
+  await button('Close', node).click()
+
+  await page.evaluate(attempt => {
+    let progress
+    window.graphit.onChatProgress = callback => { progress = callback; return () => {} }
+    window.graphit.sendChat = async chatId => {
+      progress({ kind: 'usage', attempt: { ...attempt, nodeId: chatId } }, chatId)
+      return 'Received'
+    }
+  }, attempt)
+  await button('Quick Chat for Example').click()
+  const chat = page.getByRole('region', { name: 'Quick Chat for Example' })
+  const input = chat.getByRole('textbox', { name: 'Message' })
+  await input.fill('Review')
+  await input.press('Enter')
+  await chat.getByRole('log').getByText('Received', { exact: true }).waitFor()
+  await open(chat)
+  await check('Chat total', totals)
+  await check('Turn 1 · Attempt 1', details)
+  assert.equal(await dialog.getByRole('group', { name: /Attempt/ }).count(), 1)
+})
+
 test('Quick Chat distinguishes missing usage from zero and forgets usage when closed', async t => {
   const { page, button, dialog, open, close, check } = await editor(t)
   await page.evaluate(() => {

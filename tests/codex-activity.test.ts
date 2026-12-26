@@ -45,9 +45,11 @@ test('a node streams public updates before completion and keeps the final result
   let ready!: () => void
   const running = new Promise<void>(resolve => { ready = resolve })
   const result = runNode(process.cwd(), 'Check status', new AbortController().signal,
-    async () => assert.fail('Unexpected prompt'), update => {
-      updates.push(update)
-      if (update.status === 'running') ready()
+    async () => assert.fail('Unexpected prompt'), {
+      onActivity(update) {
+        updates.push(update)
+        if (update.status === 'running') ready()
+      },
     })
 
   await running
@@ -149,10 +151,12 @@ for (const mode of ['node', 'Quick Chat']) {
     const respond = async () => assert.fail('Unexpected Codex request')
     const record = (item: Entry) => edits.push(item)
     if (mode === 'node') {
-      const result = await runNode(cwd, 'Edit', controller.signal, respond, record)
+      const result = await runNode(cwd, 'Edit', controller.signal, respond, { onActivity: record })
       assert.equal(result.output, 'Done')
     } else {
-      const chat = createChat(cwd, controller.signal, respond, event => { if (event.kind === 'tool') record(event) })
+      const chat = createChat(cwd, controller.signal, respond, {
+        onProgress: event => { if (event.kind === 'tool') record(event) },
+      })
       assert.equal(await chat.send('Edit'), 'Done')
       chat.close()
     }

@@ -105,6 +105,29 @@ test('a legacy checkpoint without usage makes only its branches incomplete', () 
   assert.equal(summarizeUsage(nodeUsage(doc, 'files').attempts).totalTokens, 10)
 })
 
+test('a rerouted attempt survives interruption as one saved attempt with both models', t => {
+  const profile = mkdtempSync(join(tmpdir(), 'graphit-usage-'))
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const store = new LibraryStore(profile, profile)
+  const id = store.data.activeId
+  const first = { ...attempt('files', 100), status: 'running' as const }
+  const modelUsage = [
+    { model: first.model, inputTokens: 100, cachedInputTokens: 0, outputTokens: 0 },
+    { model: 'gpt-5.4-mini', inputTokens: 40, cachedInputTokens: 0, outputTokens: 0 },
+  ]
+  store.begin(id, 'run')
+  store.usage(id, first)
+  store.usage(id, { ...first, model: 'gpt-5.4-mini', inputTokens: 140, modelUsage })
+  const doc = new LibraryStore(profile, profile).canvas(id)
+  const { attempts } = nodeUsage(doc, 'files')
+  assert.equal(attempts.length, 1)
+  assert.equal(attempts[0].status, 'stopped')
+  assert.deepEqual(attempts[0].modelUsage, modelUsage)
+  const totals = summarizeUsage(attempts)
+  assert.equal(totals.totalTokens, 140)
+  assert.equal(totals.estimatedUsd, 0.000205)
+})
+
 test('retry, interruption and resume retain earlier costs without rebilling completed branches', t => {
   const profile = mkdtempSync(join(tmpdir(), 'graphit-usage-'))
   t.after(() => rmSync(profile, { recursive: true, force: true }))

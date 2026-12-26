@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
+import { dispatchModel } from '../src/model-preferences'
+import { restoreCheckpointModels } from '../src/plan'
 import { example, type CanvasDoc, type Progress } from '../src/shared'
 
 function setup(t: TestContext) {
@@ -118,6 +120,31 @@ for (const end of ['stop', 'interrupt', 'reopen'] as const) {
 }
 
 const preferences = [{ text: 'docs', settings: { model: 'chosen' } }]
+
+test('undoing a move keeps automatic results and their dispatched model across reopen and retry', t => {
+  const { store, id, open } = setup(t)
+  const moved = structuredClone(example)
+  moved.nodes.find(n => n.id === 'docs')!.x += 100
+  moved.nodes = moved.nodes.map(node => dispatchModel(node, preferences))
+  store.edit(id, moved)
+  store.begin(id, 'run', preferences)
+  const results = moved.nodes.map(n => completed(n.id))
+  for (const event of results) store.checkpoint(id, event)
+  const current = store.canvas(id)
+  store.edit(id, restoreCheckpointModels(current.graph, example, current.progress))
+
+  const restored = open()
+  const canvas = restored.canvas(id)
+  const original = example.nodes.find(n => n.id === 'docs')!
+  assert.deepEqual(canvas.graph.nodes.find(n => n.id === 'docs'), {
+    ...original, modelSettings: preferences[0].settings, inheritedModelSettings: null,
+  })
+  assert.deepEqual(canvas.run?.graph, moved)
+  assert.deepEqual(canvas.progress, results)
+  restored.begin(id, { retry: 'docs' }, preferences)
+  assert.deepEqual(restored.canvas(id).progress, [completed('files'), completed('structure')])
+})
+
 const docs = { id: 1, nodeId: 'docs', attemptId: 'review', kind: 'approval' as const }
 const structure = { id: 2, nodeId: 'structure', attemptId: 'inspect', kind: 'input' as const }
 

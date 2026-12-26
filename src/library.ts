@@ -10,7 +10,7 @@ import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
 import type { GitReviewState } from './git-review'
 import { gitReviewKey, type GitReviewFile } from './git-types'
 import { validateHandoff } from './handoff'
-import type { TaskPreference } from './model-preferences'
+import { inheritedSelection, type TaskPreference } from './model-preferences'
 import { referenceTargets } from './node-context'
 import { activityAfterEdit, interruptProgress, runOrder, settledActivity } from './plan'
 import { checkPinDraft, checkProjectPins, validPinSource, type PinSource, type ProjectPin } from './project-pins'
@@ -339,7 +339,7 @@ export class LibraryStore {
 
   newCanvas(projectId: unknown, modelSettings?: ModelSettings) {
     const canvas = createCanvas(this.project(projectId).id)
-    if (modelSettings) Object.assign(canvas.graph.nodes[0], { modelSettings, inheritedModelSettings: modelSettings })
+    Object.assign(canvas.graph.nodes[0], inheritedSelection(modelSettings))
     return this.addCanvas(canvas, canvas.id)
   }
 

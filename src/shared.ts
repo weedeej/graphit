@@ -143,12 +143,16 @@ export type Progress = {
   handoff?: WorkHandoff
 }
 
-export type UsageSnapshot = {
-  model?: string
-  provider?: string
+export type TokenCounts = {
   inputTokens?: number
   cachedInputTokens?: number
   outputTokens?: number
+}
+export type ModelUsage = TokenCounts & { model?: string }
+export type UsageSnapshot = ModelUsage & {
+  provider?: string
+  // After a reroute, these deltas partition the attempt totals above.
+  modelUsage?: ModelUsage[]
 }
 export type UsageAttempt = UsageSnapshot & {
   attemptId: string

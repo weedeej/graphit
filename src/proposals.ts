@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { checkChildNeeds, validChildNeeds } from './child-needs'
 import { arrangeGraph } from './layout'
+import { inheritedSelection } from './model-preferences'
 import { graphOrder } from './plan'
 import { hasPending, type Graph, type ModelSettings, type Step } from './shared'
 
@@ -77,7 +78,7 @@ export function reviewedGraph(graph: Graph, decision: unknown, nodeId?: unknown,
     if (!node.pending && !(nodeId !== undefined && node.rejected && decision === 'accept')) return node
     changed = true
     const { pending, rejected, ...task } = node
-    if (pending && settings) task.inheritedModelSettings = task.modelSettings = settings
+    if (pending) Object.assign(task, inheritedSelection(settings))
     return decision === 'reject' ? { ...task, rejected: true } : task
   })
   if (!changed) throw new Error('No matching nodes to review.')

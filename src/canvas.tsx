@@ -12,7 +12,7 @@ import type { BuildDecision } from './build-needs'
 import { connectionStatuses, ConnectionStatus, type WireStatus } from './connection-status'
 import { executionOrder, runPath, startNodeId } from './plan'
 import { arrangeGraph, width, height } from './layout'
-import { lastModelSettings } from './model-preferences'
+import { inheritedSelection, lastModelSettings } from './model-preferences'
 
 const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
 const minZoom = 0.1
@@ -309,9 +309,10 @@ export function Canvas({ projectId, graph, buildDecisions, events, waiting, unre
       pos.y += height + 36
     }
     const id = crypto.randomUUID()
-    const step: Step = { id, title: '', instruction: '', x: Math.round(pos.x), y: Math.round(pos.y) }
-    const settings = lastModelSettings(projectId)
-    if (settings) step.inheritedModelSettings = step.modelSettings = settings
+    const step: Step = {
+      id, title: '', instruction: '', x: Math.round(pos.x), y: Math.round(pos.y),
+      ...inheritedSelection(lastModelSettings(projectId)),
+    }
     const edges = [...graph.edges]
     if (port) edges.push(port.outgoing ? { source: port.id, target: id } : { source: id, target: port.id })
     edit({ ...graph, nodes: [...graph.nodes, step], edges, startId: startId ?? id })

@@ -8,11 +8,11 @@ import { Calls, Gate, message, type Hooks, type Job, type NodeResult, type Probe
 const unavailable = 'The Graphit node runtime is unavailable.'
 class Disconnected extends Error {}
 
-async function invoke(worker: Worker,
-  ...[cwd, prompt, signal, respond, onActivity, settings, live = {}, resolveProvider, onUsage]:
-    Parameters<NodeRuntime['runNode']>
+async function invoke(
+  worker: Worker, ...[cwd, prompt, signal, respond, options = {}]: Parameters<NodeRuntime['runNode']>
 ): Promise<NodeResult> {
   signal.throwIfAborted()
+  const { onActivity, settings, fallbackEffort, live = {}, resolveProvider, onUsage } = options
   const { port1: host, port2: port } = new MessageChannel()
   const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   const calls = new Calls(host)
@@ -34,8 +34,8 @@ async function invoke(worker: Worker,
     }),
   }
   const callbacks = new Map(Object.entries(hooks).filter(([, value]) => typeof value === 'function'))
-  const job: Job = { type: 'run', port, gate, cwd, prompt, settings, options: { step, writeScope, developerSteering },
-    hooks: [...callbacks.keys()], canCall: !!call }
+  const job: Job = { type: 'run', port, gate, cwd, prompt, settings, fallbackEffort,
+    options: { step, writeScope, developerSteering }, hooks: [...callbacks.keys()], canCall: !!call }
 
   try {
     return await new Promise<NodeResult>((resolve, reject) => {
@@ -133,12 +133,12 @@ export async function startRuntime(code: string, signal: AbortSignal): Promise<N
     return {
       loaded: name => !retired && !closed.signal.aborted && names.includes(name),
       close,
-      async runNode(cwd, prompt, stop, ...args) {
+      async runNode(cwd, prompt, stop, respond, options) {
         closed.signal.throwIfAborted()
         if (retired) throw new Error(unavailable)
         active++
         try {
-          return await invoke(worker, cwd, prompt, AbortSignal.any([stop, closed.signal]), ...args)
+          return await invoke(worker, cwd, prompt, AbortSignal.any([stop, closed.signal]), respond, options)
         } catch (error) {
           // A turn's port may close before the worker exit event. Refuse new
           // admissions immediately, but let other active turns finish.

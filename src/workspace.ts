@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DesktopSession } from './background'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
-import { lastModelSettings, matchPreference, taskPreferences } from './model-preferences'
+import { dispatchModel, lastModelSettings, taskPreferences } from './model-preferences'
 import { activityAfterEdit, interruptProgress, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
   hasPending, interruptedUsage, updateUsage, type CanvasDoc, type Graph, type Progress, type PromptRequest, type RunMode,
@@ -286,16 +286,7 @@ export function useWorkspace(initial: DesktopSession) {
       const { retained: progress, pending } = prepareRun(doc.graph, doc.progress, mode)
       const tasks = new Set(pending)
       const preferences = taskPreferences(doc.projectId)
-      const nodes = doc.graph.nodes.map(node => {
-        if (!tasks.has(node) || (node.modelSettings && node.inheritedModelSettings === undefined)) return node
-        const defaults = node.inheritedModelSettings ?? undefined
-        const matched = matchPreference(preferences, node.title + '\n' + node.instruction, defaults)
-        if (matched) return { ...node, modelSettings: matched, inheritedModelSettings: defaults ?? null }
-        if (defaults) return { ...node, modelSettings: defaults }
-        if (!node.modelSettings) return node
-        const { modelSettings, ...reset } = node
-        return reset
-      })
+      const nodes = doc.graph.nodes.map(node => tasks.has(node) ? dispatchModel(node, preferences) : node)
       const graph = { ...doc.graph, nodes }
       retained = progress
       update(id, prev => ({

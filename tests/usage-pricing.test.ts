@@ -20,6 +20,21 @@ test('prices cached input once and includes output for the recorded model', () =
   assert.equal(estimateUsd({ ...attempt, inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }), 0)
 })
 
+test('prices each model only for its portion of a rerouted attempt', () => {
+  const first = { model: 'gpt-5.3-codex', inputTokens: 100, cachedInputTokens: 25, outputTokens: 5 }
+  const last = { model: 'gpt-5.4-mini', inputTokens: 40, cachedInputTokens: 10, outputTokens: 4 }
+  const rerouted = { ...attempt, model: last.model, inputTokens: 140, cachedInputTokens: 35, outputTokens: 9,
+    modelUsage: [first, last] }
+  assert.equal(estimateUsd(rerouted), 0.000246875)
+  assert.equal(estimateUsd({ ...rerouted, provider: 'custom' }), undefined)
+  assert.equal(estimateUsd({ ...rerouted, inputTokens: 141 }), undefined)
+  assert.equal(estimateUsd({ ...rerouted, modelUsage: [] }), undefined)
+  for (const missing of [{ model: 'other' }, { inputTokens: undefined }, { cachedInputTokens: undefined },
+    { outputTokens: undefined }]) {
+    assert.equal(estimateUsd({ ...rerouted, modelUsage: [{ ...first, ...missing }, last] }), undefined)
+  }
+})
+
 test('uses standard rates only when every request is known to be within the short context tier', () => {
   const usage = { ...attempt, model: 'gpt-6.3-astra', inputTokens: 272_000, cachedInputTokens: 272_000, outputTokens: 1_000 }
   assert.equal(estimateUsd(usage), 0.1488)

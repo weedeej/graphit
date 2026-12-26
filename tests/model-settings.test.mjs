@@ -295,3 +295,74 @@ test('project task preferences leave the current model intact and can be removed
   await preferences.click()
   assert.equal(await remove.count(), 0)
 })
+
+test('explicit Default in nodes and Quick Chat bypasses task preferences until Reset', async t => {
+  const { page, button, field, saved } = await editor(t)
+  await page.evaluate(() => {
+    localStorage.setItem('graphit.taskPreferences.project', JSON.stringify([
+      { text: 'notes', settings: { model: 'advanced' } },
+    ]))
+    window.graphit.run = async graph => { window.dispatched = graph.nodes.map(node => node.modelSettings) }
+    const send = window.graphit.sendChat
+    window.graphit.sendChat = async (...args) => {
+      window.preferences = args[5]
+      return send(...args)
+    }
+  })
+  await button('Draft').click()
+  await button('Model settings').click()
+  await field('Model').selectOption('advanced')
+  await field('Model').selectOption('')
+  assert.deepEqual(await saved('draft'), {})
+  await page.keyboard.press('Escape')
+  await button('Close').click()
+  await button('Run').click()
+  await page.waitForFunction(() => window.dispatched)
+  assert.deepEqual(await page.evaluate(() => window.dispatched), [{}, { model: 'advanced' }])
+
+  await button('Quick Chat for Example').click()
+  await button('Model settings').click()
+  await field('Provider').selectOption('manual')
+  await field('Provider').selectOption({ label: 'Default (Codex config)' })
+  await page.keyboard.press('Escape')
+  const input = page.getByRole('textbox', { name: 'Message' })
+  async function send(message) {
+    await input.fill(message)
+    await input.press('Enter')
+    await page.getByRole('log').getByText('Received ' + message).waitFor()
+    return page.evaluate(() => window.sent)
+  }
+  assert.deepEqual(await send('Write notes'), {})
+  assert.equal(await page.evaluate(() => window.preferences), undefined)
+  await button('Model settings').click()
+  await button('Reset').click()
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await send('Review notes'), { model: 'advanced' })
+})
+
+test('a task preference for the configured model follows project reasoning in Quick Chat', async t => {
+  const { page, button, field } = await editor(t)
+  await page.evaluate(() => {
+    const list = window.graphit.listModels
+    window.graphit.listModels = async project => {
+      const catalog = await list(project)
+      catalog.defaults = { model: 'advanced', effort: 'ultra' }
+      catalog.models.find(model => model.model === 'advanced').efforts = ['medium', 'high', 'ultra']
+      return catalog
+    }
+  })
+  await button('Quick Chat for Example').click()
+  await button('Model settings').click()
+  await page.getByText('Project task preferences', { exact: true }).click()
+  await page.getByRole('textbox', { name: 'Task contains' }).fill('Review')
+  await field('Task model').selectOption('advanced')
+  await button('Add preference').click()
+  await page.keyboard.press('Escape')
+  const input = page.getByRole('textbox', { name: 'Message' })
+  await input.fill('Review notes')
+  await input.press('Enter')
+  await page.getByRole('log').getByText('Received Review notes').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent), { model: 'advanced' })
+  await button('Model settings').click()
+  assert.equal(await field('Reasoning').inputValue(), 'ultra')
+})

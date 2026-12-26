@@ -168,10 +168,12 @@ test('Quick Chat retires questions with their root or worker turn and isolates l
   t.after(() => controller.abort())
   const chat = createChat(workspace, controller.signal, async () => assert.fail('Missing per-message responder'))
   const seen: { prompt: string; signal: AbortSignal; item: unknown }[] = []
-  const message = (prompt: string) => chat.send(prompt, undefined, {
-    respond: async (_method, params, signal) => {
-      seen.push({ prompt, signal, item: params.itemId })
-      return new Promise(resolve => signal.addEventListener('abort', () => resolve({ answers: {} }), { once: true }))
+  const message = (prompt: string) => chat.send(prompt, {
+    live: {
+      respond: async (_method, params, signal) => {
+        seen.push({ prompt, signal, item: params.itemId })
+        return new Promise(resolve => signal.addEventListener('abort', () => resolve({ answers: {} }), { once: true }))
+      },
     },
   })
   const start = (id: string) => send({ method: 'turn/started', params: { threadId, turn: { id } } })

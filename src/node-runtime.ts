@@ -4,7 +4,7 @@ import { canvasTools, type Steer } from './live-canvases'
 import capabilities from './runtime-capabilities.json'
 import { Calls, Gate, message, type Hooks, type Job, type Probe, type ToWorker } from './runtime-channel'
 
-async function run({ port, gate, cwd, prompt, settings, options, hooks, canCall }: Job) {
+async function run({ port, gate, cwd, prompt, settings, fallbackEffort, options, hooks, canCall }: Job) {
   const calls = new Calls(port)
   const controller = new AbortController()
   let steer: Steer | undefined
@@ -47,15 +47,18 @@ async function run({ port, gate, cwd, prompt, settings, options, hooks, canCall 
     const { onActivity, resolveProvider, onUsage, register, ...checks } = remote
     const result = await runNode(cwd, prompt, controller.signal,
       (method, params, signal) => calls.request({ type: 'respond', method, params }, signal),
-      onActivity, settings, {
-        ...options, ...checks,
-        call: canCall ? (tool, args) => calls.request({ type: 'call', tool, args }) : undefined,
-        onSteer: register && (send => {
-          steer = send
-          register()
-          return () => { steer = undefined }
-        }),
-      }, resolveProvider, onUsage)
+      {
+        onActivity, settings, fallbackEffort, resolveProvider, onUsage,
+        live: {
+          ...options, ...checks,
+          call: canCall ? (tool, args) => calls.request({ type: 'call', tool, args }) : undefined,
+          onSteer: register && (send => {
+            steer = send
+            register()
+            return () => { steer = undefined }
+          }),
+        },
+      })
     port.postMessage({ type: 'done', result })
   } catch (error) {
     port.postMessage({ type: 'failed', error: message(error) })

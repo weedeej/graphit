@@ -11,8 +11,8 @@ import type { BuildBackend } from '../src/build-needs'
 import type { ChildNeed } from '../src/child-needs'
 import type { Live } from '../src/codex'
 import type { CodexResponder } from '../src/codex-request'
-import type { TaskPreference } from '../src/model-preferences'
-import { progressAfterEdit, progressForRun, runOrder, runPath, startNodeId } from '../src/plan'
+import { dispatchModel, type TaskPreference } from '../src/model-preferences'
+import { progressAfterEdit, progressForRun, restoreCheckpointModels, runOrder, runPath, startNodeId } from '../src/plan'
 import { pinsFor, type ProjectPin } from '../src/project-pins'
 import type { ResolveProvider } from '../src/providers'
 import type { ResultEvidence } from '../src/result-evidence'
@@ -1039,7 +1039,7 @@ test('model settings edits invalidate only the changed node and its dependents o
     return { ...graph, nodes: graph.nodes.map(n => n.id === 'left' ? { ...n, modelSettings } : n) }
   }
   const overrides: ModelSettings[] = [
-    { model: 'test-model' }, { effort: 'low' }, { serviceTier: 'priority' }, { cyberAccessProgram: 'daybreakRed' },
+    {}, { model: 'test-model' }, { effort: 'low' }, { serviceTier: 'priority' }, { cyberAccessProgram: 'daybreakRed' },
   ]
   for (const settings of overrides) {
     const edited = configured(settings)
@@ -1047,7 +1047,8 @@ test('model settings edits invalidate only the changed node and its dependents o
     assert.deepEqual(progressForRun(edited, current, 'resume').map(event => event.nodeId), ['start', 'right'])
     assert.deepEqual(progressAfterEdit(edited, structuredClone(edited), checkpoints), checkpoints)
   }
-  assert.deepEqual(progressAfterEdit(graph, configured({}), checkpoints), checkpoints)
+  // An explicit Default opts out of task preferences. Reset opts back in.
+  assert.deepEqual(progressAfterEdit(configured({}), graph, checkpoints).map(e => e.nodeId), ['start', 'right'])
 })
 
 test('resume invalidates only the follow-up and its descendants when quoted evidence changes', () => {
@@ -1083,4 +1084,17 @@ test('rematching preserves retry history while a manual return to the inherited 
   assert.doesNotThrow(() => progressForRun(rematched, prior, { retry: 'left' }))
   const edited = progressAfterEdit(automatic, manual, checkpoints)
   assert.deepEqual(progressForRun(manual, edited, 'resume').map(event => event.nodeId), ['start', 'right'])
+})
+
+test('removing a preference permits retry but choosing Default or Reset invalidates the matched branch', () => {
+  const rules = [{ text: 'left', settings: { model: 'advanced' } }]
+  const matched = { ...graph, nodes: graph.nodes.map(node => dispatchModel(node, rules)) }
+  const rematched = { ...graph, nodes: matched.nodes.map(node => dispatchModel(node, [])) }
+  const prior = progressAfterEdit(matched, rematched, checkpoints)
+  assert.deepEqual(progressForRun(rematched, prior, { retry: 'left' }).map(e => e.nodeId), ['start', 'right'])
+  const manual = structuredClone(graph)
+  manual.nodes.find(node => node.id === 'left')!.modelSettings = {}
+  for (const edit of [manual, graph, restoreCheckpointModels(matched, manual, checkpoints)]) {
+    assert.deepEqual(progressAfterEdit(matched, edit, checkpoints).map(e => e.nodeId), ['start', 'right'])
+  }
 })

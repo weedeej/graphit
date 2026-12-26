@@ -21,7 +21,7 @@ import { resultRevisions } from './git-worktree'
 import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
-import { validTaskPreference, type TaskPreference } from './model-preferences'
+import { chatSelection, validTaskPreference, type TaskPreference } from './model-preferences'
 import { activeMentions, linkedReferences, validContext } from './node-context'
 import { PinSources } from './pin-sources'
 import { pinsFor } from './project-pins'
@@ -670,11 +670,12 @@ function startDesktop() {
           JSON.stringify(previous)
       }
       const event = await runTask({
-        node: { id: chatId, title: '', instruction: message, x: 0, y: 0, writeScope, context, modelSettings: settings,
-          inheritedModelSettings: preferences ? defaults ?? null : undefined },
+        node: { id: chatId, title: '', instruction: message, x: 0, y: 0, writeScope, context, ...chatSelection(transcript) },
         workspace: folder, prompt, signal: controller.signal, respond, preferences,
         ...taskCheckout(projectId, folder, () => transcript.turns.at(-1)!.activity.flatMap(completedEdits)),
-        chat: () => currentChat.session ??= createChat(folder, controller.signal, respond, onActivity, currentChat.resolveProvider),
+        chat: () => currentChat.session ??= createChat(folder, controller.signal, respond, {
+          onProgress: onActivity, resolveProvider: currentChat.resolveProvider,
+        }),
         live: liveTurn(projectId, { chatId }, mentions ?? []), resolveProvider: chat.resolveProvider,
         stepContext: () => ({ references: stepReferences(references) }),
         onActivity,

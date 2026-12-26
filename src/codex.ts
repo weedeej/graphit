@@ -12,7 +12,8 @@ import { PatchScope } from './patch-scope'
 import type { ProjectPin } from './project-pins'
 import type { ResolveProvider } from './providers'
 import { additionKey, cyberAccessPrograms, isManagedProvider, type Activity, type Addition, type ChatProgress,
-  type CodexStatus, type ModelCatalog, type ModelOption, type ModelSettings, type UsageSnapshot } from './shared'
+  type CodexStatus, type ModelCatalog, type ModelOption, type ModelSettings, type TokenCounts, type UsageSnapshot } from './shared'
+import { trackUsage } from './usage-tracker'
 
 declare const GRAPHIT_SOURCE_ROOT: string
 
@@ -358,41 +359,56 @@ export async function listModels(cwd: string, provider?: string): Promise<ModelC
 
 type OnUsage = (usage: UsageSnapshot) => void
 
+type TurnOptions = {
+  settings?: ModelSettings
+  fallbackEffort?: string
+  live?: Live
+  onUsage?: OnUsage
+}
+
+export type NodeOptions = TurnOptions & {
+  onActivity?: (activity: Omit<Activity, 'nodeId'>) => void
+  resolveProvider?: ResolveProvider
+}
+
+type ChatOptions = {
+  onProgress?: (event: ChatProgress) => void
+  resolveProvider?: ResolveProvider
+}
+
 export async function runNode(
   cwd: string, prompt: string, signal: AbortSignal, respond: CodexResponder,
-  onActivity?: (activity: Omit<Activity, 'nodeId'>) => void,
-  settings?: ModelSettings,
-  live?: Live,
-  resolveProvider?: ResolveProvider,
-  onUsage?: OnUsage,
+  { onActivity, resolveProvider, ...turn }: NodeOptions = {},
 ): Promise<Result> {
-  const session = openSession(cwd, signal, respond, 'node', resolveProvider)
+  const session = openSession({ cwd, signal, respond, kind: 'node', resolveProvider })
   try {
-    return parseResult(await session.send(prompt, onActivity && activityFeed(onActivity), settings, live, onUsage))
+    return parseResult(await session.send(prompt, { ...turn, notify: onActivity && activityFeed(onActivity) }))
   } finally {
     session.close()
   }
 }
 
 export function createChat(
-  cwd: string, signal: AbortSignal, respond: CodexResponder, onProgress?: (event: ChatProgress) => void,
-  resolveProvider?: ResolveProvider,
+  cwd: string, signal: AbortSignal, respond: CodexResponder,
+  { onProgress, resolveProvider }: ChatOptions = {},
 ) {
-  const { send, close } = openSession(cwd, signal, respond, 'chat', resolveProvider)
+  const { send, close } = openSession({ cwd, signal, respond, kind: 'chat', resolveProvider })
   return {
     close,
-    send: (message: string, settings?: ModelSettings, live?: Live, onUsage?: OnUsage) =>
-      send(message, chatFeed(onProgress), settings, live, onUsage),
+    send: (message: string, turn?: TurnOptions) => send(message, { ...turn, notify: chatFeed(onProgress) }),
   }
 }
 
 type Feed = ReturnType<typeof activityFeed> | ReturnType<typeof chatFeed>
 
 // Each node or chat owns one ephemeral thread and its subagents on a dedicated app server.
-function openSession(
-  cwd: string, signal: AbortSignal, respond: CodexResponder, kind: 'node' | 'chat',
-  resolveProvider?: ResolveProvider,
-) {
+function openSession({ cwd, signal, respond, kind, resolveProvider }: {
+  cwd: string
+  signal: AbortSignal
+  respond: CodexResponder
+  kind: 'node' | 'chat'
+  resolveProvider?: ResolveProvider
+}) {
   signal.throwIfAborted()
   const guidance = prototypeGuidance(cwd)
   const server = openServer(cwd)
@@ -419,16 +435,13 @@ function openSession(
   let effortPage: ReturnType<typeof modelPages> | undefined
   let previous: ModelSettings = {}
   // New ephemeral threads start at zero. Later turns need a reported baseline for each count.
-  let baseline: UsageSnapshot = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }
+  let baseline: TokenCounts = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 }
   let provider: ReturnType<ResolveProvider> | undefined
-  let turn: {
+  let turn: TurnOptions & {
     id?: string
     respond: CodexResponder
-    usage: UsageSnapshot
-    onUsage?: OnUsage
-    totals: UsageSnapshot
+    usage?: ReturnType<typeof trackUsage>
     notify?: Feed
-    live?: Live
     handedOff?: boolean
     unregister?: () => void
     settings: ModelSettings
@@ -547,14 +560,17 @@ function openSession(
     if (!turn) return
     const { settings, input } = turn
     // Model and effort persist on the thread. Restore them when an override is removed.
-    const effort = settings.effort ?? (previous.effort ? initial.reasoningEffort : undefined)
+    const override = turn.fallbackEffort && settings.model !== initial.model ? turn.fallbackEffort : settings.effort
+    const effort = override ?? (previous.effort ? initial.reasoningEffort : undefined)
     if (effort === null && !effortPage) {
       // A null initial effort inherits the model default. Sending null won't clear a sticky effort.
       effortPage = modelPages(server, initial.modelProvider, true)
       return
     }
-    turn.usage = { model: settings.model ?? initial.model, provider: initial.modelProvider ?? settings.provider }
-    turn.onUsage?.({ ...turn.usage })
+    turn.usage = trackUsage({
+      baseline, model: settings.model ?? initial.model, provider: initial.modelProvider ?? settings.provider,
+      onUsage: turn.onUsage,
+    })
     // Read at dispatch, including queued work and each fresh handoff step.
     // A continuing Quick Chat also needs to learn when its last pin was retired.
     const pins = turn.live?.projectPins?.() ?? []
@@ -580,7 +596,7 @@ function openSession(
       input: input.map(text => ({ type: 'text', text, text_elements: [] })),
       outputSchema: kind === 'node' ? outputSchema : undefined,
     })
-    previous = settings
+    previous = { ...settings, effort: override }
   }
 
   // Keep reading between chat messages so withdrawals and server exits are handled while idle.
@@ -705,23 +721,10 @@ function openSession(
       if (turn.id && turnId && turnId !== turn.id) continue
       if (method === 'turn/started') identifyTurn(turnId, params.turn?.status)
       if (method === 'model/rerouted' && typeof params.toModel === 'string') {
-        turn.usage.model = params.toModel
-        turn.onUsage?.({ ...turn.usage })
+        turn.usage?.reroute(params.toModel)
       }
       if (method === 'thread/tokenUsage/updated') {
-        // Codex reports thread totals. Its "last" field covers only one request within the turn.
-        let changed = false
-        for (const key of ['inputTokens', 'cachedInputTokens', 'outputTokens'] as const) {
-          const count = params.tokenUsage?.total?.[key]
-          const start = baseline[key]
-          if (!Number.isSafeInteger(count) || count < (turn.totals[key] ?? start ?? 0)) continue
-          turn.totals[key] = count
-          if (start === undefined) continue
-          const value = count - start
-          if (turn.usage[key] !== value) changed = true
-          turn.usage[key] = value
-        }
-        if (changed) turn.onUsage?.({ ...turn.usage })
+        turn.usage?.update(params.tokenUsage?.total)
         continue
       }
       const answer = turn.notify?.(method, params, { cwd: initial.cwd })
@@ -740,7 +743,7 @@ function openSession(
         if (turnId ?? turn.id) retired.add(JSON.stringify([threadId, turnId ?? turn.id]))
         clearRequests()
         server.endTurn()
-        baseline = turn.totals
+        baseline = turn.usage?.totals ?? {}
         turn.resolve(turn.answer)
         turn = undefined
       }
@@ -749,7 +752,7 @@ function openSession(
   }
   void receive().catch(close)
 
-  function sendMessage(message: string, notify?: Feed, settings: ModelSettings = {}, live?: Live, onUsage?: OnUsage) {
+  function sendMessage(message: string, { notify, settings = {}, live, ...options }: TurnOptions & { notify?: Feed }) {
     return new Promise<string>((resolve, reject) => {
       if (closed) throw closed
       if (turn) throw new Error('A Codex turn is already running.')
@@ -797,8 +800,7 @@ function openSession(
         input.push('The previous Graphit write scope has ended. This turn has no specified write scope and grants no new permissions.')
       }
       previousScoped = scope !== undefined
-      turn = { input, notify, settings, live, onUsage, respond: live?.respond ?? respond,
-        usage: {}, totals: {}, answer: '', resolve, reject }
+      turn = { input, notify, settings, live, ...options, respond: live?.respond ?? respond, answer: '', resolve, reject }
       if (threadId) startTurn()
       else server.initialize()
     })

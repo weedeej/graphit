@@ -5,7 +5,8 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { codexStatus, createChat, listModels, runNode } from '../src/codex'
-import { runGraph } from '../src/runner'
+import { dispatchModel } from '../src/model-preferences'
+import { runGraph, runTask } from '../src/runner'
 import type { ModelSettings, Progress, UsageSnapshot } from '../src/shared'
 
 const cwd = process.cwd()
@@ -88,8 +89,8 @@ test('Quick Chat reports per-message usage across repeated thread updates and mo
   const chat = createChat(cwd, controller.signal, respond)
   const updates: UsageSnapshot[] = []
   const report = (value: UsageSnapshot) => updates.push(value)
-  await chat.send('One', selected, undefined, report)
-  await chat.send('Two', {}, undefined, report)
+  await chat.send('One', { settings: selected, onUsage: report })
+  await chat.send('Two', { onUsage: report })
   controller.abort()
   const first = { model: 'other', provider: 'project' }
   const second = { model: 'base', provider: 'project' }
@@ -98,6 +99,40 @@ test('Quick Chat reports per-message usage across repeated thread updates and mo
     { ...first, inputTokens: 10, cachedInputTokens: 4, outputTokens: 3 },
     second, { ...second, inputTokens: 10, cachedInputTokens: 0, outputTokens: 3 },
   ])
+})
+
+test('Quick Chat attributes cumulative usage to the models that consumed it within each turn', async t => {
+  appServer(t, {}, (send, n) => {
+    const event = (method: string, params: object) => send({ method, params: { threadId: '1', turnId: String(n), ...params } })
+    const usage = (inputTokens: number, cachedInputTokens: number, outputTokens: number) =>
+      event('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens, cachedInputTokens, outputTokens } } })
+    if (n === 1) usage(20, 5, 1)
+    if (n === 2) {
+      usage(120, 30, 6)
+      event('model/rerouted', { toModel: 'fallback' })
+      usage(150, 35, 9)
+      usage(150, 35, 9)
+      usage(160, 40, 10)
+    }
+    if (n === 3) usage(165, 40, 12)
+    event('item/completed', { item: { type: 'agentMessage', text: 'Reply' } })
+    event('turn/completed', { turn: { status: 'completed' } })
+  })
+  const chat = createChat(cwd, new AbortController().signal, respond)
+  t.after(() => chat.close())
+  const updates: UsageSnapshot[] = []
+  const onUsage = (value: UsageSnapshot) => updates.push(value)
+  await chat.send('One')
+  await chat.send('Two', { onUsage })
+  const first = { model: 'base', inputTokens: 100, cachedInputTokens: 25, outputTokens: 5 }
+  assert.deepEqual(updates.at(-2)?.modelUsage, [first,
+    { model: 'fallback', inputTokens: 30, cachedInputTokens: 5, outputTokens: 3 }])
+  assert.deepEqual(updates.at(-1), {
+    provider: undefined, model: 'fallback', inputTokens: 140, cachedInputTokens: 35, outputTokens: 9,
+    modelUsage: [first, { model: 'fallback', inputTokens: 40, cachedInputTokens: 10, outputTokens: 4 }],
+  })
+  await chat.send('Three', { onUsage })
+  assert.deepEqual(updates.at(-1), { provider: undefined, model: 'base', inputTokens: 5, cachedInputTokens: 0, outputTokens: 2 })
 })
 
 test('Quick Chat leaves counts unknown until each missing baseline is restored', async t => {
@@ -112,10 +147,10 @@ test('Quick Chat leaves counts unknown until each missing baseline is restored',
   const chat = createChat(cwd, controller.signal, respond)
   let usage: UsageSnapshot = {}
   await chat.send('One')
-  await chat.send('Two', {}, undefined, value => { usage = value })
+  await chat.send('Two', { onUsage: value => { usage = value } })
   assert.equal(usage.inputTokens, 9)
   assert.equal(usage.outputTokens, undefined)
-  await chat.send('Three', {}, undefined, value => { usage = value })
+  await chat.send('Three', { onUsage: value => { usage = value } })
   assert.equal(usage.outputTokens, 3)
   controller.abort()
 })
@@ -129,9 +164,34 @@ test('an interrupted node reports its rerouted model and known token counts', as
     send({ method: 'turn/completed', params: { ...params, turn: { status: 'interrupted' } } })
   })
   const updates: UsageSnapshot[] = []
-  await assert.rejects(runNode(cwd, 'One', new AbortController().signal, respond, undefined,
-    { provider: 'custom', model: 'requested' }, undefined, undefined, value => updates.push(value)), /interrupted/)
+  await assert.rejects(runNode(cwd, 'One', new AbortController().signal, respond, {
+    settings: { provider: 'custom', model: 'requested' }, onUsage: value => updates.push(value),
+  }), /interrupted/)
   assert.deepEqual(updates.at(-1), { model: 'fallback', provider: 'custom', inputTokens: 9 })
+})
+
+test('an interrupted node keeps usage across reroutes and leaves missing model deltas unknown', async t => {
+  appServer(t, {}, send => {
+    const event = (method: string, params: object) => send({ method, params: { threadId: '1', turnId: 'active', ...params } })
+    event('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 100, outputTokens: 4 } } })
+    event('model/rerouted', { toModel: 'fallback' })
+    event('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 140, cachedInputTokens: 50, outputTokens: 6 } } })
+    event('model/rerouted', { toModel: 'base' })
+    event('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 160, cachedInputTokens: 54, outputTokens: 8 } } })
+    event('turn/completed', { turn: { status: 'interrupted' } })
+  })
+  const updates: UsageSnapshot[] = []
+  await assert.rejects(runNode(cwd, 'One', new AbortController().signal, respond, {
+    onUsage: value => updates.push(value),
+  }), /interrupted/)
+  assert.deepEqual(updates.at(-1), {
+    provider: undefined, model: 'base', inputTokens: 160, cachedInputTokens: 54, outputTokens: 8,
+    modelUsage: [
+      { model: 'base', inputTokens: 100, outputTokens: 4 },
+      { model: 'fallback', inputTokens: 40, outputTokens: 2 },
+      { model: 'base', inputTokens: 20, cachedInputTokens: 4, outputTokens: 2 },
+    ],
+  })
 })
 
 test('CLI status distinguishes signed out, unavailable and login errors without exposing credentials', async t => {
@@ -244,14 +304,55 @@ test('node settings reach Codex without changing the permission policy or the ne
   ])
 })
 
+test('a saved model rule uses the catalog effort only when the current Codex model differs', async t => {
+  let model = 'base'
+  const { threads, turns } = appServer(t, {
+    'thread/start': () => ({ result: { cwd, thread: { id: 'root' }, model, reasoningEffort: 'ultra' } }),
+    'model/list': () => assert.fail('A task match should not require model discovery'),
+  })
+  const preferences = [{ text: 'Review', settings: { model: 'other', effort: 'medium' } }]
+  const task = { id: 'check', title: 'Review', instruction: 'Inspect notes.', x: 0, y: 0 }
+  const node = dispatchModel(task, preferences)
+  const options = { workspace: cwd, signal: t.signal, respond, preferences, prompt: task.instruction }
+  await runTask({ ...options, node })
+  model = 'other'
+  await runTask({ ...options, node })
+  await runTask({ ...options, node: { ...task, modelSettings: selected } })
+  assert.deepEqual(threads.map(thread => thread.model), [undefined, undefined, undefined])
+  assert.deepEqual(turns.map(({ model, effort }) => [model, effort]), [
+    ['other', 'medium'], ['other', undefined], ['other', 'high'],
+  ])
+})
+
+test('Quick Chat restores configured reasoning after a different model used a task preference', async t => {
+  const { turns } = appServer(t, {
+    'thread/start': () => ({ result: { cwd, thread: { id: 'root' }, model: 'base', reasoningEffort: 'ultra' } }),
+  })
+  const session = createChat(cwd, t.signal, respond)
+  t.after(() => session.close())
+  const preferences = [
+    { text: 'Review', settings: { model: 'other', effort: 'medium' } },
+    { text: 'Report', settings: { model: 'base', effort: 'low' } },
+  ]
+  const chat = { id: 'chat', title: '', instruction: 'Review', x: 0, y: 0 }
+  const options = { workspace: cwd, signal: t.signal, respond, preferences, chat: () => session }
+  const node = dispatchModel(chat, preferences)
+  await runTask({ ...options, node, prompt: 'Review' })
+  await runTask({ ...options, node: { ...node, instruction: 'More' }, prompt: 'More' })
+  await runTask({ ...options, node: dispatchModel({ ...chat, instruction: 'Report' }, preferences), prompt: 'Report' })
+  assert.deepEqual(turns.map(({ model, effort }) => [model, effort]), [
+    ['other', 'medium'], ['other', 'medium'], ['base', 'ultra'],
+  ])
+})
+
 test('a chat can change and clear model settings on the same thread', async t => {
   const { turns } = appServer(t)
   const controller = new AbortController()
   t.after(() => controller.abort())
   const chat = createChat(cwd, controller.signal, respond)
   assert.equal(await chat.send('First'), 'Reply')
-  await chat.send('Second', selected)
-  await chat.send('Third', { serviceTier: 'default', cyberAccessProgram: 'standard' })
+  await chat.send('Second', { settings: selected })
+  await chat.send('Third', { settings: { serviceTier: 'default', cyberAccessProgram: 'standard' } })
   await chat.send('Fourth')
   assert.deepEqual(turns.map(({ input, ...params }) => params), [
     { threadId: '1' },
@@ -271,7 +372,7 @@ test('a chat without configured reasoning restores the model default after an ov
   const controller = new AbortController()
   t.after(() => controller.abort())
   const chat = createChat(cwd, controller.signal, respond)
-  await chat.send('First', selected)
+  await chat.send('First', { settings: selected })
   await chat.send('Reset')
   assert.equal(turns[1].threadId, 'root')
   assert.equal(turns[1].model, 'base')
@@ -286,12 +387,12 @@ test('managed chats use provider defaults, support model overrides and reject st
   })
   const controller = new AbortController()
   t.after(() => controller.abort())
-  const chat = createChat(cwd, controller.signal, respond, undefined, () => ({ ...saved }))
-  await chat.send('Hello', { provider })
-  await chat.send('Next', { provider, model: 'other' })
-  await chat.send('Default', { provider })
+  const chat = createChat(cwd, controller.signal, respond, { resolveProvider: () => ({ ...saved }) })
+  await chat.send('Hello', { settings: { provider } })
+  await chat.send('Next', { settings: { provider, model: 'other' } })
+  await chat.send('Default', { settings: { provider } })
   saved.apiKey = 'replacement'
-  await assert.rejects(chat.send('Again', { provider }), /new Quick Chat/)
+  await assert.rejects(chat.send('Again', { settings: { provider } }), /new Quick Chat/)
   assert.deepEqual(turns.map(turn => turn.model), ['local', 'other', 'local'])
 })
 
@@ -303,10 +404,11 @@ test('managed providers without legacy defaults need a selection and send custom
   })
   const controller = new AbortController()
   t.after(() => controller.abort())
-  const chat = createChat(cwd, controller.signal, respond, undefined,
-    () => ({ name: 'Gateway', baseUrl: 'https://example.com/v1', headers }))
-  await assert.rejects(chat.send('Hello', { provider }), /Choose a model/)
-  assert.equal(await chat.send('Hello', { provider, model: 'selected' }), 'Reply')
+  const chat = createChat(cwd, controller.signal, respond, {
+    resolveProvider: () => ({ name: 'Gateway', baseUrl: 'https://example.com/v1', headers }),
+  })
+  await assert.rejects(chat.send('Hello', { settings: { provider } }), /Choose a model/)
+  assert.equal(await chat.send('Hello', { settings: { provider, model: 'selected' } }), 'Reply')
   const { model_providers } = threads[0].config as { model_providers: Record<string, Params> }
   assert.deepEqual(model_providers[provider].http_headers, headers)
   assert.equal(model_providers[provider].experimental_bearer_token, undefined)
@@ -319,9 +421,11 @@ test('custom header values are redacted from provider errors', async t => {
   appServer(t, { 'thread/start': () => ({ error: { message: 'Rejected: dummy-custom, dummy' } }) })
   const controller = new AbortController()
   t.after(() => controller.abort())
-  const chat = createChat(cwd, controller.signal, respond, undefined,
-    () => ({ name: 'Gateway', baseUrl: 'https://example.com/v1', headers }))
-  await assert.rejects(chat.send('Hello', { provider, model: 'selected' }), { message: 'Rejected: [redacted], [redacted]' })
+  const chat = createChat(cwd, controller.signal, respond, {
+    resolveProvider: () => ({ name: 'Gateway', baseUrl: 'https://example.com/v1', headers }),
+  })
+  await assert.rejects(chat.send('Hello', { settings: { provider, model: 'selected' } }),
+    { message: 'Rejected: [redacted], [redacted]' })
 })
 
 test('provider errors redact the saved key before reaching the chat', async t => {
@@ -330,9 +434,10 @@ test('provider errors redact the saved key before reaching the chat', async t =>
   appServer(t, { 'thread/start': () => ({ error: { message: 'Rejected: ' + apiKey } }) })
   const controller = new AbortController()
   t.after(() => controller.abort())
-  const chat = createChat(cwd, controller.signal, respond, undefined,
-    () => ({ name: 'Gateway', model: 'local', baseUrl: 'https://example.com/v1', apiKey }))
-  await assert.rejects(chat.send('Hello', { provider }), { message: 'Rejected: [redacted]' })
+  const chat = createChat(cwd, controller.signal, respond, {
+    resolveProvider: () => ({ name: 'Gateway', model: 'local', baseUrl: 'https://example.com/v1', apiKey }),
+  })
+  await assert.rejects(chat.send('Hello', { settings: { provider } }), { message: 'Rejected: [redacted]' })
 })
 
 test('existing named Codex providers keep using Codex configuration', async t => {
@@ -340,7 +445,7 @@ test('existing named Codex providers keep using Codex configuration', async t =>
   const controller = new AbortController()
   t.after(() => controller.abort())
   const chat = createChat(cwd, controller.signal, respond)
-  assert.equal(await chat.send('Hello', { provider: 'graphit_local', model: 'local' }), 'Reply')
+  assert.equal(await chat.send('Hello', { settings: { provider: 'graphit_local', model: 'local' } }), 'Reply')
   assert.equal(threads[0].modelProvider, 'graphit_local')
   assert.equal(threads[0].config, undefined)
 })

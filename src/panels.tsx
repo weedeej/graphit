@@ -9,6 +9,7 @@ import { ComparisonButton } from './comparison-view'
 import { ContextEditor, contextForMentions } from './context-editor'
 import { GitButton } from './git-inspector'
 import { useMentionPicker, type MentionSource } from './mention-picker'
+import { chooseModel } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { PinResultButton } from './pin-editor'
 import { startNodeId } from './plan'
@@ -193,12 +194,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
             update(updated)
           }} />}
         {!node.additionOf && !node.pending && <ModelSettingsButton projectId={source.projectId} value={node.modelSettings}
-          disabled={locked} onChange={modelSettings => {
-            const updated = { ...node, modelSettings }
-            delete updated.inheritedModelSettings
-            if (!modelSettings) delete updated.modelSettings
-            update(updated)
-          }} />}
+          disabled={locked} onChange={settings => update(chooseModel(node, settings))} />}
         {remove && <button onClick={remove} title="Delete node" aria-label="Delete node" disabled={locked} className="delete"><Trash2 /></button>}
         <Close onClick={close} />
       </div>

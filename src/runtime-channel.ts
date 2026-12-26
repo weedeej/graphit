@@ -1,15 +1,11 @@
 import type { MessagePort } from 'node:worker_threads'
-import type { Live, runNode } from './codex'
+import type { Live, NodeOptions, runNode } from './codex'
 
-type Args = Parameters<typeof runNode>
 export type NodeResult = Awaited<ReturnType<typeof runNode>>
 type Options = Pick<Live, 'step' | 'writeScope' | 'developerSteering'>
-export type Hooks = Omit<Live, keyof Options | 'call' | 'respond' | 'onSteer'> & {
-  onActivity: Args[4]
-  resolveProvider: Args[7]
-  onUsage: Args[8]
-  register?: () => void
-}
+export type Hooks = Omit<Live, keyof Options | 'call' | 'respond' | 'onSteer'>
+  & Pick<NodeOptions, 'onActivity' | 'resolveProvider' | 'onUsage'>
+  & { register?: () => void }
 
 export type Probe = { type: 'capabilities'; hostTools: string[] }
 
@@ -23,7 +19,8 @@ export type Job = {
   gate: Int32Array
   cwd: string
   prompt: string
-  settings: Args[5]
+  settings: NodeOptions['settings']
+  fallbackEffort?: NodeOptions['fallbackEffort']
   options: Options
   hooks: string[]
   canCall: boolean

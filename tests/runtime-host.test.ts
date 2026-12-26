@@ -38,7 +38,7 @@ function appServer() {
     const { id, method, params, result, error } = JSON.parse(line)
     if (id === undefined) return
     if (method === 'thread/start') {
-      const { model, modelProvider } = params
+      const { model = 'base', modelProvider } = params
       output.tools = params.dynamicTools?.map((tool: { name: string }) => tool.name)
       return send({ id, result: { thread: { id: scope.threadId }, cwd: process.cwd(), model, modelProvider } })
     }
@@ -54,6 +54,10 @@ function appServer() {
         return send({ id: 'edit', method: 'item/fileChange/requestApproval', params: { ...scope, changes } })
       }
       output.task = text
+      if (text === 'check preference') {
+        output.effort = params.effort
+        return finish()
+      }
       if (text === 'retry' || text === 'check tools') return finish()
       event('item/completed', { item: { type: 'agentMessage', id: 'progress', phase: 'commentary', text } })
       return send({ id: 'ask', method: 'item/commandExecution/requestApproval', params: { ...scope, command: text } })
@@ -98,8 +102,10 @@ test('Stop dismisses only its own decision and leaves a concurrent replacement t
     let model: string | undefined
     let steer: Steer | undefined
     let reason = 'Waiting'
-    const result = runtime.runNode(cwd, task, controller.signal, unscoped, event => activity.push(event.text),
-      { provider: 'graphit_' + randomUUID() }, {
+    const result = runtime.runNode(cwd, task, controller.signal, unscoped, {
+      onActivity: event => activity.push(event.text),
+      settings: { provider: 'graphit_' + randomUUID() },
+      live: {
         respond: (method, { command }, signal) => new Promise(resolve => {
           ask({ method, command, signal, answer: decision => resolve({ decision }) })
         }),
@@ -112,7 +118,10 @@ test('Stop dismisses only its own decision and leaves a concurrent replacement t
           childId: task, need: { kind: 'source', producerIds: ['draft'], reason: 'Read source' },
           state: 'satisfied', reason,
         }],
-      }, () => ({ name: 'Mock', baseUrl: 'https://mock.invalid', model: task }), usage => { model = usage.model })
+      },
+      resolveProvider: () => ({ name: 'Mock', baseUrl: 'https://mock.invalid', model: task }),
+      onUsage: usage => { model = usage.model },
+    })
     const prompt = await Promise.race([pending, result])
     assert.ok('command' in prompt)
     assert.equal(prompt.method, 'item/commandExecution/requestApproval')
@@ -147,11 +156,21 @@ test('Stop dismisses only its own decision and leaves a concurrent replacement t
   assert.equal(second.steer, undefined)
 })
 
+test('a replacement runtime applies a task preference fallback only for a different model', async t => {
+  const { cwd, runtime } = await setup(t)
+  for (const model of ['other', 'base']) {
+    const result = await runtime.runNode(cwd, 'check preference', t.signal, unscoped, {
+      settings: { model }, fallbackEffort: 'medium',
+    })
+    assert.equal(JSON.parse(result.output).effort, model === 'other' ? 'medium' : undefined)
+  }
+})
+
 test('a rejected write stays blocked before user approval in a replacement runtime', async t => {
   const { cwd, runtime } = await setup(t)
   const respond = t.mock.fn(async () => ({ decision: 'accept' }))
-  await assert.rejects(runtime.runNode(cwd, 'edit', t.signal, respond, undefined, undefined, {
-    writeScope: [], checkWrite(path) { throw new Error('Outside write scope: ' + path) },
+  await assert.rejects(runtime.runNode(cwd, 'edit', t.signal, respond, {
+    live: { writeScope: [], checkWrite(path) { throw new Error('Outside write scope: ' + path) } },
   }), /Outside write scope: private\.txt/)
   assert.equal(respond.mock.callCount(), 0)
   assert.ok(runtime.loaded('graphit_canvas_progress'))
@@ -197,8 +216,8 @@ test('a replacement cannot offer a canvas tool the running host cannot serve', a
   const { cwd, runtime } = await setup(t, future)
   assert.ok(runtime.loaded('graphit_canvas_progress'))
   assert.ok(!runtime.loaded('graphit_future_tool'))
-  const result = await runtime.runNode(cwd, 'check tools', t.signal, unscoped, undefined, undefined, {
-    call: async () => ({}),
+  const result = await runtime.runNode(cwd, 'check tools', t.signal, unscoped, {
+    live: { call: async () => ({}) },
   })
   const { tools } = JSON.parse(result.output)
   assert.ok(tools.includes('graphit_canvas_progress'))

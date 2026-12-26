@@ -13,7 +13,7 @@ import { Canvas, sameEdge, Status, type Selection } from './canvas'
 import { CodexPromptForm } from './codex-dialog'
 import { projectName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
-import { progressAfterEdit, runOrder, startNodeId } from './plan'
+import { progressAfterEdit, restoreCheckpointModels, runOrder, startNodeId } from './plan'
 import { SelectionSteering } from './selection-steering'
 import { canvasName, example, hasPending, type Graph, type Progress, type Project, type RunMode, type Step } from './shared'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
@@ -117,7 +117,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
     if (!next || locked) return
     lastField.current = undefined
     select(null)
-    changeGraph(doc, next, {
+    changeGraph(doc, restoreCheckpointModels(graph, next, progress), {
       past: back ? past.slice(0, -1) : [...past, graph],
       future: back ? [...future, graph] : future.slice(0, -1),
     })

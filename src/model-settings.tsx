@@ -29,23 +29,28 @@ function SettingsFields({ value, onChange, catalog }: Pick<SettingsProps, 'value
   const { models, defaults } = catalog
   const defaultModel = models.find(item => item.model === defaults.model)
   const model = value?.model ? models.find(item => item.model === value.model) : defaultModel
-  const modelEffort = value?.model ? model?.defaultEffort : undefined
+  const modelEffort = value?.model ? initialEffort(model) : undefined
   const tier = defaults.serviceTier ?? model?.defaultServiceTier
   const speeds = model ? [{ id: 'default', name: 'Standard' }, ...model.serviceTiers.filter(t => t.id !== 'default')] : []
+
+  function initialEffort(selected: typeof model) {
+    return selected && selected.model === defaults.model ? defaults.effort ?? selected.defaultEffort : selected?.defaultEffort
+  }
 
   function change(field: keyof ModelSettings, id: string) {
     const next = { ...value, [field]: id }
     if (!id) delete next[field]
     const selected = models.find(item => item.model === (next.model ?? defaults.model))
     // An explicit model needs its own effort, including on a continuing chat thread.
-    if (field === 'model' && value?.model && next.effort === model?.defaultEffort) delete next.effort
+    if (field === 'model' && value?.model && next.effort === modelEffort) delete next.effort
     if (!next.effort || !selected?.efforts.includes(next.effort)) {
-      if (next.model && selected?.defaultEffort) next.effort = selected.defaultEffort
+      const effort = next.model && initialEffort(selected)
+      if (effort) next.effort = effort
       else delete next.effort
     }
     if (next.serviceTier !== 'default' && !selected?.serviceTiers.some(t => t.id === next.serviceTier)) delete next.serviceTier
     if (!next.cyberAccessProgram || !selected?.cyber.includes(next.cyberAccessProgram)) delete next.cyberAccessProgram
-    onChange(Object.keys(next).length ? next : undefined)
+    onChange(next)
   }
 
   function field(key: keyof ModelSettings, label: string, fallback: string | undefined, choices: Choice[]) {
@@ -230,7 +235,7 @@ function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
           const id = event.target.value
           setPicked(id)
           setNamed(id === 'manual' ? '' : undefined)
-          if (id !== 'manual') update(id ? { provider: id } : undefined)
+          if (id !== 'manual') update(id ? { provider: id } : {})
         }}>
           <option value="">Default (Codex config)</option>
           {managed && !selected && <option value={value?.provider} disabled>

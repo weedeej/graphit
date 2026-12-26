@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  forgetProvider, lastModelSettings, matchTaskSettings, rememberModelSettings, saveTaskPreferences, settingsForStep, taskPreferences,
+  chatSelection, chooseModel, dispatchModel, forgetProvider, inheritedSelection, lastModelSettings, matchTaskSettings,
+  rememberModelSettings, saveTaskPreferences, settingsForStep, taskPreferences,
 } from '../src/model-preferences'
 
 class MemoryStorage {
@@ -18,6 +19,53 @@ test.beforeEach(() => {
 
 const custom = { provider: 'private', model: 'unlisted', effort: 'high' }
 const standard = { model: 'other' }
+const task = { id: 'notes', title: 'Review', instruction: 'Check the guide.', x: 0, y: 0 }
+const ultra = { model: 'advanced', effort: 'ultra', serviceTier: 'priority', cyberAccessProgram: 'standard' } as const
+const legacy = { text: 'review', settings: { model: ultra.model, effort: 'medium' } }
+
+test('same-model matches preserve inherited reasoning, speed and cyber access across dispatch and handoffs', () => {
+  const node = { ...task, ...inheritedSelection(ultra) }
+  const rules = [legacy, { text: 'guide', settings: standard }]
+  const dispatched = dispatchModel(node, rules)
+  assert.deepEqual(dispatched.modelSettings, ultra)
+  assert.deepEqual(settingsForStep(dispatched, 'Check the guide.', rules), standard)
+  const chat = chatSelection({ settings: standard, defaults: ultra, manual: false })
+  assert.deepEqual(settingsForStep(chat, 'Review', rules), ultra)
+  assert.deepEqual(settingsForStep(chat, 'No match', rules), ultra)
+})
+
+test('legacy Codex rules defer to project reasoning when the source model is unknown', () => {
+  saveTaskPreferences('a', [legacy])
+  assert.deepEqual(matchTaskSettings('a', 'Review'), { model: ultra.model })
+  assert.deepEqual(matchTaskSettings('a', 'Review', { effort: 'ultra' }), { model: ultra.model, effort: 'ultra' })
+  assert.deepEqual(matchTaskSettings('a', 'Review', standard), { model: ultra.model })
+  const dispatched = dispatchModel(task, taskPreferences('a'))
+  assert.deepEqual(dispatched.modelSettings, { model: ultra.model })
+  assert.deepEqual(settingsForStep(dispatched, 'Review', taskPreferences('a')), { model: ultra.model })
+  assert.equal(dispatchModel(dispatched, []).modelSettings, undefined)
+})
+
+test('a different inherited model cannot pin incompatible settings on an automatic target', () => {
+  saveTaskPreferences('a', [legacy])
+  const different = { ...ultra, model: 'basic' }
+  assert.deepEqual(matchTaskSettings('a', 'Review', different), { model: ultra.model })
+  assert.deepEqual(matchTaskSettings('a', 'Review', ultra), ultra)
+})
+
+test('explicit Codex defaults survive saved nodes and chat handoffs until Reset', () => {
+  const rules = [legacy]
+  const node = chooseModel({ ...task, ...inheritedSelection(ultra) }, {})
+  const saved = JSON.parse(JSON.stringify(node))
+  assert.deepEqual(dispatchModel(saved, rules).modelSettings, {})
+  assert.deepEqual(settingsForStep(saved, 'Review', rules), {})
+  const chat = chatSelection({ settings: {}, manual: true })
+  assert.deepEqual(settingsForStep(chat, 'Review', rules), {})
+  assert.deepEqual(settingsForStep(chooseModel(chat), 'Review', rules), { model: ultra.model })
+  assert.deepEqual(dispatchModel(chooseModel(node), rules).modelSettings, { model: ultra.model })
+  rememberModelSettings('a', ultra)
+  rememberModelSettings('a', {})
+  assert.equal(lastModelSettings('a'), undefined)
+})
 
 test('matches the first literal phrase for this project and provider, retaining an unavailable model', () => {
   saveTaskPreferences('a', [

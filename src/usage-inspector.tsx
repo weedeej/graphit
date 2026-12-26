@@ -16,6 +16,12 @@ function metadata(value: unknown) {
   return typeof value === 'string' && value.trim() ? value : 'Unknown'
 }
 
+function models({ model, modelUsage }: UsageAttempt) {
+  if (modelUsage === undefined) return metadata(model)
+  if (!Array.isArray(modelUsage) || !modelUsage.length) return 'Unknown'
+  return modelUsage.map(part => metadata(part?.model)).join(' → ')
+}
+
 function UsageGroup({ label, attempts, attempt }: {
   label: string
   attempts: UsageAttempt[]
@@ -31,7 +37,7 @@ function UsageGroup({ label, attempts, attempt }: {
       <dl>
         {attempt && <>
           <dt>Provider</dt><dd>{metadata(attempt.provider)}</dd>
-          <dt>Model</dt><dd>{metadata(attempt.model)}</dd>
+          <dt>Model</dt><dd>{models(attempt)}</dd>
         </>}
         <dt>Total tokens</dt><dd>{tokens(usage.totalTokens)}</dd>
         <dt>Input tokens</dt><dd>{tokens(usage.inputTokens)}</dd>

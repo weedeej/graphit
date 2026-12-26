@@ -4,6 +4,40 @@ import test from 'node:test'
 import { chromium } from 'playwright-core'
 import { installCanvas } from './canvas-bridge.mjs'
 
+test('undo and redo keep a matched model and its downstream results after a canvas rename', async t => {
+  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await installCanvas(page, {
+    title: 'Notes',
+    nodes: [
+      { id: 'draft', title: 'Draft', instruction: 'Write notes', x: 0, y: 0 },
+      { id: 'review', title: 'Review', instruction: 'Check notes', x: 414, y: 0 },
+    ],
+    edges: [{ source: 'draft', target: 'review' }],
+  }, [[
+    { nodeId: 'draft', status: 'completed', output: 'Notes written' },
+    { nodeId: 'review', status: 'completed', output: 'Notes checked' },
+  ]])
+  await page.goto(new URL('../dist/index.html', import.meta.url).href)
+  await page.evaluate(() => localStorage.setItem('graphit.taskPreferences.project', JSON.stringify([
+    { text: 'draft', settings: { model: 'advanced' } },
+  ])))
+  const button = name => page.getByRole('button', { name, exact: true })
+  const complete = page.getByRole('button', { name: /2 \/ 2/ })
+  const title = page.getByLabel('Canvas title')
+  await title.fill('Release notes')
+  await button('Run').click()
+  await complete.waitFor()
+  await page.evaluate(() => localStorage.removeItem('graphit.taskPreferences.project'))
+  for (const [action, expected] of [['Undo', 'Notes'], ['Redo', 'Release notes']]) {
+    await button(action).click()
+    assert.equal(await title.inputValue(), expected)
+    assert.equal(await complete.isVisible(), true)
+    assert.deepEqual(await page.evaluate(() => window.saved.nodes[0].modelSettings), { model: 'advanced' })
+  }
+})
+
 test('canvas drag selects nodes and holding Space pans without changing selection', async (t) => {
   const browser = process.env.CDP_URL
     ? await chromium.connectOverCDP(process.env.CDP_URL)

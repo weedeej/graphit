@@ -4,7 +4,7 @@ import { runNode, type createChat, type Live } from './codex'
 import { redact } from './codex-activity'
 import type { CodexResponder } from './codex-request'
 import { canHandoff, parseHandoff, validateHandoff } from './handoff'
-import { settingsForStep, type TaskPreference } from './model-preferences'
+import { settingsForStep, taskModelOptions, type TaskPreference } from './model-preferences'
 import { selectedPins } from './node-context'
 import type { ResolveProvider } from './providers'
 import type { Activity, ModelSettings, Progress, Step, UsageAttempt, UsageSnapshot, WorkHandoff } from './shared'
@@ -158,10 +158,11 @@ async function executeTask({
       // Codex item IDs can repeat on each new thread, including within a single node.
       const activity: Task['onActivity'] = onActivity && (item =>
         onActivity({ ...item, id: usage.attemptId + ':' + item.id }))
+      const options = { ...taskModelOptions(node, settings, preferences), live, onUsage: usage.update }
       invokingWorker = !!runtime
       event = chat && !live.step
-        ? { nodeId, status: 'completed', output: await chat.send(input, settings, live, usage.update) }
-        : { nodeId, ...await run(workspace, input, signal, respond, activity, settings, live, resolveProvider, usage.update) }
+        ? { nodeId, status: 'completed', output: await chat.send(input, options) }
+        : { nodeId, ...await run(workspace, input, signal, respond, { ...options, onActivity: activity, resolveProvider }) }
       invokingWorker = false
       // Keep handoff steps on the same reservation and record only the final
       // result's revision, before admitting another writer.

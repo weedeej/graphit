@@ -41,14 +41,26 @@ export function validCount(value?: number): value is number {
 }
 
 export function estimateUsd(attempt: UsageAttempt): number | undefined {
-  const { provider, model, inputTokens, cachedInputTokens, outputTokens } = attempt
-  if (provider !== 'openai' || !model) return
-  const rate = rates.get(model)
-  if (!rate || !validCount(inputTokens) || !validCount(cachedInputTokens) ||
-      !validCount(outputTokens) || cachedInputTokens > inputTokens) return
+  const { provider, modelUsage = [attempt] } = attempt
+  if (provider !== 'openai' || !Array.isArray(modelUsage) || !modelUsage.length) return
+  let { inputTokens, cachedInputTokens, outputTokens } = attempt
+  if (!validCount(inputTokens) || !validCount(cachedInputTokens) || !validCount(outputTokens)) return
 
-  const [input, cached, output, shortLimit] = rate
-  // An attempt can span requests. Above this total we can't tell which requests used long rates.
-  if (shortLimit !== undefined && inputTokens > shortLimit) return
-  return ((inputTokens - cachedInputTokens) * input + cachedInputTokens * cached + outputTokens * output) / 1_000_000
+  let cost = 0
+  for (const part of modelUsage) {
+    if (!part?.model) return
+    const rate = rates.get(part.model)
+    if (!rate || !validCount(part.inputTokens) || !validCount(part.cachedInputTokens) ||
+        !validCount(part.outputTokens) || part.cachedInputTokens > part.inputTokens) return
+    const [input, cached, output, shortLimit] = rate
+    // Each model can span requests. Above this total we can't tell which requests used long rates.
+    if (shortLimit !== undefined && part.inputTokens > shortLimit) return
+    cost += (part.inputTokens - part.cachedInputTokens) * input + part.cachedInputTokens * cached + part.outputTokens * output
+    inputTokens -= part.inputTokens
+    cachedInputTokens -= part.cachedInputTokens
+    outputTokens -= part.outputTokens
+  }
+  // Never price a partial or inconsistent breakdown as the entire attempt.
+  if (inputTokens || cachedInputTokens || outputTokens) return
+  return cost / 1_000_000
 }

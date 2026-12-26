@@ -1,8 +1,9 @@
-import { Check, CircleAlert, LoaderCircle, SquareTerminal } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { useCallback, useLayoutEffect, useRef, type HTMLAttributes } from 'react'
 import { AgentReply } from './agent-reply'
 import { FailedCheckAction } from './result-actions'
 import type { Activity, Progress } from './shared'
+import './activity-entry.css'
 
 type ActivityFeedProps = HTMLAttributes<HTMLDivElement> & {
   activity: readonly Activity[]
@@ -37,6 +38,15 @@ type ActivityEntryProps = {
   followUp?: { projectId: string; source: string }
 }
 
+const toolLabels = { running: 'Running', completed: 'Completed', failed: 'Failed' }
+
+function editedPathCount(paths: Activity['editedPaths']) {
+  if (!Array.isArray(paths)) return 0
+  return new Set(paths.filter(path =>
+    typeof path === 'string' && /^(?:[a-z]:[\\/]|\/|\\\\)/i.test(path) && !path.includes('\0')
+  )).size
+}
+
 export function ActivityEntry({ item, active, followUp }: ActivityEntryProps) {
   if (item.kind === 'commentary') return <div className="output commentary"><AgentReply text={item.text} /></div>
   if (item.kind === 'steer') return (
@@ -45,14 +55,19 @@ export function ActivityEntry({ item, active, followUp }: ActivityEntryProps) {
       <span>{item.text}</span>
     </div>
   )
+  const status = item.status === 'running' && !active ? undefined : item.status
+  const count = status === 'completed' ? editedPathCount(item.editedPaths) : 0
   return (
     <>
-      <div className="tool-entry">
-        <SquareTerminal />
+      <div className="tool-entry" data-status={status ?? 'inactive'}>
+        <span className="tool-dot" role="img" aria-label={status && toolLabels[status]} aria-hidden={!status} />
         <span className="output">{item.text}</span>
-        {active && item.status === 'running' && <LoaderCircle aria-label="Running" />}
-        {item.status === 'completed' && <Check aria-label="Completed" />}
-        {item.status === 'failed' && <CircleAlert aria-label="Failed" />}
+        {count > 0 && (
+          <div className="tool-result">
+            <ArrowRight aria-hidden="true" />
+            <span>{count} {count === 1 ? 'path' : 'paths'} changed</span>
+          </div>
+        )}
       </div>
       {item.status === 'failed' && followUp && <FailedCheckAction {...followUp} text={item.text} draftKey={item} />}
     </>

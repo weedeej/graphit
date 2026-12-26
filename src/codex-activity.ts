@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { basename, isAbsolute, parse, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { fileEvidence, type GitEvidence } from './git-evidence'
 import type { Activity, ChatProgress } from './shared'
 
 type Entry = Omit<Activity, 'nodeId'>
-type Change = { path: string; kind?: { type: string; move_path?: string | null; movePath?: string | null } }
+type Change = { path: string; diff?: string; kind?: { type: string; move_path?: string | null; movePath?: string | null } }
 type Item = {
   id: string
   type: string
@@ -57,25 +58,19 @@ function commandName(item: Item) {
 }
 
 function fileEdits(changes?: Change[]) {
-  if (!changes?.length) return 'Edit files'
-  return changes.map(({ path, kind }) => {
+  if (!Array.isArray(changes)) return 'Edit files'
+  return changes.filter(change => typeof change?.path === 'string').map(({ path, kind }) => {
     const verb = kind?.type === 'add' ? 'Add' : kind?.type === 'delete' ? 'Delete' : 'Edit'
     return verb + ' ' + basename(path)
-  }).join(', ')
+  }).join(', ') || 'Edit files'
 }
 
-function editPaths(changes: Change[], cwd?: string) {
-  const paths = new Set<string>()
-  for (const { path, kind } of changes) {
-    for (const file of [path, kind?.move_path ?? kind?.movePath]) {
-      if (typeof file !== 'string' || !file || file.includes('\0')) continue
-      // Never resolve against Graphit's process directory or a drive's implicit cwd.
-      if (parse(file).root && !isAbsolute(file)) continue
-      if (cwd && isAbsolute(cwd)) paths.add(resolve(cwd, file))
-      else if (isAbsolute(file) && (sep !== '\\' || parse(file).root.length > 1)) paths.add(resolve(file))
-    }
-  }
-  return [...paths]
+function editPath(file: unknown, cwd?: string) {
+  if (typeof file !== 'string' || !file || file.includes('\0')) return
+  // Never resolve against Graphit's process directory or a drive's implicit cwd.
+  if (parse(file).root && !isAbsolute(file)) return
+  if (cwd && isAbsolute(cwd) && (sep !== '\\' || parse(cwd).root.length > 1)) return resolve(cwd, file)
+  if (isAbsolute(file) && (sep !== '\\' || parse(file).root.length > 1)) return resolve(file)
 }
 
 function toolName(item: Item) {
@@ -102,8 +97,7 @@ export function activityFeed(emit: (event: Entry) => void) {
 
   function publish(event: Entry) {
     const previous = latest.get(event.id)
-    if (previous?.text === event.text && previous.status === event.status &&
-        isDeepStrictEqual(previous.editedPaths, event.editedPaths)) return
+    if (isDeepStrictEqual(previous, event)) return
     latest.set(event.id, event)
     emit(event)
   }
@@ -114,11 +108,24 @@ export function activityFeed(emit: (event: Entry) => void) {
   }
 
   function completedEdit(item: Item, source?: Source) {
-    if (item.type !== 'fileChange' || !item.id || item.status !== 'completed' || item.exitCode || !item.changes?.length) return
-    const editedPaths = editPaths(item.changes, source?.cwd)
-    if (!editedPaths.length) return
+    if (item?.type !== 'fileChange' || typeof item.id !== 'string' || !item.id || item.status !== 'completed' ||
+        (item.exitCode != null && item.exitCode !== 0) || !Array.isArray(item.changes)) return
+    const paths = new Set<string>()
+    const gitEvidence: GitEvidence[] = []
+    for (const change of item.changes) {
+      const path = editPath(change?.path, source?.cwd)
+      const move = change?.kind?.move_path ?? change?.kind?.movePath
+      const destination = editPath(move, source?.cwd)
+      if (path) paths.add(path)
+      if (destination) paths.add(destination)
+      if (path && move == null) {
+        for (const proof of fileEvidence(path, change.kind?.type, change.diff)) gitEvidence.push(proof)
+      }
+    }
+    if (!paths.size) return
     const id = source?.workerTurn ? source.workerTurn + ':' + item.id : item.id
-    publish({ id, kind: 'tool', text: fileEdits(item.changes), status: 'completed', editedPaths })
+    publish({ id, kind: 'tool', text: fileEdits(item.changes), status: 'completed', editedPaths: [...paths],
+      ...(gitEvidence.length > 0 && { gitEvidence }) })
     return true
   }
 
@@ -127,7 +134,7 @@ export function activityFeed(emit: (event: Entry) => void) {
     // A turn summary can be the only report of an edit. Only confirmed edits
     // from workers belong in the parent feed, never worker messages or proposals.
     if (method === 'turn/completed') {
-      for (const entry of params.turn?.items ?? []) completedEdit(entry, source)
+      if (Array.isArray(params.turn?.items)) for (const entry of params.turn.items) completedEdit(entry, source)
       return
     }
     const done = method === 'item/completed'

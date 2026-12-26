@@ -1,6 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, GitBranch, History, Pencil, RefreshCw } from 'lucide-react'
-import type { GitChange, GitFileRequest, GitGroup, GitRepository, GitTarget } from './git-types'
+import type { GitChange, GitFileRequest, GitGroup, GitRepository, GitReviewAction, GitReviewFile, GitTarget } from './git-types'
+import { GitReviewView } from './git-review-view'
 import { InspectorPopover } from './inspector-popover'
 import { message } from './workspace'
 import './git-inspector.css'
@@ -64,63 +65,88 @@ function FileList({ repo, evidence, open }: {
   )
 }
 
-function diff(text: string) {
-  // Group consecutive additions and removals so a new file needs just one highlighted span.
-  return text.split(/((?:^\+[^\n]*\n?)+|(?:^-[^\n]*\n?)+|^@@[^\n]*\n?)/m).map((part, index) => {
-    if (index % 2 === 0) return part
-    const kind = part.startsWith('+') ? 'added' : part.startsWith('-') ? 'removed' : 'hunk'
-    return <span key={index} className={kind}>{part}</span>
-  })
-}
-
 function GitChanges({ target }: { target: GitTarget }) {
-  const [refresh, setRefresh] = useState(0)
+  const [repos, setRepos] = useState<GitRepository[]>()
+  const [error, setError] = useState('')
   const [selection, setSelection] = useState<Selection>()
+  const [saving, setSaving] = useState(false)
   const opener = useRef<HTMLButtonElement>(null)
+  const reload = useRef<HTMLButtonElement>(null)
+  const file = selection && {
+    root: selection.repo.root, branch: selection.repo.branch, head: selection.repo.head,
+    path: selection.change.path, group: selection.change.group,
+  }
   const evidence = 'Codex reported editing this file in this ' + ('chatId' in target ? 'chat' : 'node')
+  useEffect(() => { void refresh() }, [])
   useLayoutEffect(() => {
-    if (!selection) opener.current?.focus()
+    if (!selection && opener.current) (opener.current.isConnected ? opener.current : reload.current)?.focus()
   }, [selection])
+
+  async function refresh(previous?: Selection) {
+    setSelection(undefined)
+    setError('')
+    setRepos(undefined)
+    try {
+      const list = await window.graphit.gitChanges(target)
+      setRepos(list)
+      if (!previous) return
+      // Reopen only the same file on the same checkout, with a fresh review and no selection.
+      const repo = list.find(r => r.root === previous.repo.root && r.branch === previous.repo.branch && r.head === previous.repo.head)
+      const change = repo?.changes.find(c => c.path === previous.change.path && c.group === previous.change.group)
+      if (repo && change) setSelection({ repo, change, view: previous.view })
+    } catch (e) {
+      setError(message(e))
+    }
+  }
 
   function open(file: Selection, button: HTMLButtonElement) {
     opener.current = button
     setSelection(file)
   }
 
+  async function apply(file: GitReviewFile, action: GitReviewAction) {
+    setSaving(true)
+    try {
+      const next = await window.graphit.gitReview(target, file, action)
+      if (next.clean) await refresh()
+      return next
+    } finally {
+      setSaving(false)
+    }
+  }
+
   return <>
     <div className="git-toolbar">
       {selection ? <>
-        <button type="button" autoFocus title="Back to Git changes" aria-label="Back to Git changes"
+        <button type="button" autoFocus title="Back to Git changes" aria-label="Back to Git changes" disabled={saving}
           onClick={() => setSelection(undefined)}><ArrowLeft /></button>
         <strong>{groups[selection.change.group]} · {selection.change.path}</strong>
         {(['diff', 'history'] as const).map(view => (
-          <button type="button" key={view} aria-pressed={view === selection.view}
+          <button type="button" key={view} aria-pressed={view === selection.view} disabled={saving}
             onClick={() => setSelection({ ...selection, view })}>{view === 'diff' ? 'Diff' : 'History'}</button>
         ))}
-      </> : <>
-        <strong>Git changes</strong>
-        <button type="button" title="Refresh" aria-label="Refresh" onClick={() => setRefresh(n => n + 1)}>
-          <RefreshCw />
-        </button>
-      </>}
+      </> : <strong>Git changes</strong>}
+      {selection?.view !== 'history' && (
+        <button type="button" ref={reload} title="Refresh" aria-label="Refresh" disabled={saving || (!repos && !error)}
+          onClick={() => refresh(selection)}><RefreshCw /></button>
+      )}
     </div>
     <div className="git-list" hidden={!!selection}>
-      <GitRead key={refresh} read={() => window.graphit.gitChanges(target)}>
-        {repos => repos.length ? repos.map(repo => (
-          <FileList key={repo.root} repo={repo} evidence={evidence} open={open} />
-        )) : <div role="status">No Git repository</div>}
-      </GitRead>
+      {error ? <div role="alert">{error}</div> : !repos ? <div role="status">Loading…</div>
+        : repos.length ? repos.map(repo => <FileList key={repo.root} repo={repo} evidence={evidence} open={open} />)
+        : <div role="status">No Git repository</div>}
     </div>
-    {selection && <>
+    {selection && file && <>
       <Repository {...selection.repo} />
-      <GitRead key={selection.view} read={() => window.graphit.gitFile(target, {
-        root: selection.repo.root, branch: selection.repo.branch, head: selection.repo.head,
-        path: selection.change.path, group: selection.change.group, view: selection.view,
-      })}>
-        {text => text ? (
-          <pre tabIndex={0}>{selection.view === 'diff' ? diff(text) : text}</pre>
-        ) : <div role="status">{selection.view === 'diff' ? 'No diff' : 'No history'}</div>}
-      </GitRead>
+      {selection.view === 'history' ? (
+        <GitRead key="history" read={() => window.graphit.gitFile(target, { ...file, view: 'history' })}>
+          {text => text ? <pre tabIndex={0}>{text}</pre> : <div role="status">No history</div>}
+        </GitRead>
+      ) : (
+        <GitRead key="diff" read={() => window.graphit.gitReview(target, file)}>
+          {review => <GitReviewView initial={review} saving={saving} apply={action => apply(file, action)} />}
+        </GitRead>
+      )}
     </>}
   </>
 }

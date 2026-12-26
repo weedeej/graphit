@@ -18,6 +18,7 @@ const graphit: Graphit = {
   newCanvas: (projectId, settings) => invoke('new-canvas', projectId, settings),
   gitChanges: target => invoke('git-changes', target),
   gitFile: (target, request) => invoke('git-file', target, request),
+  gitReview: (target, file, action) => invoke('git-review', target, file, action),
   branchBases: (...args) => invoke('branch-bases', ...args),
   branchResult: (...args) => invoke('branch-result', ...args),
   listPins: projectId => invoke('list-pins', projectId),

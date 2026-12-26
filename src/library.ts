@@ -6,6 +6,8 @@ import { withAdditions } from './additions'
 import { checkChildNeeds } from './child-needs'
 import { commitId, verifyWorktree } from './git-worktree'
 import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
+import type { GitReviewState } from './git-review'
+import { gitReviewKey, type GitReviewFile } from './git-types'
 import { validateHandoff } from './handoff'
 import type { TaskPreference } from './model-preferences'
 import { activityAfterEdit, interruptProgress, settledActivity } from './plan'
@@ -195,6 +197,8 @@ export class LibraryStore {
         !validRun(doc)) throw new Error('Invalid checkpoint at ' + path)
       const tasks = new Map((doc.run?.graph ?? doc.graph).nodes.filter(n => !n.additionOf && !n.rejected).map(n => [n.id, n]))
       if (!doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string') ||
+        (doc.gitReviews !== undefined && (!Array.isArray(doc.gitReviews) ||
+          !doc.gitReviews.every(r => typeof r?.nodeId === 'string' && typeof r.key === 'string'))) ||
         new Set(doc.progress.map(p => p?.nodeId)).size !== doc.progress.length ||
         !doc.progress.every(p => validProgress(p, tasks.get(p?.nodeId), doc.activity))) {
         throw new Error('Invalid checkpoint at ' + path)
@@ -390,6 +394,27 @@ export class LibraryStore {
     else this.write({ ...canvas, lastInteractedAt }, canvas)
   }
 
+  nodeGit(id: unknown, nodeId: unknown) {
+    const canvas = this.canvas(id)
+    const current = () => canvas.graph.nodes.some(node => node.id === nodeId)
+    if (typeof nodeId !== 'string' || !current()) throw new Error('Unknown node.')
+    return {
+      projectId: canvas.projectId,
+      current,
+      activity: () => canvas.activity.filter(event => event.nodeId === nodeId),
+      review(file: GitReviewFile) {
+        const key = gitReviewKey(file)
+        return canvas.gitReviews?.find(r => r.nodeId === nodeId && r.key === key)?.state
+      },
+      save: (file: GitReviewFile, state: GitReviewState) => {
+        if (!current()) throw new Error('Unknown node.')
+        const key = gitReviewKey(file)
+        const reviews = canvas.gitReviews?.filter(r => r.nodeId !== nodeId || r.key !== key) ?? []
+        this.write({ ...canvas, gitReviews: [...reviews, { nodeId, key, state }] }, canvas)
+      },
+    }
+  }
+
   saveResultNotes(id: unknown, nodeId: unknown, output: unknown, notes: unknown, attemptId?: unknown) {
     const canvas = this.canvas(id)
     const index = canvas.progress.findIndex(event => event.nodeId === nodeId)
@@ -417,6 +442,7 @@ export class LibraryStore {
   private updateGraph(canvas: CanvasDoc, graph: Graph) {
     const next = recoverInputs(settled(canvas), graph, this.project(canvas.projectId).folder, this.data.canvases)
     const activity = activityAfterEdit(graph, canvas.activity)
+    if (canvas.gitReviews) next.gitReviews = canvas.gitReviews.filter(r => graph.nodes.some(node => node.id === r.nodeId))
     this.write({ ...next, activity, lastInteractedAt: Date.now() }, canvas)
   }
 

@@ -1,6 +1,6 @@
 import type { ChildNeed } from './child-needs'
 import type { CodexAnswer, CodexPrompt } from './codex-request'
-import type { GitFileRequest, GitRepository, GitTarget } from './git-types'
+import type { GitFileRequest, GitRepository, GitReview, GitReviewAction, GitReviewFile, GitTarget } from './git-types'
 import type { TaskPreference } from './model-preferences'
 import type { PinDraft, PinKind, PinOrigin, PinScope, ProjectPin } from './project-pins'
 import type { ResultEvidence, ResultNote } from './result-evidence'
@@ -171,6 +171,7 @@ export type Activity = {
   sender?: string
   status?: 'running' | 'completed' | 'failed'
   editedPaths?: string[]
+  gitEvidence?: import('./git-evidence').GitEvidence[]
 }
 export type ChatProgress = Omit<Activity, 'nodeId'> | { kind: 'answer'; text: string }
   | { kind: 'usage'; attempt: UsageAttempt }
@@ -201,6 +202,7 @@ export type CanvasDoc = {
   progress: Progress[]
   usageAttempts?: UsageAttempt[]
   activity: Activity[]
+  gitReviews?: { nodeId: string; key: string; state: import('./git-review').GitReviewState }[]
 }
 export type Library = {
   projects: Project[]
@@ -224,6 +226,7 @@ export interface Graphit {
   newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
   gitChanges(target: GitTarget): Promise<GitRepository[]>
   gitFile(target: GitTarget, request: GitFileRequest): Promise<string>
+  gitReview(target: GitTarget, file: GitReviewFile, action?: GitReviewAction): Promise<GitReview>
   branchBases(origin: ResultOrigin, output: string): Promise<BranchBase[]>
   branchResult(origin: ResultOrigin, output: string, base: BranchBase, branch: string, instruction: string): Promise<void>
   listPins(projectId: string): Promise<ProjectPin[]>

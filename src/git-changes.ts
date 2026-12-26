@@ -149,7 +149,7 @@ export async function gitChanges(folder: string, editedPaths: string[]): Promise
   return repos
 }
 
-export async function gitFile(folder: string, editedPaths: string[], request: unknown): Promise<string> {
+export async function gitSelection(folder: string, editedPaths: string[], request: unknown) {
   const { root, path, group, view, branch, head } = (request ?? {}) as Partial<GitFileRequest>
   if (typeof root !== 'string' || typeof path !== 'string' || (view !== 'history' && view !== 'diff')) {
     throw new Error('Invalid Git file request.')
@@ -162,8 +162,17 @@ export async function gitFile(folder: string, editedPaths: string[], request: un
     throw new Error('The checkout has changed. Refresh Git changes.')
   }
   const change = repo.changes.find(c => c.path === path && c.group === group)
-  if (!change) throw new Error('This Git change is no longer available.')
+  if (!change) throw new Error('This Git change is no longer available. Refresh Git changes.')
+  return { repo, change, git, view }
+}
 
+export async function gitFile(folder: string, editedPaths: string[], request: unknown): Promise<string> {
+  return readGitFile(await gitSelection(folder, editedPaths, request))
+}
+
+export async function readGitFile({ repo, change, git, view }: Awaited<ReturnType<typeof gitSelection>>) {
+  const { root } = repo
+  const { path, group } = change
   const flags = ['--no-ext-diff', '--no-textconv', '--no-color']
   if (view === 'history') {
     if (!repo.head) return ''

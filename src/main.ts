@@ -11,6 +11,8 @@ import { steerActivity } from './codex-activity'
 import type { CodexResponder } from './codex-request'
 import { completedEdits, nodeResultEdits, resultBranch } from './experiment'
 import { gitChanges, gitFile } from './git-changes'
+import { gitReview, type GitReviewState } from './git-review'
+import { gitReviewKey, type GitReviewAction, type GitReviewFile } from './git-types'
 import { resultRevisions } from './git-worktree'
 import { checkGraph, validModelSettings } from './graph-store'
 import { LibraryStore } from './library'
@@ -48,6 +50,24 @@ function checkChatId(id: unknown): asserts id is string {
 
 function checkProjectId(id: unknown): asserts id is string {
   if (typeof id !== 'string' || !id.trim()) throw new Error('Unknown project.')
+}
+
+function validReviewFile(value: unknown): value is GitReviewFile {
+  const file = value as Partial<GitReviewFile> | null
+  return typeof file?.root === 'string' && isAbsolute(file.root) && !file.root.includes('\0') &&
+    typeof file.path === 'string' && !!file.path && !file.path.includes('\0') &&
+    (file.branch === null || typeof file.branch === 'string') && (file.head === null || typeof file.head === 'string') &&
+    (file.group === 'unstaged' || file.group === 'staged' || file.group === 'untracked' || file.group === 'conflicted')
+}
+
+function validReviewAction(value: unknown): value is GitReviewAction | undefined {
+  if (value === undefined) return true
+  const action = value as GitReviewAction | null
+  if (typeof action?.revision !== 'string' || !action.revision) return false
+  if (action.kind === 'comment') return Number.isSafeInteger(action.line) && action.line >= 0 &&
+    typeof action.text === 'string' && !!action.text.trim()
+  return (action.kind === 'accept' || action.kind === 'reject') && Array.isArray(action.ids) && action.ids.length > 0 &&
+    new Set(action.ids).size === action.ids.length && [...action.ids].every(id => typeof id === 'string' && !!id)
 }
 
 function checkPreferences(value: unknown): asserts value is TaskPreference[] | undefined {
@@ -398,7 +418,11 @@ function startDesktop() {
   }
   // The temporary transcript outlives a failed provider session and is never
   // written to the library. Only that transcript is exposed on reconnect.
-  type Chat = { transcript: LiveChat; editedPaths: Set<string>; active?: ChatSession }
+  type Chat = {
+    transcript: LiveChat
+    reviews: Map<string, GitReviewState>
+    active?: ChatSession
+  }
   const chats = new Map<string, Chat>()
   function chatFor(chatId: string, projectId: string) {
     const chat = chats.get(chatId)
@@ -406,37 +430,70 @@ function startDesktop() {
     if (chat ? !sameProject(chat) : [...chats.values()].some(sameProject)) {
       throw new Error('This message does not belong to the open chat.')
     }
-    return chat
+    if (chat) return chat
+    // Git review can start in a new Quick Chat before its first message.
+    const created: Chat = {
+      transcript: { id: chatId, projectId: store.project(projectId).id, turns: [], manual: false },
+      reviews: new Map(),
+    }
+    chats.set(chatId, created)
+    return created
   }
   function chatProgress(chatId: string, event: ChatProgress) {
     // Codex can reuse the same callback across turns.
     const chat = chats.get(chatId)
     if (!chat?.active?.busy) return
-    for (const path of completedEdits(event)) chat.editedPaths.add(path)
     const { turns } = chat.transcript
     const index = turns.length - 1
     turns[index] = applyChatProgress(turns[index], event)
     send('chat-progress', event, chatId)
   }
-  function gitContext(target: unknown): [folder: string, editedPaths: string[]] {
+  function gitSource(target: unknown) {
     if (target && typeof target === 'object' && Object.keys(target).length === 2) {
-      if ('canvasId' in target && 'nodeId' in target) {
-        const canvas = store.canvas(target.canvasId)
-        if (!canvas.graph.nodes.some(node => node.id === target.nodeId)) throw new Error('Unknown node.')
-        const paths = canvas.activity.filter(event => event.nodeId === target.nodeId).flatMap(completedEdits)
-        return [store.projectFolder(canvas.projectId), [...new Set(paths)]]
-      }
+      if ('canvasId' in target && 'nodeId' in target) return store.nodeGit(target.canvasId, target.nodeId)
       if ('chatId' in target && 'projectId' in target) {
-        checkChatId(target.chatId)
-        checkProjectId(target.projectId)
-        const chat = chatFor(target.chatId, target.projectId)
-        return [store.projectFolder(target.projectId), chat ? [...chat.editedPaths] : []]
+        const { chatId, projectId } = target
+        checkChatId(chatId)
+        checkProjectId(projectId)
+        const chat = chatFor(chatId, projectId)
+        return {
+          projectId,
+          current: () => chats.get(chatId) === chat,
+          activity: () => chat.transcript.turns.flatMap(turn => turn.activity),
+          review: (file: GitReviewFile) => chat.reviews.get(gitReviewKey(file)),
+          save: (file: GitReviewFile, state: GitReviewState) => chat.reviews.set(gitReviewKey(file), state),
+        }
       }
     }
     throw new Error('Invalid Git target.')
   }
+  function gitContext(target: unknown): [folder: string, editedPaths: string[]] {
+    const source = gitSource(target)
+    return [store.projectFolder(source.projectId), [...new Set(source.activity().flatMap(completedEdits))]]
+  }
   handle('git-changes', target => gitChanges(...gitContext(target)))
   handle('git-file', (target, request) => gitFile(...gitContext(target), request))
+  handle('git-review', async (target, file, action) => {
+    if (!validReviewFile(file) || !validReviewAction(action)) throw new Error('Invalid Git review request.')
+    const source = gitSource(target)
+    const folder = store.projectFolder(source.projectId)
+    const edits = () => source.activity().filter(event => completedEdits(event).length)
+    const activity = edits()
+    const previous = source.review(file)
+    const current = () => source.current() && source.review(file) === previous &&
+      isDeepStrictEqual(activity, edits()) && store.projectFolder(source.projectId) === folder
+    const { review, state } = await gitReview(folder, activity, file, previous, action, current)
+    if (state) {
+      try {
+        if (!current()) throw new Error('The review changed. Refresh Git changes.')
+        source.save(file, state)
+      } catch (error) {
+        const applied = action?.kind === 'reject' ? 'The working tree was updated. ' : ''
+        throw new Error(applied + 'Could not save the review. ' + errorMessage(error))
+      }
+    }
+    return review
+  })
   const creating = new Set<ResultOrigin>()
   const closeAfterBranch = new Set<string>()
   const branchingChat = (id: string) => [...creating].some(origin => 'chatId' in origin && origin.chatId === id)
@@ -494,16 +551,13 @@ function startDesktop() {
         (preferences && defaults?.provider !== settings?.provider)) throw new Error('Invalid model settings.')
     if (!validRanges(message, mentions)) throw new Error('Invalid chat mentions.')
     if (!validWriteScope(writeScope)) throw new Error('Invalid write scope.')
-    const state: Chat = chatFor(chatId, projectId) ?? {
-      transcript: { id: chatId, projectId, turns: [], manual: false }, editedPaths: new Set(),
-    }
+    const state = chatFor(chatId, projectId)
     let chat = state.active
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
     const turn = pinSources.beginTurn(chatId, store.project(projectId).id)
     const { transcript } = state
     Object.assign(transcript, { settings, defaults, writeScope, manual: preferences === undefined })
     transcript.turns.push({ text: message.trim(), activity: [], reply: '', status: 'waiting' })
-    chats.set(chatId, state)
     const end = (status: 'completed' | 'error', reply: string) => {
       if (chats.get(chatId) !== state) return
       const current = transcript.turns.at(-1)!

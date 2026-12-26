@@ -71,6 +71,10 @@ export type Step = {
   id: string
   title: string
   instruction: string
+  // Omitted follows the prompt. False cancels a prompt request, true is a manual request.
+  restartApp?: boolean
+  // Reviewing a proposal does not authorize its restart instructions.
+  peerRestart?: true
   needs?: ChildNeed[]
   resultEvidence?: ResultEvidence
   // Omitted means undeclared. An empty list declares no writes.

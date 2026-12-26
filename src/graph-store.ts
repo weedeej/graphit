@@ -23,6 +23,9 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
       (node.resultEvidence === undefined || (node.additionOf === undefined && validResultEvidence(node.resultEvidence))) &&
       (node.pending === undefined || (node.pending === true && node.additionOf === undefined && !node.rejected)) &&
       (node.rejected === undefined || (node.rejected === true && node.additionOf === undefined)) &&
+      (node.restartApp === undefined || (typeof node.restartApp === 'boolean' &&
+        node.additionOf === undefined && !node.pending && !node.rejected)) &&
+      (node.peerRestart === undefined || (node.peerRestart === true && node.additionOf === undefined && !node.pending)) &&
       typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y) &&
       validWriteScope(node.writeScope) && validModelSettings(node.modelSettings) && validMentions(node) &&
       (node.inheritedModelSettings === null || validModelSettings(node.inheritedModelSettings))

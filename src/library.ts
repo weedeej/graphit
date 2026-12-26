@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
 import type { BuildDecision } from './build-needs'
-import { checkChildNeeds } from './child-needs'
 import { commitId, verifyWorktree } from './git-worktree'
 import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
 import type { GitReviewState } from './git-review'
@@ -15,10 +14,11 @@ import { inheritedSelection, type TaskPreference } from './model-preferences'
 import { referenceTargets } from './node-context'
 import { activityAfterEdit, interruptProgress, runOrder, settledActivity } from './plan'
 import { checkPinDraft, checkProjectPins, validPinSource, type PinSource, type ProjectPin } from './project-pins'
-import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
+import { checkProposalEdit, proposedGraph, reviewedGraph, withPeerRestart } from './proposals'
 import { validResultEvidence, validResultNotes, type ResultEvidence } from './result-evidence'
 import {
-  advanceRun, beginRun, recoverInputs, settleRun, validBuildDecisions, validDecision, validRun, type PendingDecision,
+  advanceRun, beginRun, recoverInputs, settleRun, updateAppRestart, validBuildDecisions, validDecision, validRun,
+  type AppRestartRequest, type PendingDecision,
 } from './run-state'
 import {
   example, hasPending, interruptedUsage, updateUsage, validResultOrigin, type UsageAttempt, type Activity,
@@ -125,6 +125,28 @@ function settled(canvas: CanvasDoc, stop = false): CanvasDoc {
   }
 }
 
+// Older reviews dropped the pending flag without recording who wrote the task.
+// Only the original proposal can identify unchanged peer instructions.
+function restorePeerRestarts(doc: CanvasDoc, folder: string) {
+  const candidates = [...doc.graph.nodes, ...(doc.run?.graph.nodes ?? [])].filter(node =>
+    node.additionOf === undefined && !node.peerRestart && node.restartApp === undefined && withPeerRestart(node).peerRestart &&
+    !doc.run?.appRestarts?.some(record => record.nodeId === node.id))
+  if (!candidates.length) return false
+  let original
+  try {
+    const versions = join(folder, 'versions')
+    const first = readdirSync(versions).filter(file => file.endsWith('.json')).sort()[0]
+    if (!first) return false
+    original = readOptional(join(versions, first))
+    checkGraph(original)
+  } catch { return false } // Missing or damaged history must not prevent opening the canvas.
+  const proposed = new Map(original.nodes.filter(n => (n.pending || n.rejected) && !n.resultEvidence)
+    .map(node => [node.id, node.instruction]))
+  const matches = candidates.filter(node => proposed.get(node.id) === node.instruction)
+  for (const node of matches) node.peerRestart = true
+  return matches.length > 0
+}
+
 function restoredCanvas(doc: CanvasDoc) {
   if (!doc.usageAttempts) return settled(doc)
   // Old records may contain repeated cumulative snapshots. Never add their
@@ -218,9 +240,13 @@ export class LibraryStore {
     })
     for (const project of projects) checkProjectPins(project, canvases)
     this.data = { projects, canvases, tabs, activeId, ...(autoCompleteDays !== undefined && { autoCompleteDays }) }
-    const restored = this.recover(canvases.map(restoredCanvas), true)
+    const migrated = new Set<string>()
+    const restored = this.recover(canvases.map(doc => {
+      if (restorePeerRestarts(doc, this.folder(doc.id))) migrated.add(doc.id)
+      return restoredCanvas(doc)
+    }), true)
     restored.forEach((doc, i) => {
-      if (!isDeepStrictEqual(doc, canvases[i])) this.write(doc, canvases[i])
+      if (migrated.has(doc.id) || !isDeepStrictEqual(doc, canvases[i])) this.write(doc, canvases[i])
     })
   }
 
@@ -477,7 +503,7 @@ export class LibraryStore {
   edit(id: string, graph: Graph) {
     const canvas = this.canvas(id)
     if (isDeepStrictEqual(canvas.graph, graph)) return
-    checkChildNeeds(graph)
+    checkGraph(graph)
     checkProposalEdit(canvas.graph, graph)
     this.updateGraph(canvas, graph)
   }
@@ -550,6 +576,11 @@ export class LibraryStore {
   checkpoint(id: string, event: Progress, dispatchId?: string, usage?: UsageAttempt) {
     const canvas = this.canvas(id)
     if (!accepts(canvas, dispatchId, event.nodeId, usage)) return
+    // A superseded attempt cannot finish its replacement or cancel its restart.
+    if (usage) {
+      const ids = canvas.run?.nodes.find(node => node.nodeId === event.nodeId)?.attemptIds
+      if (ids?.at(-1) !== usage.attemptId && ids?.includes(usage.attemptId)) return
+    }
     const graph = event.additions?.length ? withAdditions(canvas.graph, event.nodeId, event.additions) : canvas.graph
     const changed = graph !== canvas.graph
     const progress = [...canvas.progress.filter(p => p.nodeId !== event.nodeId), event]
@@ -570,6 +601,24 @@ export class LibraryStore {
     const updated = { ...run, buildDecisions: structuredClone(decisions) }
     this.write({ ...canvas, run: updated }, canvas)
     return updated
+  }
+
+  requestAppRestart(request: AppRestartRequest) {
+    return this.saveAppRestart(request, 'pending')
+  }
+
+  consumeAppRestart(request: AppRestartRequest) {
+    return this.saveAppRestart(request, 'consumed')
+  }
+
+  private saveAppRestart(request: AppRestartRequest, state: 'pending' | 'consumed') {
+    const canvas = this.data.canvases.find(doc => doc.id === request?.canvasId)
+    if (!canvas) return false
+    const run = updateAppRestart(canvas, request, state)
+    if (!run) return false
+    // A relaunch is safe only after the consumed record has reached disk.
+    this.write({ ...canvas, run }, canvas)
+    return true
   }
 
   pendingDecision(id: string, dispatchId: string, decision: PendingDecision) {

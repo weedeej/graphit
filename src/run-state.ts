@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { isAbsolute, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { appRestartIntent, type AppRestartIntent } from './app-restart'
 import { validVerifiedBuild, type BuildDecision } from './build-needs'
 import { checkGraph } from './graph-store'
 import { validTaskPreference, type TaskPreference } from './model-preferences'
 import { interruptProgress, prepareRun, progressAfterEdit, runOrder } from './plan'
 import { referenceKey } from './run-references'
-import { hasPending, type CanvasDoc, type Graph, type Progress, type RunMode, type UsageAttempt } from './shared'
+import { hasPending, type CanvasDoc, type Graph, type Progress, type RunMode, type Step, type UsageAttempt } from './shared'
 
 // Prompt contents, answers and grants belong only to the live provider session.
 export type PendingDecision = {
@@ -14,6 +15,20 @@ export type PendingDecision = {
   nodeId: string
   attemptId: string
   kind: 'approval' | 'input' | 'elicitation'
+}
+
+// The worker identifies its execution. Only the approved graph supplies intent.
+export type AppRestartRequest = {
+  canvasId: string
+  runId: string
+  dispatchId: string
+  nodeId: string
+  attemptId: string
+}
+
+type AppRestart = AppRestartRequest & {
+  state: 'pending' | 'consumed'
+  source: Extract<AppRestartIntent, { state: 'requested' }>['source']
 }
 
 type RunNode = {
@@ -38,6 +53,7 @@ export type RunState = {
   preferences: TaskPreference[]
   nodes: RunNode[]
   pendingDecisions: PendingDecision[]
+  appRestarts?: AppRestart[]
   // Evidence for this dispatch only. A fresh dispatch always checks live inputs.
   buildDecisions?: BuildDecision[]
   status: 'running' | 'interrupted' | 'stopped' | 'failed' | 'completed'
@@ -59,6 +75,60 @@ function dependencies(graph: Graph) {
 export function validDecision(decision: PendingDecision) {
   return Number.isSafeInteger(decision?.id) && typeof decision.nodeId === 'string' &&
     typeof decision.attemptId === 'string' && ['approval', 'input', 'elicitation'].includes(decision.kind)
+}
+
+function restartSource(step?: Step) {
+  const intent = step && appRestartIntent(step)
+  return intent?.state === 'requested' ? intent.source : undefined
+}
+
+export function appRestartAvailable(run: RunState, nodeId: string) {
+  const node = run.nodes.find(node => node.nodeId === nodeId)
+  return run.status === 'running' && (typeof run.mode !== 'object' || run.mode.retry === nodeId) &&
+    (node?.status === 'ready' || node?.status === 'running') &&
+    !run.appRestarts?.some(record => record.nodeId === nodeId) && !!restartSource(run.graph.nodes.find(n => n.id === nodeId))
+}
+
+function validAppRestarts(run: RunState) {
+  const { appRestarts } = run
+  if (appRestarts === undefined) return true
+  if (!Array.isArray(appRestarts) || new Set(appRestarts.map(r => r?.nodeId)).size !== appRestarts.length) return false
+  return appRestarts.every(record => {
+    if (!record || Object.keys(record).length !== 7 || record.canvasId !== run.canvasId || record.runId !== run.id ||
+      typeof record.dispatchId !== 'string' || !record.dispatchId || !record.source ||
+      record.source !== restartSource(run.graph.nodes.find(n => n.id === record.nodeId))) return false
+    const node = run.nodes.find(node => node.nodeId === record.nodeId)
+    if (!node || !node.attemptIds.includes(record.attemptId)) return false
+    if (record.state === 'consumed') return run.mode !== 'run' || record.dispatchId === run.dispatchId
+    return record.state === 'pending' && record.dispatchId === run.dispatchId && run.status === 'running' &&
+      (node.status === 'running' || node.status === 'completed') && node.attemptIds.at(-1) === record.attemptId
+  })
+}
+
+export function updateAppRestart(doc: CanvasDoc, request: AppRestartRequest, state: AppRestart['state']): RunState | undefined {
+  const { run } = doc
+  if (!request || !run || run.status !== 'running' || run.canvasId !== doc.id || run.projectId !== doc.projectId) return
+  const { nodeId, attemptId } = request
+  if (!isDeepStrictEqual(request, { canvasId: doc.id, runId: run.id, dispatchId: run.dispatchId, nodeId, attemptId }) ||
+    (typeof run.mode === 'object' && run.mode.retry !== nodeId)) return
+  const node = run.nodes.find(node => node.nodeId === nodeId)
+  const attempt = doc.usageAttempts?.find(a => a.nodeId === nodeId && a.attemptId === attemptId)
+  if (!node || !attempt || node.attemptIds.at(-1) !== attemptId) return
+  const source = restartSource(run.graph.nodes.find(n => n.id === nodeId))
+  if (!source) return
+  const records = run.appRestarts ?? []
+  const index = records.findIndex(record => record.nodeId === nodeId)
+  const record = { ...request, source, state }
+  if (state === 'pending') {
+    if (index !== -1 || node.status !== 'running' || attempt.status !== 'running') return
+    return { ...run, appRestarts: [...records, record] }
+  }
+  if (!isDeepStrictEqual(records[index], { ...record, state: 'pending' })) return
+  // A successful handoff finishes its attempt while keeping the node running.
+  const handedOff = node.status === 'running' && attempt.status === 'completed' &&
+    doc.progress.some(event => event.nodeId === nodeId && event.status === 'running' && event.handoff)
+  if (!handedOff && (attempt.status !== node.status || (node.status !== 'running' && node.status !== 'completed'))) return
+  return { ...run, appRestarts: records.with(index, record) }
 }
 
 export function validBuildDecisions(run: RunState, decisions: BuildDecision[]) {
@@ -103,6 +173,7 @@ export function validRun(doc: CanvasDoc) {
     node?.nodeId === order[index] && isDeepStrictEqual(node.parents, parents.get(node.nodeId)) &&
     ['waiting', 'ready', 'running', 'failed', 'stopped', 'completed', 'stale'].includes(node.status) &&
     Array.isArray(node.attemptIds) && node.attemptIds.every(id => attempts.get(id) === node.nodeId)) &&
+    validAppRestarts(run) &&
     (run.buildDecisions === undefined || validBuildDecisions(run, run.buildDecisions)) &&
     run.pendingDecisions.every(d => validDecision(d) && Object.keys(d).length === 4 &&
       run.nodes.some(node => node.nodeId === d.nodeId && node.attemptIds.includes(d.attemptId)))
@@ -139,10 +210,19 @@ export function recoverInputs(doc: CanvasDoc, graph: Graph, folder: string, docs
   }
   canvas.progress = doc.progress.filter(event => valid.has(event.nodeId))
   if (run && valid.size !== parents.size) {
+    // A changed dependency can require new work, but cannot grant another
+    // restart. Keep consumption until the node's own instruction or intent changes.
+    const appRestarts = run.appRestarts?.filter(({ nodeId, state, source }) => {
+      if (valid.has(nodeId)) return true
+      const next = tasks.get(nodeId)
+      return state === 'consumed' && restartSource(next) === source &&
+        approved.nodes.find(node => node.id === nodeId)?.instruction === next?.instruction
+    })
     canvas.run = {
       ...run,
       nodes: run.nodes.map(node => valid.has(node.nodeId) ? node : { ...node, status: 'stale' }),
       pendingDecisions: run.pendingDecisions.filter(d => valid.has(d.nodeId)),
+      ...(appRestarts && { appRestarts }),
       ...(run.buildDecisions && { buildDecisions: run.buildDecisions.filter(d => valid.has(d.childId)) }),
     }
   }
@@ -178,16 +258,27 @@ export function beginRun(doc: CanvasDoc, mode: RunMode, preferences: TaskPrefere
     id: prior?.id ?? randomUUID(), dispatchId: randomUUID(), status: 'running',
     canvasId: doc.id, projectId: doc.projectId, folder, mode: structuredClone(mode), graph: structuredClone(doc.graph),
     preferences: preferences.map(({ text, settings }) => ({ text, settings: { ...settings } })), nodes, pendingDecisions: [],
+    // Resume and Retry share a run. Never re-arm a restart already used by that node.
+    ...(prior?.appRestarts && {
+      appRestarts: prior.appRestarts.filter(r => r.state === 'consumed' && nodes.some(n => n.nodeId === r.nodeId)),
+    }),
   }
   return { ...doc, run, progress: retained }
 }
 
 export function advanceRun(doc: CanvasDoc, docs: CanvasDoc[], nodeId: string, event?: Progress, attempt?: UsageAttempt) {
-  const { run } = doc
+  let { run } = doc
   if (!run) return
   const index = run.nodes.findIndex(node => node.nodeId === nodeId)
   const current = run.nodes[index]
-  if (!event && attempt && current.attemptIds.includes(attempt.attemptId)) return run
+  const newAttempt = attempt && !current.attemptIds.includes(attempt.attemptId)
+  const cancelled = event?.status === 'failed' || event?.status === 'stopped' ||
+    (attempt && attempt.attemptId === current.attemptIds.at(-1) && (attempt.status === 'failed' || attempt.status === 'stopped'))
+  if ((newAttempt || cancelled) && run.appRestarts?.length) {
+    const appRestarts = run.appRestarts.filter(record => record.nodeId !== nodeId || record.state === 'consumed')
+    if (appRestarts.length !== run.appRestarts.length) run = { ...run, appRestarts }
+  }
+  if (!event && attempt && !newAttempt) return run
   const updated = { ...current }
   if (current.status === 'ready') {
     const task = run.graph.nodes.find(node => node.id === nodeId)!
@@ -198,7 +289,7 @@ export function advanceRun(doc: CanvasDoc, docs: CanvasDoc[], nodeId: string, ev
     }
     if (key) updated.referenceKey = key
   }
-  if (attempt && !updated.attemptIds.includes(attempt.attemptId)) {
+  if (newAttempt) {
     updated.attemptIds = [...updated.attemptIds, attempt.attemptId]
   }
   updated.status = event?.status ?? 'running'
@@ -241,6 +332,7 @@ export function settleRun(run: RunState, stop: boolean): RunState {
     ...run,
     status: stop ? 'stopped' : complete ? 'completed' : failed ? 'failed' : 'interrupted',
     pendingDecisions: stop ? [] : run.pendingDecisions,
+    ...(run.appRestarts && { appRestarts: run.appRestarts.filter(r => r.state === 'consumed') }),
     ...(run.buildDecisions && { buildDecisions }),
     nodes: run.nodes.map(node => {
       if (!stop && waiting.has(node.nodeId) &&

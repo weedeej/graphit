@@ -1,4 +1,7 @@
-.task:has(> .node-restart-indicator) { anchor-scope: --node-restart; }
+.task:has(> .node-restart-indicator) {
+  anchor-scope: --node-restart, --restart-card;
+  anchor-name: --restart-card;
+}
 .node-restart-indicator {
   anchor-name: --node-restart;
   position: absolute;
@@ -33,8 +36,7 @@
 /* Reserve a column for the monitor at small scales without covering the
    start label, the task status, or a neighbouring row. */
 .task[data-detail=title] { --restart-size: 48px; }
-.task[data-detail=overview] { --restart-size: 100px; }
-.task[data-detail=overview]:has(> .task-questions) { --restart-size: calc(var(--task-height) / 2); }
+.task[data-detail=overview] { --restart-size: calc(var(--task-height) / 2); }
 .task:is([data-detail=title], [data-detail=overview]):has(> .node-restart-indicator) > :is(.task-title, p) {
   margin-inline-end: calc(var(--restart-size) + var(--title-gap, 12px));
 }
@@ -51,6 +53,12 @@
 .task:is([data-detail=title], [data-detail=overview]):not(:has(> .task-questions)) > .node-restart-indicator {
   top: calc((var(--task-height) - var(--restart-size)) / 2);
 }
+/* Let the whole reserved column reveal the label on the smallest cards. */
+.task[data-detail=overview]:not(:has(> .task-questions)) > .node-restart-indicator::before {
+  content: '';
+  position: absolute;
+  inset: -50% 0;
+}
 .task:is([data-detail=title], [data-detail=overview]):has(> p) > .node-restart-indicator { right: 12px; }
 .task:is([data-detail=title], [data-detail=overview]) > .node-restart-indicator svg { width: 82%; height: 82%; }
 .task:is([data-detail=title], [data-detail=overview]) > .node-restart-indicator span { display: none; }
@@ -64,4 +72,8 @@
   inset: auto;
   margin: 6px 0;
   color: var(--ink);
+}
+.task:is([data-detail=title], [data-detail=overview]):not(:has(> .task-questions)) > .node-restart-tooltip {
+  position-anchor: --restart-card;
+  position-area: bottom;
 }

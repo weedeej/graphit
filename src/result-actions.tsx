@@ -1,10 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { BookOpen, CircleAlert, FileSearch, FileText, Highlighter, MessageSquarePlus, Monitor, Pencil, Reply, TextSelect, Trash2, X } from 'lucide-react'
+import { BookOpen, CircleAlert, Crosshair, FileSearch, FileText, Highlighter, MessageSquarePlus, Monitor, Pencil, Reply, TextSelect, Trash2, X } from 'lucide-react'
 import { AgentReply } from './agent-reply'
 import { previewChoices } from './preview-choices'
 import type { PassageNote, ResultEvidence, ResultNote } from './result-evidence'
 import { ResultPreview, type PreviewChoice } from './result-preview'
 import type { ResultSource } from './result-source'
+import { selectionSensitivity, useSelectionSteering } from './selection-steering'
 import { message } from './workspace'
 import './result-actions.css'
 
@@ -19,11 +20,22 @@ type OutputProps = ResultProps & {
 }
 type Passage = Omit<PassageNote, 'note'>
 
-function selectedPassage(output: HTMLElement, plain: boolean): Passage | undefined {
+function containedSelection(output: HTMLElement) {
   const selection = window.getSelection()
   if (!selection?.rangeCount || selection.isCollapsed) return
   const range = selection.getRangeAt(0)
-  if (!output.contains(range.commonAncestorContainer)) return
+  if (output.contains(range.commonAncestorContainer)) return { range, selection }
+}
+
+function rangeElement(range: Range) {
+  const container = range.commonAncestorContainer
+  return container instanceof Element ? container : container.parentElement
+}
+
+function selectedPassage(output: HTMLElement, plain: boolean): Passage | undefined {
+  const selected = containedSelection(output)
+  if (!selected) return
+  const { range, selection } = selected
   // DOM offsets distinguish repeated phrases, even across Markdown elements.
   const before = document.createRange()
   before.selectNodeContents(output)
@@ -150,9 +162,7 @@ function sourceTargets(text: string, selected?: Passage) {
   const targets = new Set<string>()
   if (selected && !selected.plain) {
     const range = window.getSelection()!.getRangeAt(0)
-    const container = range.commonAncestorContainer
-    const element = container instanceof Element ? container : container.parentElement
-    const reference = element?.closest<HTMLElement>('.reply-reference')?.dataset.source
+    const reference = rangeElement(range)?.closest<HTMLElement>('.reply-reference')?.dataset.source
     if (reference) return [reference]
     // A selection may span several links and surrounding text. Scan only the
     // destinations, never a filename or URL used as a display label.
@@ -178,14 +188,33 @@ function sourceTargets(text: string, selected?: Passage) {
   return [...targets]
 }
 
-function SourcePreview({ file, close }: { file: ResultSource; close: () => void }) {
+function SourcePreview({ projectId, file, close }: { projectId: string; file: ResultSource; close: () => void }) {
   const { path, text, line } = file
+  const review = useSelectionSteering(projectId)
   const preview = useRef<HTMLDivElement>(null)
+  const code = useRef<HTMLPreElement>(null)
+  const [selected, setSelected] = useState(false)
   useLayoutEffect(() => {
     const panel = preview.current!
     panel.scrollIntoView({ block: 'nearest' })
     panel.querySelector('mark')?.scrollIntoView({ block: 'center', container: 'nearest' } as ScrollIntoViewOptions)
+    function update() {
+      setSelected(!!containedSelection(code.current!)?.range.toString().trim())
+    }
+    update()
+    document.addEventListener('selectionchange', update)
+    return () => document.removeEventListener('selectionchange', update)
   }, [file])
+  function attach() {
+    const passage = selectedPassage(code.current!, true)
+    if (!passage) return
+    const { start, quote } = passage
+    // Use the selected occurrence, even when the same text appears on the linked line.
+    const first = text.slice(0, start).split('\n').length
+    const last = first + quote.replace(/\n$/, '').split('\n').length - 1
+    const source = first === last ? `${path}:${first}` : `${path}#L${first}-L${last}`
+    review({ kind: 'code', source, quote, ...selectionSensitivity(text, quote) })
+  }
   let content: ReactNode = text
   if (line) {
     let start = 0
@@ -203,9 +232,11 @@ function SourcePreview({ file, close }: { file: ResultSource; close: () => void 
     <div className="result-source" ref={preview}>
       <div className="result-tools">
         <strong>{path}{line && ':' + line}</strong>
+        <button type="button" title="Attach selected code" aria-label="Attach selected code" aria-haspopup="dialog"
+          disabled={!selected} onMouseDown={event => event.preventDefault()} onClick={attach}><Crosshair />Attach</button>
         <Action label="Close source" onClick={close}><X /></Action>
       </div>
-      <pre tabIndex={0}>{content}</pre>
+      <pre ref={code} tabIndex={0}>{content}</pre>
     </div>
   )
 }
@@ -227,10 +258,22 @@ function ResultBody(props: OutputProps) {
   const [error, setError] = useState('')
   const output = useRef<HTMLDivElement>(null)
   const { editor, editing, change, save } = useResultEditor(props, notes, saveNotes)
+  const review = useSelectionSteering(projectId)
   const toggle = plain ? 'Formatted text' : 'Plain text'
 
   function passage() {
     return selectedPassage(output.current!, plain) ?? { quote: text, start: 0, plain: true }
+  }
+  function steer() {
+    const selected = containedSelection(output.current!)
+    const code = selected && !plain && rangeElement(selected.range)?.closest('code, pre')
+    const quote = selected ? (plain || code ? selected.range : selected.selection).toString() : text
+    if (!quote.trim() || (!selected && window.getSelection()?.isCollapsed === false)) {
+      setError('Select text within this result.')
+      return
+    }
+    setError('')
+    review({ kind: code ? 'code' : 'result', source, quote, ...selectionSensitivity(text, quote) })
   }
   function show(note: PassageNote) {
     setPlain(note.plain)
@@ -289,6 +332,8 @@ function ResultBody(props: OutputProps) {
           <Monitor />
         </Action>}
         {props.extraAction?.({ projectId, source, text, passage: () => passage().quote, disabled: editing })}
+        <button type="button" title="Steer result" aria-label="Steer result" aria-haspopup="dialog"
+          disabled={editing} onClick={steer}><Crosshair /></button>
         <Action label="Follow up" disabled={editing} onClick={() => followUp(passage())}><Reply /> Follow up</Action>
       </div>
       {targets.length > 0 && <div className="result-targets">
@@ -300,8 +345,8 @@ function ResultBody(props: OutputProps) {
         <button type="button" disabled={opening} onClick={() => { setTargets([]); setError('') }}>Cancel</button>
       </div>}
       {error && <div className="composer-error" role="alert">{error}</div>}
-      {preview && <SourcePreview file={preview} close={() => setPreview(null)} />}
-      {choice && <ResultPreview projectId={projectId} choice={choice} notes={notes} saveNotes={saveNotes}
+      {preview && <SourcePreview projectId={projectId} file={preview} close={() => setPreview(null)} />}
+      {choice && <ResultPreview projectId={projectId} resultSource={source} choice={choice} notes={notes} saveNotes={saveNotes}
         close={() => setChoice(undefined)} />}
       {editor}
       {notes.map((note, index) => 'quote' in note && (

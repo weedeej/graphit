@@ -65,7 +65,7 @@
 .result-editor .result-tools { justify-content: flex-end; gap: 6px; margin: 8px 0 0; }
 .result-editor .result-tools button.run { margin: 0; padding-inline: 10px; color: white; }
 .result-source .result-tools { margin-top: -5px; margin-left: 0; flex-wrap: nowrap; }
-.result-source strong { overflow-wrap: anywhere; font: 12px var(--mono); user-select: text; }
+.result-source strong { flex: 1; overflow-wrap: anywhere; font: 12px var(--mono); user-select: text; }
 .result-source pre {
   background: var(--canvas);
   color: var(--ink);

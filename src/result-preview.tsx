@@ -1,15 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Eye, Minus, MousePointer2, Plus, SquareDashed, Trash2, X } from 'lucide-react'
-import { PreviewSurface } from './preview-surface'
+import { Crosshair, Eye, Minus, MousePointer2, Plus, SquareDashed, Trash2, X } from 'lucide-react'
+import { PreviewSurface, type PreviewMark } from './preview-surface'
 import type { PreviewNote, PreviewTarget, ResultNote } from './result-evidence'
 import type { PreviewContent } from './result-source'
+import { useSelectionSteering } from './selection-steering'
 import { message } from './workspace'
 import './result-preview.css'
 
 export type PreviewChoice = { source: string; html?: string }
 type Props = {
   projectId: string
+  resultSource: string
   choice: PreviewChoice
   notes: ResultNote[]
   saveNotes: (notes: ResultNote[]) => Promise<void>
@@ -32,9 +34,13 @@ const minZoom = 0.1
 const maxZoom = 2.5
 const step = 1.2
 
-export function ResultPreview({ projectId, choice, notes, saveNotes, close }: Props) {
+export function ResultPreview({ projectId, resultSource, choice, notes, saveNotes, close }: Props) {
   const { source, html } = choice
   const dialog = useRef<HTMLDialogElement>(null)
+  const review = useSelectionSteering(projectId)
+  const steerButton = useRef<HTMLButtonElement>(null)
+  const [drag, setDrag] = useState<{ target: PreviewTarget; pointerId: number; over: boolean }>()
+  const [mark, setMark] = useState<PreviewMark>()
   const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof loadPreview>>>()
   const [loadError, setLoadError] = useState('')
   const [mode, setMode] = useState<'view' | PreviewTarget['kind']>('view')
@@ -60,6 +66,7 @@ export function ResultPreview({ projectId, choice, notes, saveNotes, close }: Pr
   }, [projectId, source, html])
 
   function selectMode(next: typeof mode, note?: PreviewNote) {
+    setDrag(undefined)
     setMode(next)
     setShown(note)
     setError('')
@@ -87,19 +94,58 @@ export function ResultPreview({ projectId, choice, notes, saveNotes, close }: Pr
 
   const feedback = notes.filter((note): note is PreviewNote => 'preview' in note && note.preview.source === source)
   const selected = shown && feedback.includes(shown) && shown.preview.revision === snapshot?.preview.revision ? shown : undefined
+  const target = draft?.target ?? selected?.target
   const locked = saving || !!draft
+
+  function steer(target: PreviewTarget, note?: string) {
+    if (!snapshot || saving) return
+    review({ kind: 'preview', source: resultSource, preview: snapshot.preview, target, note: note?.trim() || undefined })
+  }
+
+  function overSteer(event: PointerEvent) {
+    // The surface retains pointer capture outside the preview page.
+    return !!steerButton.current?.contains(document.elementFromPoint(event.clientX, event.clientY))
+  }
+
+  function cancelDrag(event: PointerEvent) {
+    if (drag?.pointerId === event.pointerId) setDrag(undefined)
+  }
+
   return createPortal(
     <dialog className="codex-dialog result-preview" aria-label="Result preview" ref={dialog}
       onMouseDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
+      onPointerMove={event => {
+        if (drag?.pointerId !== event.pointerId) return
+        const over = overSteer(event)
+        if (over !== drag.over) setDrag({ ...drag, over })
+      }}
+      onPointerUp={event => {
+        if (drag?.pointerId !== event.pointerId) return
+        setDrag(undefined)
+        if (overSteer(event)) steer(drag.target)
+      }}
+      onLostPointerCapture={cancelDrag} onPointerCancel={cancelDrag}
       onCancel={event => {
         event.preventDefault()
         if (saving) return
-        if (draft) cancelDraft()
+        if (drag) selectMode('view')
+        else if (draft) cancelDraft()
         else close()
       }}>
       <div className="preview-controls">
         <strong title={source} dir="ltr">{source}</strong>
         {snapshot && <>
+          {(mode === 'element' || target) && (
+            <button className="preview-steer" ref={steerButton}
+              title={target ? 'Steer' : 'Drag an element here to steer'}
+              data-drop={mode === 'element' ? (drag?.over ? 'over' : 'ready') : undefined}
+              disabled={saving || !mark || mark.target !== target}
+              onClick={() => {
+                if (mark && mark.target === target) steer({ ...target, rect: mark.rect }, draft?.value ?? selected?.note)
+              }}>
+              <Crosshair /> Steer
+            </button>
+          )}
           <button disabled={locked} aria-pressed={mode === 'view'} onClick={() => selectMode('view')}>
             <Eye /> View
           </button>
@@ -123,7 +169,8 @@ export function ResultPreview({ projectId, choice, notes, saveNotes, close }: Pr
         <button title="Close preview" aria-label="Close preview" disabled={saving} onClick={close}><X /></button>
       </div>
       {snapshot ? (
-        <PreviewSurface content={snapshot.content} mode={mode} zoom={zoom} target={draft?.target ?? selected?.target}
+        <PreviewSurface content={snapshot.content} mode={mode} zoom={zoom} target={target} mark={mark} onMark={setMark}
+          onElementPress={(target, pointerId) => setDrag({ target, pointerId, over: false })}
           onSelect={target => {
             if (locked) return
             selectMode('view')

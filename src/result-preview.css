@@ -25,6 +25,16 @@
 }
 .preview-controls i { margin-inline: 4px; }
 .preview-controls .percentage { width: 48px; padding: 0; font-variant-numeric: tabular-nums; }
+.preview-controls .preview-steer { color: var(--accent); }
+.preview-controls .preview-steer[data-drop] {
+  border: 1px dashed var(--accent);
+  opacity: 1;
+}
+.preview-controls .preview-steer[data-drop=over] {
+  border-style: solid;
+  background: var(--wash);
+  box-shadow: 0 0 0 2px var(--focus);
+}
 .result-preview > :is([role=status], [role=alert]) { padding: 12px 20px; }
 .result-preview > [role=status] { color: var(--text); }
 .preview-editor, .preview-feedback { border-top: 1px solid var(--line); }

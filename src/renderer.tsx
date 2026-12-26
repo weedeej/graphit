@@ -14,6 +14,7 @@ import { CodexPromptForm } from './codex-dialog'
 import { projectName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { runOrder, startNodeId } from './plan'
+import { SelectionSteering } from './selection-steering'
 import { canvasName, example, hasPending, type Graph, type Project, type RunMode, type Step } from './shared'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
 
@@ -316,7 +317,7 @@ function App({ initial }: { initial: DesktopSession }) {
   }
   const navigation = { workspace, visible, activate, choose, toggle: () => setVisible(prev => !prev) }
 
-  return (
+  const workbench = (
     <main className="workbench" onKeyDown={event => {
       if (event.key === 'Escape' && compact.matches && visible) {
         event.preventDefault()
@@ -346,6 +347,7 @@ function App({ initial }: { initial: DesktopSession }) {
       )}
     </main>
   )
+  return <SelectionSteering workspace={workspace}>{workbench}</SelectionSteering>
 }
 
 const root = createRoot(document.getElementById('root')!)

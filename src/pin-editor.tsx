@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Pencil, Pin, PinOff, X } from 'lucide-react'
+import { Crosshair, Pencil, Pin, PinOff, X } from 'lucide-react'
 import { PinOptions } from './pin-options'
 import { startNodeId } from './plan'
 import { copiesSensitiveValue, type PinDraft, type PinOrigin, type PinSource, type ProjectPin } from './project-pins'
+import { selectionSensitivity, useSelectionSteering } from './selection-steering'
 import { canvasName, type CanvasDoc } from './shared'
 import { message } from './workspace'
 import './pin-editor.css'
@@ -47,9 +48,10 @@ type EditorProps = {
   output?: string
   close: () => void
   save: (draft: PinDraft) => Promise<void>
+  steer?: (quote: string) => void
 }
 
-function PinEditor({ mode, origin, label, initial, output = '', close, save }: EditorProps) {
+function PinEditor({ mode, origin, label, initial, output = '', close, save, steer }: EditorProps) {
   const [draft, setDraft] = useState<PinDraft>(() => ({
     kind: initial.kind, scope: initial.scope, text: copiesSensitiveValue(output, initial.text) ? '' : initial.text,
   }))
@@ -88,6 +90,10 @@ function PinEditor({ mode, origin, label, initial, output = '', close, save }: E
           : error && <div role="alert">{error}</div>}
       </div>
       <footer>
+        {steer && draft.scope === 'project' && (
+          <button type="button" className="pin-steer" aria-haspopup="dialog" disabled={busy || !draft.text.trim() || sensitive}
+            onClick={() => steer(draft.text)}><Crosshair />Steer once</button>
+        )}
         <button disabled={busy} onClick={close}>Cancel</button>
         <button className={retiring ? 'stop' : 'run'} disabled={busy || !draft.text.trim() || sensitive}
           onClick={event => { if (event.detail <= 1) void submit() }}>{confirm}</button>
@@ -100,12 +106,17 @@ type Result = { projectId: string; origin: PinOrigin; text: string; source: stri
 
 export function PinResultButton({ passage, disabled, ...result }: Result & { passage: () => string; disabled: boolean }) {
   const [review, setReview] = useState<Result & { quote: string }>()
+  const steer = useSelectionSteering(result.projectId)
   return (
     <>
       <button type="button" title="Pin result" aria-label="Pin result" aria-haspopup="dialog" disabled={disabled}
         onClick={() => setReview({ ...result, quote: passage() })}><Pin /></button>
       {review && <PinEditor mode="create" origin={review.origin} label={review.source} output={review.text}
         initial={{ kind: 'decision', scope: 'project', text: review.quote }} close={() => setReview(undefined)}
+        steer={quote => {
+          setReview(undefined)
+          steer({ kind: 'result', source: review.source, quote, ...selectionSensitivity(review.text, quote) })
+        }}
         save={draft => window.graphit.pinResult(review.projectId, review.origin, review.text, draft)} />}
     </>
   )
@@ -133,6 +144,7 @@ function PinList({ projectId, title, canvases, select, close }: Management & {
 }) {
   const [pins, setPins] = useState<ProjectPin[]>()
   const [error, setError] = useState('')
+  const review = useSelectionSteering(projectId)
   useEffect(() => {
     window.graphit.listPins(projectId).then(setPins).catch(e => setError(message(e)))
   }, [projectId])
@@ -149,6 +161,11 @@ function PinList({ projectId, title, canvases, select, close }: Management & {
                   <div className="pin-actions">
                     <strong>{capitalize(pin.kind)}</strong>
                     <span>{capitalize(pin.scope)}</span>
+                    <button type="button" title="Steer with pin" aria-label="Steer with pin" aria-haspopup="dialog"
+                      onClick={() => {
+                        close()
+                        review({ kind: 'pin', source: sourceName(pin.source, canvases), quote: pin.text, pin })
+                      }}><Crosshair /></button>
                     <button title="Edit pin" aria-label="Edit pin" onClick={() => select({ mode: 'edit', pin })}><Pencil /></button>
                     <button title="Retire pin" aria-label="Retire pin" onClick={() => select({ mode: 'retire', pin })}><PinOff /></button>
                   </div>

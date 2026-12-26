@@ -21,6 +21,7 @@
   resize: vertical;
 }
 .pin-dialog footer .stop { margin-right: 0; }
+.pin-dialog .pin-steer { margin-right: auto; color: var(--accent); }
 .pin-body [role=alert], .pin-body > .output { margin-top: 10px; }
 .pin-source, .pin-body [role=status] { color: var(--text); }
 .pin-body ul { margin: 0; padding: 0; list-style: none; }

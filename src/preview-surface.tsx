@@ -8,8 +8,12 @@ type Props = {
   mode: 'view' | PreviewTarget['kind']
   zoom: number
   target?: PreviewTarget
+  mark?: PreviewMark
+  onMark: (mark?: PreviewMark) => void
+  onElementPress: (target: PreviewTarget, pointerId: number) => void
   onSelect: (target: PreviewTarget) => void
 }
+export type PreviewMark = { target: PreviewTarget; rect: PreviewRect }
 
 // Install the frame policy before adopting any nodes. The frame needs same-origin
 // access for hit testing, but cannot run script, submit forms or open windows.
@@ -64,6 +68,7 @@ function selectorFor(element: Element) {
 }
 
 type Point = { x: number; y: number }
+type Press = { pointerId: number } & ({ point: Point } | { element: Element; target: PreviewTarget })
 
 function fraction(value: number) {
   return Math.max(0, Math.min(1, value))
@@ -108,13 +113,12 @@ function locateTarget(doc: Document | null | undefined, target: PreviewTarget) {
   }
 }
 
-export function PreviewSurface({ content, mode, zoom, target, onSelect }: Props) {
+export function PreviewSurface({ content, mode, zoom, target, mark, onMark, onElementPress, onSelect }: Props) {
   const surface = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
   const selection = useRef<HTMLDivElement>(null)
-  const start = useRef<(Point & { pointerId: number }) | undefined>(undefined)
+  const start = useRef<Press | undefined>(undefined)
   const [outline, setOutline] = useState<PreviewRect>()
-  const [mark, setMark] = useState<{ target: PreviewTarget; rect: PreviewRect }>()
   const [space, setSpace] = useState<PreviewSize>()
   const [layout, setLayout] = useState(target?.viewport)
   const viewport = target?.viewport ?? layout ?? space
@@ -140,8 +144,8 @@ export function PreviewSurface({ content, mode, zoom, target, onSelect }: Props)
   }, [mode, target])
   useLayoutEffect(() => {
     const rect = ready && target && locateTarget(frame.current?.contentDocument, target)
-    setMark(target && rect ? { target, rect } : undefined)
-  }, [ready, target, space, zoom])
+    onMark(target && rect ? { target, rect } : undefined)
+  }, [ready, target, space, zoom, onMark])
   useLayoutEffect(() => {
     if (mark) selection.current?.scrollIntoView({ block: 'nearest', inline: 'nearest', container: 'nearest' } as ScrollIntoViewOptions)
   }, [mark])
@@ -153,40 +157,61 @@ export function PreviewSurface({ content, mode, zoom, target, onSelect }: Props)
     setReady(true)
   }
 
+  function cancelPress({ pointerId }: { pointerId: number }) {
+    if (start.current?.pointerId !== pointerId) return
+    start.current = undefined
+    setOutline(undefined)
+  }
+
   const scale = space && viewport ? space.width * zoom / viewport.width : 1
   const rect = target ? (mark?.target === target && mark.rect) : outline
   return (
     <div className="preview-surface" role="region" aria-label="UI preview" ref={surface} tabIndex={0}
-      onScroll={() => { if (mode === 'element') setOutline(undefined) }}>
+      onScroll={() => { if (mode === 'element' && !start.current) setOutline(undefined) }}>
       {failed ? <div role="alert">Could not display this preview.</div> : viewport && (
         <div className="preview-page" data-mode={mode}
           style={{ width: viewport.width * scale, height: viewport.height * scale, visibility: ready ? 'visible' : 'hidden' }}
-          onClick={event => {
-            const doc = frame.current?.contentDocument
-            if (mode !== 'element' || !doc) return
-            const hit = elementAt(doc, position(event), viewport)
-            if (hit) onSelect({ kind: 'element', selector: selectorFor(hit.element), rect: hit.rect, viewport })
-          }}
           onPointerDown={event => {
-            if (mode !== 'region' || !event.isPrimary || event.button !== 0) return
-            event.currentTarget.setPointerCapture(event.pointerId)
-            start.current = { ...position(event), pointerId: event.pointerId }
+            if (mode === 'view' || !event.isPrimary || event.button !== 0 || start.current) return
+            const { pointerId } = event
+            const point = position(event)
+            if (mode === 'element') {
+              const doc = frame.current?.contentDocument
+              const hit = doc && elementAt(doc, point, viewport)
+              if (!hit) return
+              const target: PreviewTarget = { kind: 'element', selector: selectorFor(hit.element), rect: hit.rect, viewport }
+              start.current = { pointerId, element: hit.element, target }
+              setOutline(hit.rect)
+              onElementPress(target, pointerId)
+            } else start.current = { point, pointerId }
+            event.currentTarget.setPointerCapture(pointerId)
           }}
           onPointerMove={event => {
+            const press = start.current
+            if (press) {
+              if ('point' in press && press.pointerId === event.pointerId) setOutline(rectangle(press.point, position(event)))
+              return
+            }
             const doc = frame.current?.contentDocument
             if (mode === 'element' && doc) setOutline(elementAt(doc, position(event), viewport)?.rect)
-            if (start.current?.pointerId === event.pointerId) setOutline(rectangle(start.current, position(event)))
           }}
           onPointerUp={event => {
-            if (mode !== 'region' || start.current?.pointerId !== event.pointerId) return
-            const area = rectangle(start.current, position(event))
-            start.current = undefined
-            setOutline(undefined)
+            const press = start.current
+            if (press?.pointerId !== event.pointerId) return
+            cancelPress(event)
+            if ('element' in press) {
+              // A release over the toolbar is handled by the dialog. Only a
+              // release on the original element is an annotation click.
+              if (!event.currentTarget.contains(document.elementFromPoint(event.clientX, event.clientY))) return
+              const hit = elementAt(press.element.ownerDocument, position(event), viewport)
+              if (hit?.element === press.element) onSelect(press.target)
+              return
+            }
+            const area = rectangle(press.point, position(event))
             if (area.width && area.height) onSelect({ kind: 'region', rect: area, viewport })
           }}
           onPointerLeave={() => { if (!start.current) setOutline(undefined) }}
-          onLostPointerCapture={() => { start.current = undefined; setOutline(undefined) }}
-          onPointerCancel={() => { start.current = undefined; setOutline(undefined) }}>
+          onLostPointerCapture={cancelPress} onPointerCancel={cancelPress}>
           {content.kind === 'html' ? (
             <iframe ref={frame} inert tabIndex={-1} title="Preview document" sandbox="allow-same-origin"
               srcDoc={frameSource} style={{ ...viewport, transform: `scale(${scale})` }}

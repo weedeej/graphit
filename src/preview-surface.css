@@ -16,7 +16,8 @@
   overflow: clip;
   user-select: none;
 }
-.preview-page[data-mode=element] { cursor: pointer; }
+.preview-page[data-mode=element] { cursor: grab; touch-action: none; }
+.preview-page[data-mode=element]:active { cursor: grabbing; }
 .preview-page[data-mode=region] { cursor: crosshair; touch-action: none; }
 .preview-page > :is(iframe, img) {
   display: block;

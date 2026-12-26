@@ -20,6 +20,7 @@ import { PinResultButton, ProjectPinsButton } from './pin-editor'
 import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
 import { BranchResultButton } from './result-branch'
+import { useChatSteeringTarget } from './selection-steering'
 import { canvasName, hasPending, type Project } from './shared'
 import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
@@ -112,6 +113,7 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
   const waiting = current?.status === 'waiting'
   const prompts = workspace.prompts.filter(request => request.chatId === id)
   const running = waiting && !prompts.length
+  useChatSteeringTarget(project.id, id, running ? current.steerId : undefined, submitted?.context)
   const runningTool = running && current.activity.findLast(item => item.kind === 'tool' && item.status === 'running')
   const waitingStatus = { role: 'status', 'aria-label': 'Waiting for reply' }
   const log = useRef<HTMLDivElement>(null)

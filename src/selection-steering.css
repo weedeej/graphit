@@ -1,0 +1,55 @@
+.codex-dialog.selection-steering {
+  width: min(840px, 92vw);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.steering-review {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  padding: 16px 22px 20px;
+}
+.steering-fields { display: flex; flex-direction: column; gap: 12px; }
+.steering-fields label { margin: 0; min-width: 0; }
+.steering-fields label:last-child { display: flex; flex-direction: column; flex: 1; }
+.steering-fields textarea {
+  resize: vertical;
+  field-sizing: content;
+  min-height: 5em;
+  max-height: 16vh;
+}
+.steering-fields label:last-child textarea { flex: auto; max-height: 36vh; }
+.steering-message {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 8px;
+}
+.steering-message strong { color: var(--text); font-weight: 600; }
+.steering-message pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: clamp(12em, 90vh - 14em, 36em);
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: 13px/1.5 var(--mono, monospace);
+}
+.steering-message pre:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.steering-review, .steering-message pre, .selection-steering [role=alert] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--outline) transparent;
+}
+.selection-steering [role=alert] { padding: 0 22px 14px; max-height: 20vh; }
+.selection-steering footer { flex: none; }
+
+@media (max-width: 720px) {
+  .steering-review { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .steering-message pre { max-height: 36vh; }
+}
+
+@media (max-height: 540px) {
+  .steering-fields { gap: 8px; }
+  .steering-fields textarea { min-height: 4em; max-height: 14vh; }
+}

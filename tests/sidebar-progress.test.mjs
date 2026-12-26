@@ -1,0 +1,139 @@
+// After building, run node tests/sidebar-progress.test.mjs with Playwright Chromium installed.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { chromium } from 'playwright-core'
+
+const button = (scope, name) => scope.getByRole('button', { name, exact: true })
+const node = (id, title, x = 0, y = 0) => ({ id, title, instruction: title, x, y })
+const done = (nodeId, output) => ({ nodeId, status: 'completed', output })
+const now = Date.now()
+
+async function sidebar(t, canvases, runs = [], prompts = []) {
+  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.clock.setFixedTime(now)
+  await page.addInitScript(({ canvases, runs, prompts }) => {
+    const project = { id: 'site', folder: 'C:\\Projects\\Website' }
+    const tabs = canvases.map(canvas => canvas.id)
+    window.graphit = {
+      connect: async () => ({
+        projects: [project], tabs, activeId: tabs[0],
+        canvases: canvases.map(canvas => ({ projectId: project.id, progress: [], activity: [], ...canvas })),
+        live: { runs, prompts, steers: [], chats: [] },
+      }),
+      setTabs: async () => {},
+      onPrompt: callback => { window.prompts = callback; return () => {} },
+      onProgress: callback => { window.progress = callback; return () => {} },
+      onRunEnded: callback => { window.ended = callback; return () => {} },
+    }
+  }, { canvases, runs, prompts })
+  await page.goto(new URL('../dist/index.html', import.meta.url).href)
+  const nav = page.getByRole('navigation', { name: 'Projects' })
+  const row = name => nav.getByRole('group', { name, exact: true })
+  const inspector = page.getByRole('complementary', { name: 'Node' })
+  return { page, nav, row, inspector }
+}
+
+test('waiting and running siblings select separate nodes and update while another canvas is active', async t => {
+  const home = {
+    id: 'home', lastInteractedAt: now,
+    graph: {
+      title: 'Landing page',
+      nodes: [node('plan', 'Plan'), node('layout', 'Build layout', 414), node('copy', 'Write copy', 414, 256)],
+      edges: [{ source: 'plan', target: 'layout' }, { source: 'plan', target: 'copy' }],
+    },
+    progress: [done('plan', 'Plan prepared'), { nodeId: 'layout', status: 'running' }, { nodeId: 'copy', status: 'running' }],
+  }
+  // Node IDs are local to their canvas.
+  const search = {
+    id: 'search', graph: { title: 'Search', nodes: [node('layout', 'Index files')], edges: [] },
+    progress: [{ nodeId: 'layout', status: 'running' }],
+  }
+  const runs = [home, search].map(({ id }) => ({ canvasId: id, dispatchId: id, stopping: false }))
+  const { page, row, inspector } = await sidebar(t, [home, search], runs, [{
+    id: 1, canvasId: home.id, nodeId: 'layout', attemptId: 'first',
+    prompt: { title: 'Choose layout', actions: [{ id: 'allow', label: 'Allow' }] },
+  }])
+  const landing = row('Landing page')
+  const other = row('Search')
+  await landing.getByText('1/3', { exact: true }).waitFor()
+  await landing.getByRole('button', { name: 'Landing page', description: /Waiting for input.*\bnow\b/ }).waitFor()
+  assert.match(await other.innerText(), /Index files\s+running/)
+  assert.doesNotMatch(await other.innerText(), /needs input/)
+  await button(landing, 'Build layout needs input').click()
+  await inspector.getByRole('form', { name: 'Choose layout' }).waitFor()
+  await button(landing, 'Write copy running').click()
+  assert.equal(await inspector.getByLabel('Instructions').inputValue(), 'Write copy')
+  await page.evaluate(() => window.prompts([]))
+  await button(landing, 'Build layout running').waitFor()
+  assert.ok(await button(landing, 'Write copy running').isVisible())
+
+  await button(other, 'Search').click()
+  await page.evaluate(() => window.progress({ nodeId: 'copy', status: 'completed', output: 'Copy saved' }, 'home'))
+  await landing.getByText('2/3', { exact: true }).waitFor()
+  assert.doesNotMatch(await landing.innerText(), /Write copy|needs input/)
+  await page.evaluate(() => {
+    window.progress({ nodeId: 'layout', status: 'completed', output: 'Layout exported' }, 'home')
+    window.ended('home', 'home')
+  })
+  await landing.getByText('3/3', { exact: true }).waitFor()
+  await landing.getByText('Layout exported').waitFor()
+  assert.doesNotMatch(await landing.innerText(), /running|Copy saved/)
+  assert.ok(await button(other, 'Index files running').isVisible())
+  await button(landing, 'Landing page').click()
+  await landing.getByText('Layout exported').click()
+  assert.equal(await inspector.getByLabel('Instructions').inputValue(), 'Build layout')
+})
+
+test('entries show runnable progress, next task, interaction time and pending review for their own canvas', async t => {
+  const { row, inspector } = await sidebar(t, [{
+    id: 'keys', lastInteractedAt: now - 8 * 60_000,
+    graph: {
+      title: 'Shortcuts',
+      nodes: [
+        node('draft', 'Draft'), node('test', 'Test shortcuts', 414), node('unused', 'Unconnected', 0, 256),
+        { ...node('skip', 'Omitted', 414, 256), rejected: true },
+        { ...node('file', 'Attachment', 414, 512), additionOf: 'draft' },
+      ],
+      edges: ['test', 'skip', 'file'].map(target => ({ source: 'draft', target })),
+    },
+    progress: [done('draft', 'Drafted shortcuts'), done('unused', 'Unrelated result')],
+  }, {
+    id: 'welcome', lastInteractedAt: now - 2 * 60 * 60_000, graph: {
+      title: 'Onboarding', nodes: [{ ...node('test', 'Draft welcome flow'), pending: true }], edges: [],
+    },
+  }, {
+    id: 'empty', graph: { title: 'Scratch', nodes: [], edges: [] },
+  }])
+  const keys = row('Shortcuts')
+  await keys.getByText('1/2', { exact: true }).waitFor()
+  await keys.getByText('8m', { exact: true }).waitFor()
+  assert.doesNotMatch(await keys.innerText(), /Pending|Unrelated result|Drafted shortcuts/)
+  await row('Onboarding').getByText('Pending', { exact: true }).waitFor()
+  await row('Onboarding').getByRole('button', { name: 'Onboarding', description: /Pending.*\b2 hours ago\b/ }).waitFor()
+  await row('Onboarding').getByText('Draft welcome flow').waitFor()
+  assert.equal((await row('Scratch').innerText()).trim(), 'Scratch')
+  await keys.getByText('Test shortcuts').click()
+  assert.equal(await inspector.getByLabel('Instructions').inputValue(), 'Test shortcuts')
+  await keys.getByText('now', { exact: true }).waitFor()
+})
+
+test('Escape closes the compact sidebar immediately and reopening it allows task selection', async t => {
+  const { page, nav, row, inspector } = await sidebar(t, [
+    { id: 'draft', graph: { title: 'Draft', nodes: [node('review', 'Review draft')], edges: [] } },
+    { id: 'notes', graph: { title: 'Notes', nodes: [node('review', 'Review notes')], edges: [] } },
+  ])
+  await page.getByRole('tab', { name: 'Notes' }).click()
+  await page.setViewportSize({ width: 740, height: 900 })
+  const show = button(page, 'Show sidebar')
+  await show.click()
+  await nav.waitFor()
+  await page.keyboard.press('Escape')
+  await nav.waitFor({ state: 'hidden' })
+  assert.ok(await page.getByRole('tab', { name: 'Notes', selected: true }).isVisible())
+  await show.click()
+  await row('Notes').getByText('Review notes').click()
+  await nav.waitFor({ state: 'hidden' })
+  assert.equal(await inspector.getByLabel('Instructions').inputValue(), 'Review notes')
+})

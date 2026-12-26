@@ -1,0 +1,241 @@
+.sidebar {
+  flex: none;
+  width: var(--sidebar-width);
+  padding-inline: 18px;
+  background: var(--midnight, #191a30);
+}
+.sidebar:not([hidden]) { display: flex; flex-direction: column; }
+
+/* Keep navigation midnight in either workspace theme. The popover retains the workspace palette. */
+@media (prefers-color-scheme: light) {
+  .sidebar > :is(.brand, .new-project, .project-list, .sidebar-footer) {
+    --ink: #f5f5fc;
+    --text: #bec1dc;
+    --soft: #a6abc8;
+    --line: #3c3e59;
+    --outline: #45495f;
+    --accent: #b7afff;
+    --focus: #aca3ff;
+    --wash: #393760;
+    --green: #65dfb6;
+    --amber: #ffc15e;
+    --red: #ff9ba9;
+  }
+}
+.sidebar > :is(.brand, .new-project, .project-list, .sidebar-footer) {
+  --hover: #262840;
+  color: var(--ink);
+  letter-spacing: -.018em;
+}
+.sidebar .brand {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 76px;
+  padding-left: 3px;
+  gap: 12px;
+  font-size: 22px;
+  font-weight: 680;
+  letter-spacing: -.05em;
+}
+.sidebar .brand-mark { border-radius: 8px; }
+.sidebar .brand button { color: var(--soft); }
+.workbench .sidebar .brand .lucide { width: 20px; height: 20px; }
+.workbench .sidebar button.new-project {
+  flex: none;
+  justify-content: flex-start;
+  height: 44px;
+  padding-inline: 15px;
+  margin: 14px 0 16px;
+  gap: 11px;
+  font-size: 15px;
+  font-weight: 575;
+  border: 1px solid var(--outline);
+  border-radius: 11px;
+  background: var(--hover);
+}
+.workbench .sidebar .new-project .lucide { width: 19px; height: 19px; color: var(--accent); }
+.sidebar button.new-project:hover:not(:disabled) { border-color: var(--focus); }
+
+.sidebar .project-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin-inline: -18px;
+  padding: 0 18px 16px;
+}
+.sidebar .project-group + .project-group { margin-top: 11px; }
+.sidebar .project-group.completed { border-top: 1px solid var(--line); margin-top: 13px; padding-top: 12px; }
+.sidebar .project-row {
+  display: flex;
+  align-items: center;
+  height: 38px;
+  gap: 5px;
+  padding-right: 2px;
+  color: var(--soft);
+}
+.sidebar .project-row button.project-folder {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding-left: 2px;
+  justify-content: flex-start;
+  font-size: 16px;
+  font-weight: 625;
+  letter-spacing: -.026em;
+  color: var(--ink);
+}
+.sidebar .project-folder[aria-expanded=true]:not(:hover) { background: transparent; }
+.workbench .sidebar .project-folder > .lucide { width: 19px; height: 19px; color: var(--text); }
+.workbench .sidebar .project-folder > .lucide:first-child { width: 15px; height: 15px; color: var(--soft); }
+.sidebar .project-row > button:not(.project-folder) { width: 28px; height: 28px; padding: 0; border-radius: 8px; }
+.sidebar .project-row button[aria-pressed=true], .sidebar .chat-entry button[aria-expanded=true] {
+  color: var(--accent);
+  background: var(--wash);
+}
+.sidebar :is(.project-folder, .chat-entry button) > span:not(.status),
+.sidebar .canvas-name, .sidebar .canvas-task > span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar .project-canvases:not(:empty) {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 4px 0 0 9px;
+  padding-left: 15px;
+}
+.sidebar .project-canvases:not(:empty)::before {
+  content: "";
+  position: absolute;
+  inset: 2px auto 3px 0;
+  width: 1px;
+  background: var(--line);
+}
+.sidebar .canvas-entry {
+  position: relative;
+  padding: 9px 11px;
+  border-radius: 10px;
+  font-size: 15px;
+  color: var(--ink);
+}
+.sidebar .canvas-entry.completed { color: var(--text); }
+.sidebar .canvas-entry:hover { background: var(--hover); }
+.sidebar .canvas-entry.active {
+  background: var(--wash);
+  padding-block: 11px;
+  margin-bottom: 3px;
+}
+.sidebar .canvas-entry.active::before {
+  content: "";
+  position: absolute;
+  inset: 13px auto 13px -16px;
+  width: 3px;
+  border-radius: 4px;
+  background: var(--accent);
+}
+.sidebar .canvas-entry button.canvas-link {
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr) auto;
+  gap: 10px;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  line-height: 21px;
+  text-align: left;
+  font-weight: 560;
+  letter-spacing: -.021em;
+  background: transparent;
+}
+.sidebar button.canvas-link[aria-current] { font-weight: 600; }
+/* Extend the canvas hit area underneath the independently focusable task buttons. */
+.sidebar .canvas-link::after { content: ""; position: absolute; inset: 0; border-radius: 10px; }
+.sidebar .canvas-link:focus-visible { outline: none; }
+.sidebar .canvas-link:focus-visible::after { outline: 2px solid var(--focus); outline-offset: -2px; }
+.workbench .sidebar .canvas-link :is(.status, .lucide) { width: 17px; height: 17px; }
+.sidebar .canvas-link > .lucide { color: var(--soft); }
+.workbench .sidebar .completed .lucide-circle-check, .sidebar .canvas-entry.completed .canvas-count { color: var(--green); }
+.sidebar .canvas-link time {
+  color: var(--soft);
+  font-size: 12px;
+  font-weight: 465;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+.sidebar .canvas-link[aria-current] time { color: var(--text); }
+.sidebar .canvas-link .pending-badge { font-weight: 560; }
+.sidebar .canvas-link[aria-current] .pending-badge { background: var(--hover); }
+.sidebar .canvas-progress {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 8px;
+  margin: 3px 0 0 27px;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 455;
+  line-height: 18px;
+  letter-spacing: -.01em;
+}
+.sidebar .canvas-count {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 540;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .005em;
+  color: var(--ink);
+}
+.sidebar .canvas-count:has(+ .canvas-task)::after {
+  content: "";
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--soft);
+}
+.sidebar .canvas-progress .canvas-task {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+  padding: 0;
+  gap: 0;
+  height: auto;
+  font: inherit;
+  background: transparent;
+}
+.sidebar .canvas-task:first-child, .sidebar .canvas-task + .canvas-task { grid-column: 1 / -1; }
+.sidebar .canvas-task .task-suffix { flex: none; white-space: pre; }
+.sidebar .canvas-task.waiting { color: var(--amber); }
+.sidebar .canvas-task.failed { color: var(--red); }
+.sidebar .canvas-task.running { color: var(--accent); }
+.workbench .sidebar .canvas-task .lucide { width: 14px; height: 14px; margin-right: 7px; }
+.sidebar .canvas-task .lucide-loader-circle { animation: spin 1s linear infinite; }
+.sidebar button.canvas-task { position: relative; }
+.sidebar button.canvas-task[aria-pressed=true] { font-weight: 610; }
+.sidebar button.canvas-task:is(:hover, :focus-visible) { text-decoration: underline; text-underline-offset: 3px; }
+.workbench .sidebar button.canvas-task:focus-visible { outline-offset: 1px; }
+
+.sidebar .sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  max-height: 50vh;
+  border-top: 1px solid var(--line);
+  padding: 10px 0 13px;
+}
+.sidebar .chat-entry { overflow-y: auto; }
+.workbench .sidebar .sidebar-footer button {
+  flex: none;
+  width: 100%;
+  justify-content: flex-start;
+  height: 45px;
+  padding-inline: 9px;
+  gap: 12px;
+  font-size: 15px;
+  font-weight: 510;
+}
+.workbench .sidebar .sidebar-footer button > .lucide { width: 19px; height: 19px; color: var(--text); }
+.workbench .sidebar .chat-entry button > .lucide:first-child { color: var(--accent); }
+.workbench .sidebar .chat-entry button > .lucide:last-child { width: 15px; height: 15px; margin-left: auto; }

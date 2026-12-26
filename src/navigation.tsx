@@ -1,7 +1,7 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
-  ChevronDown, ChevronRight, CircleCheck, Folder, FolderOpen, FolderPlus, GitBranch, LoaderCircle, MessageCircleMore, Minus,
-  PanelLeft, Plus, Settings, Workflow, X,
+  ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleQuestionMark, Folder, FolderOpen, FolderPlus,
+  GitBranch, LoaderCircle, MessageCircleMore, Minus, PanelLeft, PanelLeftClose, Plus, Settings, Workflow, X,
 } from 'lucide-react'
 import { ActivityEntry } from './activity-entry'
 import { AgentReply } from './agent-reply'
@@ -26,19 +26,21 @@ import { ResultOutput } from './result-actions'
 import { BranchResultButton } from './result-branch'
 import { useChatSteeringTarget } from './selection-steering'
 import { canvasName, hasPending, type Project } from './shared'
+import { sidebarProgress } from './sidebar-progress'
 import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
 import { WriteScopeEditor } from './write-scope-editor'
+import './sidebar.css'
 
 export function projectName({ folder, experiment }: Project, canvasTitle?: string) {
   if (experiment && experiment.checkout.branch !== canvasTitle) return experiment.checkout.branch
   return folder.split(/[\\/]/).pop() || folder || 'Choose folder'
 }
 
-function CanvasIcon({ doc, waiting }: { doc: Document; waiting: boolean }) {
+function CanvasIcon({ doc, waiting, completed }: { doc: Document; waiting: boolean; completed?: boolean }) {
   if (waiting) return <Status waiting />
   const event = doc.progress.find(p => p.status === 'running') ?? doc.progress.find(p => p.status === 'failed')
-  return event ? <Status event={event} /> : <Workflow />
+  return event ? <Status event={event} /> : completed ? <CircleCheck /> : <Workflow />
 }
 
 type NavigationProps = {
@@ -51,8 +53,22 @@ type NavigationProps = {
 
 function SidebarToggle({ visible, toggle, waiting }: Pick<NavigationProps, 'visible' | 'toggle'> & { waiting?: boolean }) {
   const label = visible ? 'Hide sidebar' : 'Show sidebar'
-  return <button title={label} aria-label={label} aria-description={waiting ? waitingLabel : undefined}
-    className={waiting ? 'waiting' : undefined} onClick={toggle}><PanelLeft /></button>
+  function change() {
+    toggle()
+    // Show sidebar unmounts. Keep the next keypress inside the workbench.
+    if (!visible) queueMicrotask(() => document.getElementById('hide-sidebar')?.focus({ preventScroll: true }))
+  }
+  return <button id={visible ? 'hide-sidebar' : undefined} title={label} aria-label={label}
+    aria-description={waiting ? waitingLabel : undefined} className={waiting ? 'waiting' : undefined} onClick={change}>
+    {visible ? <PanelLeftClose /> : <PanelLeft />}
+  </button>
+}
+
+function useSettings({ autoCompleteDays, setAutoCompleteDays }: Workspace) {
+  const [open, setOpen] = useState(false)
+  const dialog = open && <ProviderSettings close={() => setOpen(false)}
+    autoCompleteDays={autoCompleteDays} setAutoCompleteDays={setAutoCompleteDays} />
+  return { openSettings: () => setOpen(true), dialog }
 }
 
 type Chat = { id: string; project: Project; restored?: LiveChat }
@@ -272,12 +288,53 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
 
 type SidebarProps = NavigationProps & { chats: ReturnType<typeof useChats>; hideOverlay: () => void }
 
+const noPrompts: Workspace['prompts'] = []
+const taskStates = {
+  waiting: { Icon: CircleQuestionMark, suffix: ' needs input' },
+  running: { Icon: LoaderCircle, suffix: ' running' },
+  failed: { Icon: CircleAlert, suffix: ' failed' },
+}
+
+type CanvasProgressProps = {
+  doc: Document
+  prompts: Workspace['prompts']
+  trigger: ReturnType<typeof useCanvasMenu>['trigger']
+  select?: (nodeId: string) => void
+}
+
+function CanvasProgress({ doc, prompts, trigger, select }: CanvasProgressProps) {
+  const { completed, total, lines } = useMemo(() => sidebarProgress(doc, prompts),
+    [doc.id, doc.graph, doc.progress, prompts])
+  if (!total && !lines.length) return null
+  return (
+    <div className="canvas-progress">
+      {total > 0 && <b className="canvas-count">{completed}/{total}</b>}
+      {lines.map(({ nodeId, kind, text }, index) => {
+        const state = kind === 'result' || kind === 'next' ? undefined : taskStates[kind]
+        const title = text + (state?.suffix ?? '')
+        const className = 'canvas-task ' + kind
+        const content = <>
+          {index > 0 && state && <state.Icon />}
+          <span>{text}</span>{state && <span className="task-suffix">{state.suffix}</span>}
+        </>
+        return select ? (
+          <button key={nodeId} className={className} title={title} aria-label={state ? title : 'Select ' + title}
+            aria-pressed={doc.selection === nodeId} {...trigger(doc.id)} onClick={() => select(nodeId)}>
+            {content}
+          </button>
+        ) : <span key={nodeId} className={className} title={title}>{content}</span>
+      })}
+    </div>
+  )
+}
+
 export function Sidebar({ workspace, visible, toggle, activate, choose, chats, hideOverlay }: SidebarProps) {
   const { documents, projects, activeId, choosing, prompts } = workspace
   const [collapsed, setCollapsed] = useState(new Set<string>())
   const [showCompleted, setShowCompleted] = useState(false)
   const completed = documents.filter(doc => doc.completed)
   const { trigger, menu } = useCanvasMenu(workspace)
+  const { openSettings, dialog } = useSettings(workspace)
   const [now, setNow] = useState(() => new Date())
   const chatInput = useRef<HTMLTextAreaElement>(null)
   const chatEntry = useRef<HTMLButtonElement>(null)
@@ -309,17 +366,30 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
   function canvasRow(doc: Document) {
     const name = canvasName(doc, documents)
     const folder = doc.completed && projects.find(project => project.id === doc.projectId)?.folder
+    const active = doc.id === activeId
     const pending = hasPending(doc.graph)
     const question = waiting(doc)
     const time = visible ? interactionTime(doc.lastInteractedAt, now) : undefined
+    const description = [pending && 'Pending', question && waitingLabel, time?.description].filter(Boolean).join(', ')
     return (
-      <button key={doc.id} title={folder ? name + '\n' + folder : name} aria-current={doc.id === activeId ? 'page' : undefined}
-        aria-description={pending ? 'Pending' : question ? waitingLabel : time?.description}
-        {...trigger(doc.id)} onClick={() => activate(doc.id)}>
-        <CanvasIcon doc={doc} waiting={question} /><span>{name}</span>
-        {pending ? <span className="pending-badge" aria-hidden="true">Pending</span>
-          : time && <time dateTime={time.dateTime} aria-hidden="true">{time.label}</time>}
-      </button>
+      <div key={doc.id} role="group" aria-label={name}
+        className={'canvas-entry' + (active ? ' active' : '') + (doc.completed ? ' completed' : '')}>
+        <button className="canvas-link" title={folder ? name + '\n' + folder : name} aria-label={name}
+          aria-current={active ? 'page' : undefined}
+          aria-description={description || undefined}
+          {...trigger(doc.id)} onClick={() => activate(doc.id)}>
+          <CanvasIcon doc={doc} waiting={question} completed={doc.completed} />
+          <span className="canvas-name">{name}</span>
+          {pending ? <span className="pending-badge" aria-hidden="true">Pending</span>
+            : time && <time dateTime={time.dateTime} aria-hidden="true">{time.label}</time>}
+        </button>
+        <CanvasProgress doc={doc} prompts={question ? prompts : noPrompts} trigger={trigger}
+          select={active ? nodeId => {
+            workspace.interact(doc.id)
+            workspace.update(doc.id, prev => ({ ...prev, selection: nodeId, showActivity: false }))
+            hideOverlay()
+          } : undefined} />
+      </div>
     )
   }
 
@@ -328,7 +398,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
       {visible && <div className="sidebar-scrim" onClick={toggle} />}
       <nav className="sidebar" aria-label="Projects" hidden={!visible}>
         <div className="brand">
-          <img src="./icon.svg" width="24" height="24" alt="" />
+          <img className="brand-mark" src="./icon.svg" width="36" height="36" alt="" />
           Graphit
           <div className="spacer" />
           <SidebarToggle visible={visible} toggle={toggle} />
@@ -381,7 +451,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
               </div>
             )
           })}
-          <div className="project-group" role="group" aria-label="Completed">
+          <div className="project-group completed" role="group" aria-label="Completed">
             <div className="project-row">
               <button className="project-folder" aria-expanded={showCompleted}
                 aria-description={hiddenCompletedQuestion ? waitingLabel : undefined}
@@ -395,24 +465,31 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
           </div>
         </div>
         {menu}
-        {chats.list.length > 0 && (
-          <div className="chat-entry">
-            {chats.list.map(({ id, project }) => {
-              const expanded = id === chats.expandedId
-              const label = projectName(project)
-              const waiting = prompts.some(request => request.chatId === id)
-              return (
-                <button key={id} ref={expanded ? chatEntry : undefined} title={project.folder} aria-label={'Chat for ' + label}
-                  aria-expanded={expanded} aria-controls={'quick-chat-' + id}
-                  aria-description={waiting ? waitingLabel : undefined}
-                  onClick={() => chats.expand(expanded ? undefined : id)}>
-                  {waiting ? <Status waiting /> : <MessageCircleMore />}<span>{label}</span>
-                </button>
-              )
-            })}
-          </div>
-        )}
+        <footer className="sidebar-footer">
+          {chats.list.length > 0 && (
+            <div className="chat-entry">
+              {chats.list.map(({ id, project }) => {
+                const expanded = id === chats.expandedId
+                const label = projectName(project)
+                const waiting = prompts.some(request => request.chatId === id)
+                return (
+                  <button key={id} ref={expanded ? chatEntry : undefined} title={project.folder} aria-label={'Chat for ' + label}
+                    aria-expanded={expanded} aria-controls={'quick-chat-' + id}
+                    aria-description={waiting ? waitingLabel : undefined}
+                    onClick={() => chats.expand(expanded ? undefined : id)}>
+                    {waiting ? <Status waiting /> : <MessageCircleMore />}<span>{label}</span>
+                    {expanded ? <ChevronDown /> : <ChevronUp />}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+          <button className="sidebar-settings" aria-haspopup="dialog" onClick={openSettings}>
+            <Settings /> Settings
+          </button>
+        </footer>
       </nav>
+      {dialog}
       {chats.list.map(chat => <QuickChat key={chat.id} chat={chat} input={chatInput}
         visible={visible && chat.id === chats.expandedId}
         minimize={() => {
@@ -429,7 +506,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
 }
 
 export function Tabs({ workspace, visible, toggle, activate, choose }: NavigationProps) {
-  const [settings, setSettings] = useState(false)
+  const { openSettings, dialog } = useSettings(workspace)
   const { trigger, menu } = useCanvasMenu(workspace)
   const { tabs, documents, activeId, choosing, close } = workspace
   const current = documents.find(doc => doc.id === activeId)
@@ -486,12 +563,11 @@ export function Tabs({ workspace, visible, toggle, activate, choose }: Navigatio
         </button>
       )}
       <div className="spacer" />
-      <button title="Settings" aria-label="Settings" aria-haspopup="dialog" onClick={() => setSettings(true)}>
+      {!visible && <button title="Settings" aria-label="Settings" aria-haspopup="dialog" onClick={openSettings}>
         <Settings />
-      </button>
+      </button>}
       {menu}
-      {settings && <ProviderSettings close={() => setSettings(false)}
-        autoCompleteDays={workspace.autoCompleteDays} setAutoCompleteDays={workspace.setAutoCompleteDays} />}
+      {dialog}
     </div>
   )
 }

@@ -242,7 +242,7 @@ function Editor({ doc, folder, workspace, choose, viewports }: EditorProps) {
           redo={!locked && future.length ? () => travel(false) : undefined}
         />
         {selected && (
-          <Inspector key={selected.id} node={selected} event={results.get(selected.id)} locked={locked || !!selected.pending}
+          <Inspector key={selected.id} doc={doc} node={selected} event={results.get(selected.id)} locked={locked || !!selected.pending}
             review={selected.pending || selected.rejected ? reviewActions(selected) : undefined}
             source={{ workspace, projectId: doc.projectId, canvasName }}
             changeComposer={busy && !stopping

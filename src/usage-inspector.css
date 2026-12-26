@@ -1,0 +1,24 @@
+.usage-inspector { user-select: text; font-variant-numeric: tabular-nums; }
+.usage-inspector [role=group] { padding-top: 6px; }
+.usage-inspector [role=group] + [role=group] {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.usage-head, .usage-head > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.usage-head { justify-content: space-between; }
+.usage-head strong { color: var(--ink); font-weight: 620; }
+.usage-head > span { font-size: 12px; }
+.usage-inspector dl {
+  display: grid;
+  grid-template-columns: minmax(min-content, max-content) minmax(0, 1fr);
+  gap: 2px 12px;
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.usage-inspector dd { margin: 0; text-align: right; color: var(--ink); }
+.usage-cached { padding-left: 12px; }

@@ -8,6 +8,7 @@ import { useMentionPicker, type MentionSource } from './mention-picker'
 import { ModelSettingsButton } from './model-settings'
 import { startNodeId } from './plan'
 import type { Activity, Progress, Step } from './shared'
+import { UsageButton } from './usage-inspector'
 import type { Document, NodeProgress } from './workspace'
 
 function Close({ onClick }: { onClick: () => void }) {
@@ -84,6 +85,7 @@ export function ActivityPanel({ doc, results, select, close }: ActivityProps) {
 }
 
 type InspectorProps = {
+  doc: Document
   node: Step
   event?: NodeProgress
   changeComposer?: (turn: NodeProgress, state: ComposerState) => void
@@ -98,7 +100,7 @@ type InspectorProps = {
   retry?: () => void
 }
 
-export function Inspector({ node, event, activity, locked, source, changeComposer,
+export function Inspector({ doc, node, event, activity, locked, source, changeComposer,
   update, close, remove, review, start, retry }: InspectorProps) {
   function updateDraft(field: 'title' | 'instruction', draft: Draft) {
     const updated = { ...node, [field]: draft.text }
@@ -123,6 +125,7 @@ export function Inspector({ node, event, activity, locked, source, changeCompose
     <aside className="node-inspector" aria-label="Node">
       <div className="inspector-head">
         {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
+        {!node.additionOf && !node.pending && <UsageButton doc={doc} nodeId={node.id} />}
         {!node.additionOf && !node.pending && <ModelSettingsButton projectId={source.projectId} value={node.modelSettings}
           disabled={locked} onChange={modelSettings => {
             const updated = { ...node, modelSettings }

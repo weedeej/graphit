@@ -1,5 +1,6 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ChevronDown, Settings } from 'lucide-react'
+import { InspectorPopover } from './inspector-popover'
 import { rememberModelSettings, saveTaskPreferences, taskPreferences, type TaskPreference } from './model-preferences'
 import { isManagedProvider, type ModelCatalog, type ModelSettings, type Provider } from './shared'
 import { message } from './workspace'
@@ -253,37 +254,9 @@ function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
 }
 
 export function ModelSettingsButton(props: SettingsProps) {
-  const id = useId()
-  const [open, setOpen] = useState(false)
-  const panel = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (open && props.disabled) panel.current?.hidePopover()
-  }, [open, props.disabled])
-
   return (
-    <>
-      <button type="button" className="model-settings-button" title="Model settings" aria-label="Model settings"
-        popoverTarget={id} aria-haspopup="dialog" aria-expanded={open} disabled={props.disabled}
-        onKeyDown={event => { if (open) event.stopPropagation() }}>
-        <Settings />
-      </button>
-      <div id={id} ref={panel} className="dropdown model-settings" role="dialog" aria-label="Model settings" popover="auto"
-        tabIndex={-1} onKeyDown={event => event.stopPropagation()}
-        onBlur={({ currentTarget, relatedTarget }) => {
-          if (relatedTarget instanceof HTMLButtonElement && relatedTarget.popoverTargetElement === currentTarget) return
-          if (relatedTarget && !currentTarget.contains(relatedTarget)) currentTarget.hidePopover()
-        }}
-        onClick={event => {
-          // Reset and Retry both disable or remove the focused button.
-          if (event.target instanceof HTMLButtonElement) event.currentTarget.focus()
-        }}
-        onToggle={event => {
-          const visible = event.newState === 'open'
-          setOpen(visible)
-          if (visible) event.currentTarget.focus()
-        }}>
-        {open && !props.disabled && <SettingsPanel key={props.projectId} {...props} />}
-      </div>
-    </>
+    <InspectorPopover label="Model settings" icon={<Settings />} className="model-settings" disabled={props.disabled}>
+      <SettingsPanel key={props.projectId} {...props} />
+    </InspectorPopover>
   )
 }

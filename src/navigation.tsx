@@ -13,6 +13,7 @@ import { ModelSettingsButton } from './model-settings'
 import { ActivityEntry } from './panels'
 import { ProviderSettings } from './provider-settings'
 import { canvasName, hasPending, updateUsage, type Activity, type Project, type UsageAttempt } from './shared'
+import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
 
 export function folderName(folder: string) {
@@ -168,6 +169,7 @@ function QuickChat({ chat, input, visible, minimize, close, workspace }: ChatPro
       <div className="inspector-head">
         <MessageCircleMore />
         <h2 title={project.folder}>{label}</h2>
+        {visible && <UsageButton turns={turns} />}
         {visible && <ModelSettingsButton projectId={project.id} value={modelSettings}
           onChange={value => {
             setManual(!!value)

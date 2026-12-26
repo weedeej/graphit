@@ -1,5 +1,5 @@
 import type { WireStatus } from './connection-status'
-import { type runPath, upstreamOf } from './plan'
+import { progressForRun, type runPath, upstreamOf } from './plan'
 import type { Edge, Graph, Progress } from './shared'
 
 type TracePath = Pick<ReturnType<typeof runPath>, 'order' | 'parents' | 'blocked'>
@@ -7,6 +7,20 @@ type TraceContext = {
   graph: Graph
   events: ReadonlyMap<string, Progress>
   statuses: ReadonlyMap<Edge, WireStatus>
+  locked?: boolean
+}
+
+function clearedByRetry(selectedId: string, { graph, events, locked }: TraceContext) {
+  if (locked || !events.has(selectedId)) return
+  try {
+    const retained = progressForRun(graph, [...events.values()], { retry: selectedId })
+    const cleared = new Set(events.keys())
+    for (const { nodeId } of retained) cleared.delete(nodeId)
+    return cleared
+  } catch {
+    // Leave validation messages to the actual retry.
+    return
+  }
 }
 
 function blockingInputs({ parents, blocked }: TracePath, selectedId: string, { graph, events }: TraceContext) {
@@ -45,6 +59,7 @@ export function dependencyTrace(path: TracePath, selectedId: string | undefined,
   const blockers = context && (blocked.has(selectedId) || hasProgress) ? blockingInputs(path, selectedId, context) : undefined
   if (!upstream && !blockers?.waiting.has(selectedId)) return
 
+  const cleared = context && clearedByRetry(selectedId, context)
   const blockerClass = upstream ? 'trace-upstream trace-blocker' : 'trace-blocker'
   const downstream = (id: string) => ancestors.get(id)?.has(selectedId)
   // Blocked targets remain in parents, but only live tasks have an ancestry entry.
@@ -57,13 +72,19 @@ export function dependencyTrace(path: TracePath, selectedId: string | undefined,
     return context.statuses.has(edge) && liveInput(edge)
   }
 
+  function nodeTrace(id: string) {
+    if (id === selectedId) return
+    if (blockers?.branch.has(id)) return blockerClass
+    if (upstream?.has(id)) return 'trace-upstream'
+    return downstream(id) ? 'trace-downstream' : 'trace-unrelated'
+  }
+
   return {
     isBlocker,
     nodeClass(id: string) {
-      if (id === selectedId) return
-      if (blockers?.branch.has(id)) return blockerClass
-      if (upstream?.has(id)) return 'trace-upstream'
-      return downstream(id) ? 'trace-downstream' : 'trace-unrelated'
+      const trace = nodeTrace(id)
+      if (!cleared?.has(id)) return trace
+      return trace ? trace + ' trace-retry' : 'trace-retry'
     },
     edgeClass(edge: Edge) {
       const { source, target } = edge

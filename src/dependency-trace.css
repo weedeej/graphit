@@ -5,13 +5,21 @@
 .react-flow__node:is(.trace-upstream, .trace-downstream):not(.selected, :hover) .task {
   border-color: var(--state, color-mix(in srgb, var(--focus) 60%, var(--outline)));
 }
-.react-flow__node:is(.trace-upstream, .trace-downstream, .trace-blocker) .task::before {
+.react-flow__node:is(.trace-upstream, .trace-downstream, .trace-blocker, .trace-retry) .task::before {
   content: '';
   position: absolute;
   inset: -1px;
   border-radius: inherit;
   box-shadow: inset var(--trace-inset) 0 var(--state, var(--focus));
   pointer-events: none;
+}
+
+/* Keep the selection halo and result icons visible during the retry preview. */
+.workspace-body:has(.retry:enabled:is(:hover, :focus-visible)) .trace-retry .task {
+  background-color: var(--attention);
+}
+.workspace-body:has(.retry:enabled:is(:hover, :focus-visible)) .trace-retry .task::before {
+  box-shadow: inset 0 0 0 4px var(--amber);
 }
 
 .react-flow__node.trace-unrelated:not(.selected, .dragging, :hover, :focus-within) .task-title h2 {

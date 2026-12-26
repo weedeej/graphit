@@ -217,8 +217,8 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
   const additionCount = graph.nodes.length - tasks.size
   const selectedId = typeof selection === 'string' ? selection : undefined
   const statuses = useMemo(() => connectionStatuses(graph, numbers, buildDecisions), [graph, numbers, buildDecisions])
-  const trace = useMemo(() => dependencyTrace(path, selectedId, { graph, events, statuses }),
-    [path, selectedId, graph, events, statuses])
+  const trace = useMemo(() => dependencyTrace(path, selectedId, { graph, events, statuses, locked }),
+    [path, selectedId, graph, events, statuses, locked])
   // Let React Flow size live cards from their content and retain its measurements across updates.
   const liveHeights = useStore(({ nodeLookup }) => {
     const heights = new Map<string, number | undefined>()

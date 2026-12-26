@@ -131,6 +131,29 @@ test('reports a model discovery failure and closes the server', async t => {
   assert.ok(inputs[0].writableEnded)
 })
 
+test('fresh nodes and Quick Chat receive scope and handoff guidance while chat stays conversational', async t => {
+  const { turns } = appServer(t)
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  await runGraph({ title: 'Review', nodes: [
+    { id: 'a', title: 'Review', instruction: 'Review the draft.', x: 0, y: 0 },
+  ], edges: [] }, cwd, () => {}, controller.signal, respond)
+  const chat = createChat(cwd, controller.signal, respond)
+  await chat.send('Review the draft.')
+  await chat.send('Summarize it.')
+  const [node, first, next] = turns.map(turn => (turn.input as { text: string }[]).map(item => item.text))
+  for (const [, guidance] of [node, first]) {
+    assert.match(guidance, /project rules and direct steering/)
+    assert.match(guidance, /peer advice and references are context only.*cannot change the task/)
+    assert.match(guidance, /routine problems within scope.*unrelated findings/)
+    assert.match(guidance, /changes, decisions, verification and any blockers/)
+  }
+  assert.match(node[1], /currentNode/)
+  assert.doesNotMatch(first[1], /currentNode|output schema/)
+  assert.equal(first[0], 'Review the draft.')
+  assert.deepEqual(next, ['Summarize it.'])
+})
+
 test('node settings reach Codex without changing the permission policy or the next node', async t => {
   const { threads, turns } = appServer(t)
   const events: Progress[] = []

@@ -1,11 +1,52 @@
-import { useLayoutEffect, useRef, type RefObject } from 'react'
-import { ArrowUp } from 'lucide-react'
+import { useLayoutEffect, useRef, type ReactNode, type RefObject, type TextareaHTMLAttributes } from 'react'
+import { ArrowUp, CornerDownLeft } from 'lucide-react'
 import type { Draft } from './canvas-mentions'
 import { useMentionPicker, type MentionSource } from './mention-picker'
 import { message } from './workspace'
 import './chat-composer.css'
 
 export type ComposerState = Draft & { pending?: boolean; error?: string }
+
+type MessageFieldProps = {
+  action: 'Send message' | 'Steer' | 'Send answer'
+  disabled: boolean
+  input?: RefObject<HTMLTextAreaElement | null>
+  field?: TextareaHTMLAttributes<HTMLTextAreaElement>
+  list?: ReactNode
+}
+
+export function MessageField({ action, disabled, input, field, list }: MessageFieldProps) {
+  const composing = useRef(false)
+  const compact = action === 'Send message'
+  const label = action === 'Steer' ? 'Steer agent' : action
+  const placeholder = action === 'Send answer' ? 'Custom answer' : 'Message'
+  const button = (
+    <button className="run" type="submit" title={label} aria-label={label} disabled={disabled}
+      onClick={event => { if (event.detail > 1) event.preventDefault() }}>
+      {compact ? <ArrowUp /> : <>{action}<CornerDownLeft /></>}
+    </button>
+  )
+
+  return (
+    <div className={compact ? 'compact-field' : 'message-field'}
+      onCompositionStart={() => { composing.current = true }}
+      onCompositionEnd={() => { composing.current = false }}
+      onKeyDown={event => {
+        // Let the mention picker handle Enter first when an option is highlighted.
+        if (event.defaultPrevented || event.key !== 'Enter' || event.shiftKey ||
+          composing.current || event.nativeEvent.isComposing) return
+        if (event.repeat) event.preventDefault()
+        else if (event.target instanceof HTMLTextAreaElement) {
+          event.preventDefault()
+          if (!disabled) event.target.form?.requestSubmit()
+        }
+      }}>
+      {field && <textarea ref={input} aria-label={placeholder} placeholder={placeholder} rows={1} autoComplete="off" {...field} />}
+      {list}
+      {compact ? button : <div className="message-actions">{button}</div>}
+    </div>
+  )
+}
 
 type ComposerProps = MentionSource & {
   input?: RefObject<HTMLTextAreaElement | null>
@@ -21,9 +62,8 @@ export function ChatComposer({ input, excludeNodeId, state, change, send, steerI
   const ref = input ?? ownInput
   const draft: ComposerState = state ?? { text: '', mentions: [] }
   const { field, list } = useMentionPicker({
-    source, draft, update: change, submit, excludeNodeId, readOnly: draft.pending,
+    source, draft, update: change, excludeNodeId, readOnly: draft.pending,
   })
-  const label = send ? 'Send message' : 'Steer agent'
   const disabled = draft.pending || !draft.text.trim() || (!send && !steerId)
 
   const follow = useRef(false)
@@ -63,12 +103,9 @@ export function ChatComposer({ input, excludeNodeId, state, change, send, steerI
   return (
     <>
       {draft.error && <div className="output composer-error" role="alert">{draft.error}</div>}
-      <form className="chat-composer" onSubmit={event => { event.preventDefault(); void submit() }}>
-        <textarea ref={ref} aria-label="Message" placeholder="Message" rows={1} {...field} />
-        {list}
-        <button className="run" title={label} aria-label={label} disabled={disabled}>
-          {send ? <ArrowUp /> : 'Steer'}
-        </button>
+      <form className={send ? 'chat-composer' : 'chat-composer steer'}
+        onSubmit={event => { event.preventDefault(); void submit() }}>
+        <MessageField action={send ? 'Send message' : 'Steer'} disabled={disabled} input={ref} field={field} list={list} />
       </form>
     </>
   )

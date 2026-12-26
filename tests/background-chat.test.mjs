@@ -105,15 +105,16 @@ test('Quick Chat waits for decisions across window closes and retains the detach
 
     await message.fill('Review a page')
     await message.press('Enter')
-    await chat().getByLabel('Which page?').waitFor()
+    await chat().getByRole('heading', { name: 'Which page?' }).waitFor()
     const waiting = ['temporary', 'What should I review?', 'Review a page', 'asked']
     await reconnect('ask', waiting)
     const approval = chat().getByRole('form', { name: 'Allow additional permissions?' })
     await approval.waitFor()
     await suggestion().getByText(note, { exact: true }).waitFor()
     assert.deepEqual(events(), waiting)
-    await chat().getByLabel('Which page?').fill('Contact')
-    await button('Send').click()
+    await chat().getByRole('heading', { name: 'Which page?' }).waitFor()
+    await chat().getByRole('textbox', { name: 'Custom answer' }).fill('Contact')
+    await button('Send answer').click()
     await approval.getByRole('button', { name: 'Decline' }).click()
     await chat().getByRole('log').getByText('Reviewing offline.').waitFor()
 

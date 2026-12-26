@@ -182,7 +182,8 @@ test('Quick Chat only remembers confirmed choices and results, and receives revi
     }
     for (const value of ['Archive', 'Blog', 'Contact']) {
       await send('Choose a page')
-      const pageName = form.getByLabel('Which page?')
+      await form.getByRole('heading', { name: 'Which page?' }).waitFor()
+      const pageName = form.getByRole('textbox', { name: 'Custom answer' })
       await pageName.fill(value)
       await button(form, toggle).click()
       assert.equal(await form.getByLabel('Pin scope').inputValue(), 'project')
@@ -190,7 +191,7 @@ test('Quick Chat only remembers confirmed choices and results, and receives revi
         await pageName.fill('News')
         assert.equal(await button(form, toggle).getAttribute('aria-pressed'), 'false')
       }
-      await button(form, value === 'Archive' ? 'Cancel' : 'Send').click()
+      await button(form, value === 'Archive' ? 'Cancel' : 'Send answer').click()
       await button(chat, 'Send message').waitFor()
     }
     const reply = chat.getByRole('group', { name: 'Result' }).filter({ hasText: 'Check Contact' })

@@ -37,6 +37,7 @@ async function openLiveGraph(t) {
       }),
       onActivity: callback => { activity = callback; return () => {} },
       onPrompt: callback => { window.showPrompts = callback; return () => {} },
+      onSteerReady: callback => { window.steerReady = callback; return () => {} },
       onProgress: callback => { progress = callback; return () => {} },
       onRunEnded: callback => { ended = callback; return () => {} },
       run: (_graph, canvasId, mode) => {
@@ -62,14 +63,157 @@ async function openLiveGraph(t) {
   return { page, button }
 }
 
+const layout = {
+  id: 'layout', type: 'select', label: 'Where should the artwork appear?', required: true,
+  options: [{ label: 'Beside', value: 'side', description: 'Next to the headline' }, { label: 'Below', value: 'bottom' }],
+}
+
+async function openComposer(t) {
+  const { page, button } = await openLiveGraph(t)
+  await button('Review').getByRole('heading', { name: 'Review' }).click()
+  const inspector = page.getByRole('complementary', { name: 'Node' })
+  const action = name => inspector.getByRole('button', { name, exact: true })
+  await page.evaluate(() => {
+    window.replies = []
+    window.guidance = []
+    window.graphit.answerPrompt = async (...reply) => {
+      window.replies.push(reply)
+      if (window.answerError) throw new Error(window.answerError)
+    }
+    window.graphit.steer = async (...args) => { window.guidance.push(args) }
+    window.steerReady({ canvasId: 'canvas', nodeId: 'review' }, 'running-review')
+  })
+  async function ask(field) {
+    await page.evaluate(field => window.showPrompts([{
+      id: 1, canvasId: 'canvas', nodeId: 'review', attemptId: 'reviewing',
+      prompt: {
+        title: 'Codex needs your input', fields: [field],
+        actions: [{ id: 'send', label: 'Send', primary: true }, { id: 'cancel', label: 'Cancel' }],
+      },
+    }]), field)
+    await inspector.getByRole('heading', { name: field.label }).waitFor()
+  }
+  const custom = inspector.getByRole('textbox', { name: 'Custom answer' })
+  return { page, inspector, ask, action, custom, send: action('Send answer') }
+}
+
+test('a select-only question requires an explicit suggestion and sends its provider value', async t => {
+  const { page, inspector, ask, action, custom, send } = await openComposer(t)
+  await ask(layout)
+  const choices = inspector.getByRole('group', { name: layout.label })
+  assert.equal(await choices.getByRole('button', { pressed: false }).count(), layout.options.length)
+  assert.equal(await custom.count(), 0)
+  assert.ok(await send.isDisabled())
+  await action('Beside').click()
+  assert.ok(await send.isEnabled())
+  assert.ok(await action('Pin question and answer').isDisabled(), 'The provider value differs from the visible label')
+  await action('Beside').click()
+  assert.ok(await send.isDisabled())
+  await action('Beside').click()
+  await action('Below').click()
+  assert.equal(await action('Beside').getAttribute('aria-pressed'), 'false')
+  assert.equal(await action('Below').getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(await page.evaluate(() => window.replies), [])
+  await send.click()
+  assert.deepEqual(await page.evaluate(() => window.replies), [
+    [1, 'reviewing', { action: 'send', values: { layout: 'bottom' } }],
+  ])
+})
+
+test('a custom answer replaces the suggestion, keeps literal multiline text and survives a rejected send', async t => {
+  const { page, inspector, ask, action, custom, send } = await openComposer(t)
+  await ask({ ...layout, allowOther: true })
+  await custom.fill('   ')
+  await custom.press('Enter')
+  assert.ok(await send.isDisabled())
+  await custom.fill('Under the logo')
+  await action('Beside').click()
+  assert.equal(await custom.inputValue(), '')
+  const pin = action('Pin question and answer')
+  await pin.click()
+  await custom.fill('  Above')
+  assert.equal(await action('Beside').getAttribute('aria-pressed'), 'false')
+  assert.equal(await pin.getAttribute('aria-pressed'), 'false')
+  await pin.click()
+  assert.equal(await pin.getAttribute('aria-pressed'), 'true')
+  await custom.press('Shift+Enter')
+  await custom.pressSequentially('@Draft')
+  assert.equal(await pin.getAttribute('aria-pressed'), 'false')
+  assert.equal(await inspector.getByRole('listbox', { name: 'Canvases and nodes' }).count(), 0)
+  await custom.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+  await custom.dispatchEvent('keydown', { key: 'Enter', repeat: true })
+  assert.deepEqual(await page.evaluate(() => window.replies), [])
+  await page.evaluate(() => { window.answerError = 'Reply rejected' })
+  await custom.press('Enter')
+  await inspector.getByRole('alert').filter({ hasText: 'Reply rejected' }).waitFor()
+  assert.equal(await custom.inputValue(), '  Above\n@Draft')
+  assert.ok(await send.isEnabled())
+  await page.evaluate(() => { window.answerError = undefined })
+  await send.click()
+  const reply = [1, 'reviewing', { action: 'send', values: { layout: 'Above\n@Draft' } }]
+  assert.deepEqual(await page.evaluate(() => window.replies), [reply, reply])
+  assert.deepEqual(await page.evaluate(() => window.guidance), [])
+})
+
+test('answering a live question restores the separate steering draft for that turn', async t => {
+  const { page, inspector, ask, action, custom } = await openComposer(t)
+  const message = inspector.getByRole('textbox', { name: 'Message' })
+  const steer = action('Steer agent')
+  await message.fill('Keep the introduction short')
+  await ask({ id: 'page', label: 'Which page?', type: 'text', required: true })
+  assert.equal(await steer.count(), 0)
+  assert.equal(await custom.inputValue(), '')
+  await custom.fill('Contact')
+  await custom.press('Enter')
+  assert.deepEqual(await page.evaluate(() => window.guidance), [])
+  assert.equal(await steer.count(), 0)
+  await page.evaluate(() => window.showPrompts([]))
+  assert.equal(await message.inputValue(), 'Keep the introduction short')
+  await steer.click()
+  assert.deepEqual(await page.evaluate(() => window.guidance), [['running-review', 'Keep the introduction short', []]])
+  assert.deepEqual(await page.evaluate(() => window.replies), [
+    [1, 'reviewing', { action: 'send', values: { page: 'Contact' } }],
+  ])
+})
+
+test('a secret question and a structured request keep their own fields and actions', async t => {
+  const { page, inspector, custom, send } = await openComposer(t)
+  await page.evaluate(layout => {
+    const target = { canvasId: 'canvas', nodeId: 'review', attemptId: 'reviewing' }
+    window.showPrompts([
+      { ...target, id: 1, prompt: {
+        title: 'Codex needs your input', fields: [{ id: 'code', type: 'password', label: 'Private code', required: true }],
+        actions: [{ id: 'send', label: 'Send', primary: true }],
+      } },
+      { ...target, id: 2, prompt: {
+        title: 'Request from layout', fields: [{ ...layout, value: 'side' }],
+        actions: [{ id: 'accept', label: 'Accept', primary: true }, { id: 'decline', label: 'Decline' }],
+      } },
+    ])
+  }, layout)
+  const code = inspector.getByLabel('Private code')
+  assert.equal(await code.getAttribute('type'), 'password')
+  const choice = inspector.getByRole('combobox', { name: layout.label })
+  assert.equal(await choice.inputValue(), 'side')
+  assert.equal(await custom.count(), 0)
+  assert.equal(await send.count(), 0)
+  await choice.selectOption('bottom')
+  await inspector.getByRole('button', { name: 'Accept', exact: true }).click()
+  await code.press('Escape')
+  assert.deepEqual(await page.evaluate(() => window.replies), [
+    [2, 'reviewing', { action: 'accept', values: { layout: 'bottom' } }],
+    [1, 'reviewing', null],
+  ])
+})
+
 test('a live card keeps its log usable and shares one pending reply with the inspector across retries', async t => {
   const { page, button } = await openLiveGraph(t)
   const review = button('Review')
   const title = review.getByRole('heading', { name: 'Review' })
   const log = review.getByRole('region', { name: 'Review activity' })
   const inspector = page.getByRole('complementary', { name: 'Node' })
-  const field = review.getByLabel('Which page?')
-  const send = scope => scope.getByRole('button', { name: 'Send', exact: true })
+  const field = review.getByRole('textbox', { name: 'Custom answer' })
+  const send = scope => scope.getByRole('button', { name: 'Send answer', exact: true })
   await log.getByText('Reading').waitFor()
   await page.evaluate(() => {
     window.replies = []
@@ -87,6 +231,7 @@ test('a live card keeps its log usable and shares one pending reply with the ins
     window.ask('first')
   })
 
+  await review.getByRole('heading', { name: 'Which page?' }).waitFor()
   await field.click()
   await field.pressSequentially('About us')
   assert.equal(await inspector.count(), 0)
@@ -102,11 +247,14 @@ test('a live card keeps its log usable and shares one pending reply with the ins
   assert.ok(card.y + card.height < (await button('Check').boundingBox()).y)
 
   await title.click()
-  await send(inspector).waitFor()
+  const inspectorField = inspector.getByRole('textbox', { name: 'Custom answer' })
+  await inspectorField.fill('Different draft')
+  assert.ok(await send(review).isEnabled())
+  assert.ok(await send(inspector).isEnabled())
   await send(review).click()
   assert.ok(await send(review).isDisabled())
   assert.ok(await send(inspector).isDisabled())
-  await inspector.getByLabel('Which page?').press('Escape')
+  await inspectorField.press('Escape')
   assert.deepEqual(await page.evaluate(() => window.replies), [
     { id: 1, attemptId: 'first', answer: { action: 'send', values: { page: 'About us' } } },
   ])
@@ -121,6 +269,8 @@ test('a live card keeps its log usable and shares one pending reply with the ins
     window.finishReply()
   })
   assert.equal(await field.inputValue(), '')
+  assert.ok(await send(review).isDisabled())
+  await field.fill('Contact')
   assert.ok(await send(review).isEnabled())
   await page.evaluate(() => {
     window.showPrompts([])
@@ -133,7 +283,7 @@ test('collapsing a live group preserves a pending answer and a paused log as act
   const review = button('Review')
   const check = button('Check')
   const log = review.getByRole('region', { name: 'Review activity' })
-  const field = check.getByLabel('Which link?')
+  const field = check.getByRole('textbox', { name: 'Custom answer' })
   await page.getByRole('complementary', { name: 'Activity' }).waitFor()
   await log.getByText('Reading').waitFor()
   const first = await review.boundingBox()
@@ -158,6 +308,7 @@ test('collapsing a live group preserves a pending answer and a paused log as act
     }])
     window.updateEntries()
   })
+  await check.getByRole('heading', { name: 'Which link?' }).waitFor()
   await field.fill('Migration guide')
   await log.getByText('Check the examples too.').waitFor()
   const paused = await log.evaluate(element => new Promise(resolve => {

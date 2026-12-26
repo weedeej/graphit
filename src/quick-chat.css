@@ -1,0 +1,42 @@
+.quick-chat {
+  width: 424px;
+  padding: 12px 20px;
+  gap: min(2vh, 18px);
+  background: var(--panel);
+}
+
+/* Keep the project controls reachable above the live turn. */
+.quick-chat:has(> .chat-composer.steer, > .chat-prompts) {
+  height: calc(100vh - var(--tabs-height, 48px) - var(--header-height, 57px) - 24px);
+}
+.quick-chat .inspector-head h2 { font-size: 17px; }
+.quick-chat .chat-messages { font-size: var(--activity-text-size); }
+.quick-chat .chat-messages > :not(:first-child) { margin-top: var(--activity-gap); }
+.quick-chat .chat-messages > .output.user {
+  padding: .85em 1em;
+  border-radius: 13px 13px 4px;
+  line-height: 1.52;
+}
+
+/* The feed and long prompts scroll independently of the header and restart control. */
+.quick-chat > .composer-error {
+  max-height: min(5lh, 12vh);
+  overflow-y: auto;
+}
+.quick-chat .chat-prompts {
+  margin-inline: -12px;
+  padding-inline: 12px;
+}
+.quick-chat .answer-prompt {
+  border: 0;
+  padding: 0;
+  gap: 14px;
+}
+.quick-chat .answer-prompt .answer-question {
+  font-size: 22px;
+  line-height: 1.28;
+  font-weight: 660;
+}
+.quick-chat .answer-choices { font-size: 14px; }
+.quick-chat .message-field > textarea,
+.quick-chat .message-actions button.run { font-size: 16px; }

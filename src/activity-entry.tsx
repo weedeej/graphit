@@ -6,7 +6,7 @@ import type { Activity, Progress } from './shared'
 import './activity-entry.css'
 
 type ActivityFeedProps = HTMLAttributes<HTMLDivElement> & {
-  activity: readonly Activity[]
+  activity: readonly Omit<Activity, 'nodeId'>[]
   progress?: readonly Progress[]
 }
 
@@ -15,7 +15,8 @@ export function ActivityFeed({ activity, progress, ...props }: ActivityFeedProps
   const previousBottom = useRef(0)
   const followLatest = useCallback(() => {
     const element = feed.current
-    if (!element) return
+    // A minimized chat has no viewport. Keep the last visible bottom for restore.
+    if (!element?.clientHeight) return
     // The reader can reach the old bottom before the browser delivers the scroll event.
     const bottom = element.scrollHeight - element.clientHeight
     if (Math.abs(element.scrollTop - previousBottom.current) <= 1) element.scrollTop = bottom

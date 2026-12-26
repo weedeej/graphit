@@ -1,9 +1,9 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleQuestionMark, Folder, FolderOpen, FolderPlus,
   GitBranch, LoaderCircle, MessageCircleMore, Minus, PanelLeft, PanelLeftClose, Plus, Settings, Workflow, X,
 } from 'lucide-react'
-import { ActivityEntry } from './activity-entry'
+import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { AgentReply } from './agent-reply'
 import { appRestartAfterEdit, setAppRestart } from './app-restart'
 import { AppRestartControl } from './app-restart-control'
@@ -32,6 +32,7 @@ import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
 import { WriteScopeEditor } from './write-scope-editor'
 import './sidebar.css'
+import './quick-chat.css'
 
 export function projectName({ folder, experiment }: Project, canvasTitle?: string) {
   if (experiment && experiment.checkout.branch !== canvasTitle) return experiment.checkout.branch
@@ -110,7 +111,6 @@ export function useChats({ projects, live }: DesktopSession) {
 
 type ChatProps = {
   chat: Chat
-  input: RefObject<HTMLTextAreaElement | null>
   visible: boolean
   minimize: () => void
   onBranched: () => void
@@ -118,7 +118,14 @@ type ChatProps = {
   workspace: Workspace
 }
 
-function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss, workspace }: ChatProps) {
+function focusChat(panel: HTMLElement | null) {
+  const form = panel?.querySelector('.chat-composer, .chat-prompts form')
+  const field = form?.querySelector<HTMLElement>('.message-field textarea, .answer-choice[aria-pressed=true]:enabled')
+    ?? form?.querySelector<HTMLElement>('textarea, input, select, .answer-choice:enabled')
+  field?.focus()
+}
+
+function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, workspace }: ChatProps) {
   const { id, project, restored } = chat
   const { warn } = workspace
   const label = projectName(project)
@@ -137,10 +144,12 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
     : chatInstruction(composer, restartApp)
   const prompts = workspace.prompts.filter(request => request.chatId === id)
   const running = waiting && !prompts.length
-  useChatSteeringTarget(project.id, id, running ? current.steerId : undefined, submitted?.context)
+  const steerId = running ? current.steerId : undefined
+  useChatSteeringTarget(project.id, id, steerId, submitted?.context)
   const runningTool = running && current.activity.findLast(item => item.kind === 'tool' && item.status === 'running')
   const waitingStatus = { role: 'status', 'aria-label': 'Waiting for reply' }
-  const log = useRef<HTMLDivElement>(null)
+  const panel = useRef<HTMLElement>(null)
+  const wasVisible = useRef(false)
   const follow = useRef(true)
 
   function close() {
@@ -154,20 +163,18 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
   }, [id, project.id, restored, warn])
 
   useLayoutEffect(() => {
-    if (visible) input.current?.focus()
-  }, [visible, input])
+    // A question replaces the composer. Leave focus alone if the user moved elsewhere.
+    if (visible && (!wasVisible.current || document.activeElement === document.body)) focusChat(panel.current)
+    wasVisible.current = visible
+  }, [visible, prompts.length, prompts[0]?.attemptId, prompts[0]?.id])
 
   const followLatest = useCallback(() => {
-    const element = log.current!
-    if (visible && follow.current) element.scrollTop = element.scrollHeight
+    if (!visible || !follow.current) return
+    const log = panel.current?.querySelector('.chat-messages')
+    if (log) log.scrollTop = log.scrollHeight
   }, [visible])
 
-  useLayoutEffect(() => {
-    const resize = new ResizeObserver(followLatest)
-    resize.observe(log.current!)
-    return () => resize.disconnect()
-  }, [followLatest])
-
+  // A chat can also grow from messages, streaming replies and result previews.
   useLayoutEffect(followLatest, [turns, followLatest])
 
   useEffect(() => {
@@ -228,7 +235,7 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
   }
 
   return (
-    <section id={'quick-chat-' + id} className="quick-chat" aria-label={'Quick Chat for ' + label} hidden={!visible}>
+    <section ref={panel} id={'quick-chat-' + id} className="quick-chat" aria-label={'Quick Chat for ' + label} hidden={!visible}>
       <div className="inspector-head">
         {prompts.length ? <Status waiting /> : <MessageCircleMore />}
         <h2 title={project.folder}>{label}</h2>
@@ -244,7 +251,8 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
         <button title="Close chat" aria-label="Close chat" onClick={close}><X /></button>
       </div>
-      <div className="chat-messages" role="log" ref={log}
+      <ActivityFeed activity={current?.activity ?? noActivity} className="chat-messages activity-feed"
+        role="log" aria-label="Activity" tabIndex={0}
         onScroll={event => {
           const element = event.currentTarget
           if (visible) follow.current = element.scrollTop + element.clientHeight >= element.scrollHeight - 1
@@ -257,7 +265,7 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
             <Fragment key={index}>
               <div className="output user">{text}</div>
               {activity.map(item => (
-                <div key={item.id} {...(item === runningTool && waitingStatus)}>
+                <div key={item.id} className="activity-item" {...(item === runningTool && waitingStatus)}>
                   <ActivityEntry item={item} active={status === 'waiting' && running} followUp={{ projectId: project.id, source }} />
                 </div>
               ))}
@@ -278,20 +286,20 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
           )
         })}
         {running && !runningTool && <span className="status running" {...waitingStatus}><LoaderCircle /></span>}
-      </div>
+      </ActivityFeed>
       {prompts.length ? (
         <div className="chat-prompts">
           {prompts.map(request => <CodexPromptForm key={request.attemptId + ':' + request.id} request={request}
             answerPrompt={workspace.answerPrompt} stop={close} stopping={false} />)}
         </div>
       ) : (
-        <ChatComposer input={visible ? input : undefined} workspace={workspace} projectId={project.id}
+        <ChatComposer workspace={workspace} projectId={project.id}
           canvasName={canvasName} state={composer} change={draft => {
             setComposer(draft)
             setRestartApp(value => appRestartAfterEdit(chatInstruction(composer, value), chatInstruction(draft)).restartApp)
             if (context?.detachedMentions) setContext(contextForMentions(context, draft.mentions))
           }}
-          send={waiting ? undefined : send} steerId={waiting ? current.steerId : undefined} />
+          send={waiting ? undefined : send} steerId={steerId} />
       )}
       <AppRestartControl step={restartStep} disabled={waiting}
         onChange={checked => setRestartApp(setAppRestart(restartStep, checked).restartApp)} />
@@ -301,6 +309,7 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
 
 type SidebarProps = NavigationProps & { chats: ReturnType<typeof useChats>; hideOverlay: () => void }
 
+const noActivity: ChatTurn['activity'] = []
 const noPrompts: Workspace['prompts'] = []
 const taskStates = {
   waiting: { Icon: CircleQuestionMark, suffix: ' needs input' },
@@ -349,7 +358,6 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
   const { trigger, menu } = useCanvasMenu(workspace)
   const { openSettings, dialog } = useSettings(workspace)
   const [now, setNow] = useState(() => new Date())
-  const chatInput = useRef<HTMLTextAreaElement>(null)
   const chatEntry = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!visible) return
@@ -451,7 +459,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
                     aria-description={chatWaiting ? waitingLabel : undefined}
                     aria-pressed={!!chat}
                     onClick={() => {
-                      if (chat && chat.id === chats.expandedId) chatInput.current?.focus()
+                      if (chat && chat.id === chats.expandedId) focusChat(document.getElementById('quick-chat-' + chat.id))
                       else chats.open(project)
                     }}>
                     {chatWaiting ? <Status waiting /> : <MessageCircleMore />}
@@ -503,7 +511,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
         </footer>
       </nav>
       {dialog}
-      {chats.list.map(chat => <QuickChat key={chat.id} chat={chat} input={chatInput}
+      {chats.list.map(chat => <QuickChat key={chat.id} chat={chat}
         visible={visible && chat.id === chats.expandedId}
         minimize={() => {
           chats.expand(undefined)

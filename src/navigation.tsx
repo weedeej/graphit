@@ -254,7 +254,8 @@ function QuickChat({ chat, input, visible, minimize, onBranched, close: dismiss,
       </div>
       {prompts.length ? (
         <div className="chat-prompts">
-          {prompts.map(request => <CodexPromptForm key={request.id} request={request} stop={close} stopping={false} />)}
+          {prompts.map(request => <CodexPromptForm key={request.attemptId + ':' + request.id} request={request}
+            answerPrompt={workspace.answerPrompt} stop={close} stopping={false} />)}
         </div>
       ) : (
         <ChatComposer input={visible ? input : undefined} workspace={workspace} projectId={project.id}

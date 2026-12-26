@@ -122,9 +122,9 @@ async function reconnectAtApproval(t) {
   } finally {
     if (other.exitCode === null && other.signalCode === null) other.kill()
   }
-  await button(page, 'Stop').waitFor()
+  await button(page.locator('header'), 'Stop').waitFor()
   await page.getByRole('button', { name: /1 \/ 3/ }).click()
-  const form = page.getByRole('form', { name: 'Allow command?' })
+  const form = page.getByRole('complementary', { name: 'Node' }).getByRole('form', { name: 'Allow command?' })
   await form.getByText('git status').waitFor()
   assert.equal(await windows(), 1)
   const restored = await page.evaluate(async () => (await window.graphit.load()).canvases[0])

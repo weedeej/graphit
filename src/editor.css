@@ -249,7 +249,7 @@ button.run svg { width: 15px; }
 .task:hover { border-color: var(--focus); box-shadow: 0 0 0 3px var(--halo), var(--shadow); }
 .react-flow__node.dragging .task { cursor: grabbing; box-shadow: 0 10px 26px #28234f1c; }
 .task-title { display: flex; align-items: center; gap: 11px; }
-.task:not(:has(> p, > .task-activity)) .task-title { height: 100%; }
+.task:not(:has(> p, > .task-activity, > .task-questions)) .task-title { height: 100%; }
 .task-title h2 {
   flex: 1;
   margin: 0;
@@ -289,16 +289,16 @@ button.run svg { width: 15px; }
   overflow-wrap: anywhere;
   white-space: pre-line;
 }
-.task:has(> .task-activity) {
+.task:has(> .task-activity, > .task-questions) {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding-block: 12px;
 }
-.task:has(> .task-activity) > p { flex: none; margin: 0; }
+.task:has(> .task-activity, > .task-questions) > p { flex: none; margin: 0; }
 /* Keep the handles at the original midpoint inside the card border. */
-.task:has(> .task-activity) .react-flow__handle { top: calc(var(--task-height) / 2 - 1px); }
-.task-activity {
+.task:has(> .task-activity, > .task-questions) .react-flow__handle { top: calc(var(--task-height) / 2 - 1px); }
+.task-activity, .task-questions {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -306,14 +306,33 @@ button.run svg { width: 15px; }
   scrollbar-color: var(--outline) transparent;
   touch-action: pan-y;
   cursor: auto;
+}
+.task-activity:focus-visible, .task-questions:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.task-activity {
   padding-top: 6px;
   border-top: 1px solid var(--outline);
 }
-.task-activity:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .task-activity > :first-child { margin-top: 0; }
 .task-activity > :last-child { margin-bottom: 0; }
+/* Reserve a readable log alongside the independently scrolling form. */
+.task:has(> .task-questions) { gap: 4px; }
+.task:has(> .task-activity + .task-questions) { gap: 2px; padding-bottom: 4px; }
+.task:has(> .task-activity + .task-questions) > p { -webkit-line-clamp: 2; line-height: 1.4; }
+.task-activity:has(+ .task-questions) { flex: none; max-height: 2lh; padding-top: 0; }
+.task-questions {
+  background: var(--panel);
+  border: 1px solid var(--outline);
+  border-radius: 10px;
+  scroll-padding-block: 4px;
+}
+.task-questions .codex-prompt { gap: 4px; padding: 4px 8px; border: 0; border-radius: 0; }
+.task-questions .codex-prompt h3 { line-height: 1.25; }
+.task-questions .codex-prompt + .codex-prompt { margin-top: 0; border-top: 1px solid var(--outline); }
 .task.compact { gap: 0; padding-bottom: 6px; }
 .task.compact .task-activity { padding-top: 0; }
+.task.compact:has(> .task-questions) { gap: 0; }
+.task.compact:has(> .task-questions) > p { -webkit-line-clamp: 1; }
+.task.compact .task-activity:has(+ .task-questions) { max-height: calc(1lh + 10px); }
 .status { width: 18px; height: 18px; flex: none; display: inline-grid; place-items: center; color: var(--outline); }
 .status.completed { background: var(--green); color: var(--panel); border-radius: 50%; }
 .status.completed svg { width: 13px; stroke-width: 3; }

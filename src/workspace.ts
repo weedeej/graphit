@@ -2,11 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DesktopSession } from './background'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
+import type { CodexAnswer } from './codex-request'
 import { dispatchModel, lastModelSettings, taskPreferences } from './model-preferences'
 import { activityAfterEdit, interruptProgress, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
-  hasPending, interruptedUsage, updateUsage, type CanvasDoc, type Graph, type Progress, type PromptRequest, type RunMode,
+  hasPending, interruptedUsage, updateUsage, type CanvasDoc, type ChoicePin, type Graph, type Progress, type PromptRequest, type RunMode,
 } from './shared'
+
+export type PendingPrompt = PromptRequest & { sending?: boolean }
 
 // Keep drafts with the attempt when switching nodes or tabs.
 export type NodeProgress = Progress & {
@@ -78,11 +81,14 @@ export function useWorkspace(initial: DesktopSession) {
   const [documents, setDocuments] = useState(() => initial.canvases.map(canvas => openDocument(canvas, initial.live)))
   const [navigation, navigate] = useState({ tabs: initial.tabs, activeId: initial.activeId })
   const [choosing, setChoosing] = useState(false)
-  const [prompts, setPrompts] = useState<PromptRequest[]>(initial.live?.prompts ?? [])
+  const [prompts, setPrompts] = useState<PendingPrompt[]>(initial.live?.prompts ?? [])
+  const currentPrompts = useRef(prompts)
   const [error, warn] = useState('')
   const { tabs, activeId } = navigation
   // Reattached runs finish by dispatch ID. Locally started runs own their invoke promise.
-  const active = useRef(new Map<string, string | symbol>(initial.live?.runs.map(run => [run.canvasId, run.dispatchId])))
+  const active = useRef(new Map<string, { dispatchId?: string; stopping: boolean }>(
+    initial.live?.runs.map(({ canvasId, dispatchId, stopping }) => [canvasId, { dispatchId, stopping }]),
+  ))
 
   const update = useCallback((id: string, change: (doc: Document) => Document) => {
     setDocuments(docs => docs.map(doc => doc.id === id ? change(doc) : doc))
@@ -186,12 +192,38 @@ export function useWorkspace(initial: DesktopSession) {
     }
   }
 
-  useEffect(() => window.graphit.onPrompt?.(setPrompts), [])
+  // The node and inspector can both reply before React commits a disabled button.
+  // Keep the claim until the registry withdraws this request, even across tab switches.
+  function publishPrompts(next: PendingPrompt[]) {
+    currentPrompts.current = next
+    setPrompts(next)
+  }
+
+  useEffect(() => window.graphit.onPrompt?.(requests => {
+    publishPrompts(requests.map(request => currentPrompts.current.find(previous =>
+      previous.id === request.id && previous.attemptId === request.attemptId) ?? request))
+  }), [])
+
+  async function answerPrompt(request: PendingPrompt, ...args: [CodexAnswer | null, ChoicePin[]?]) {
+    if (request.canvasId !== undefined && active.current.get(request.canvasId)?.stopping !== false) return
+    const index = currentPrompts.current.indexOf(request)
+    if (request.sending || index < 0) return
+    const sending = { ...request, sending: true }
+    publishPrompts(currentPrompts.current.with(index, sending))
+    try {
+      await window.graphit.answerPrompt(request.id, request.attemptId, ...args)
+    } catch (e) {
+      const current = currentPrompts.current.indexOf(sending)
+      if (current < 0) return
+      publishPrompts(currentPrompts.current.with(current, request))
+      throw e
+    }
+  }
 
   useEffect(() => window.graphit.onBuildDecisions?.(event => {
     const { canvasId, dispatchId } = event
     const owner = active.current.get(canvasId)
-    if (!owner || (typeof owner === 'string' && owner !== dispatchId)) return
+    if (!owner || (owner.dispatchId && owner.dispatchId !== dispatchId)) return
     update(canvasId, doc => {
       if (!doc.busy || (doc.run && doc.run.dispatchId !== dispatchId)) return doc
       if ('graph' in event) return { ...doc, run: event }
@@ -200,7 +232,7 @@ export function useWorkspace(initial: DesktopSession) {
   }), [update])
 
   useEffect(() => window.graphit.onRunEnded?.((id, dispatchId, error) => {
-    if (active.current.get(id) !== dispatchId) return
+    if (active.current.get(id)?.dispatchId !== dispatchId) return
     active.current.delete(id)
     update(id, doc => finishRun(doc, doc.run?.graph ?? doc.graph, error !== undefined))
     if (error !== undefined) warn(error)
@@ -284,7 +316,11 @@ export function useWorkspace(initial: DesktopSession) {
   async function run(doc: Document, mode: RunMode) {
     if (doc.busy || doc.reviewing || hasPending(doc.graph) || active.current.has(doc.id)) return
     const { id } = doc
-    active.current.set(id, Symbol())
+    active.current.set(id, { stopping: false })
+    // A previous run can finish before the final prompt withdrawal reaches this window.
+    if (currentPrompts.current.some(p => p.canvasId === id)) {
+      publishPrompts(currentPrompts.current.filter(p => p.canvasId !== id))
+    }
     let retained: Progress[] | undefined
     try {
       const { retained: progress, pending } = prepareRun(doc.graph, doc.progress, mode)
@@ -325,18 +361,28 @@ export function useWorkspace(initial: DesktopSession) {
 
   function stop(id: string) {
     const owner = active.current.get(id)
-    if (!owner) return
+    if (!owner || owner.stopping) return
+    owner.stopping = true
     update(id, doc => ({ ...doc, stopping: true }))
     window.graphit.stop(id).catch(e => {
       if (active.current.get(id) !== owner) return
+      owner.stopping = false
       update(id, doc => ({ ...doc, stopping: false }))
       warn(message(e))
     })
   }
 
+  const livePrompts = prompts.filter(request => {
+    if (request.canvasId === undefined) return true
+    const doc = documents.find(doc => doc.id === request.canvasId)
+    if (!doc?.busy || !doc.progress.some(p => p.nodeId === request.nodeId && p.status === 'running')) return false
+    const latest = doc.usageAttempts?.findLast(attempt => attempt.nodeId === request.nodeId)
+    return !latest || (latest.status === 'running' && latest.attemptId === request.attemptId)
+  })
+
   return {
     projects, documents, tabs, activeId, open, close, choose, choosing,
-    prompts, error, warn, update, interact, changeGraph, changeComposer, review, run, stop,
+    prompts: livePrompts, answerPrompt, error, warn, update, interact, changeGraph, changeComposer, review, run, stop,
   }
 }
 

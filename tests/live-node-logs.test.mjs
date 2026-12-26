@@ -36,6 +36,7 @@ async function openLiveGraph(t) {
         live: { runs: [{ canvasId: canvas.id, dispatchId: run.dispatchId, stopping: false }], prompts: [], steers: [], chats: [] },
       }),
       onActivity: callback => { activity = callback; return () => {} },
+      onPrompt: callback => { window.showPrompts = callback; return () => {} },
       onProgress: callback => { progress = callback; return () => {} },
       onRunEnded: callback => { ended = callback; return () => {} },
       run: (_graph, canvasId, mode) => {
@@ -60,6 +61,72 @@ async function openLiveGraph(t) {
   const button = name => page.getByRole('button', { name, exact: true })
   return { page, button }
 }
+
+test('a live card keeps its log usable and shares one pending reply with the inspector across retries', async t => {
+  const { page, button } = await openLiveGraph(t)
+  const review = button('Review')
+  const title = review.getByRole('heading', { name: 'Review' })
+  const log = review.getByRole('region', { name: 'Review activity' })
+  const inspector = page.getByRole('complementary', { name: 'Node' })
+  const field = review.getByLabel('Which page?')
+  const send = scope => scope.getByRole('button', { name: 'Send', exact: true })
+  await log.getByText('Reading').waitFor()
+  await page.evaluate(() => {
+    window.replies = []
+    window.graphit.answerPrompt = (id, attemptId, answer) => {
+      window.replies.push({ id, attemptId, answer })
+      return new Promise(resolve => { window.finishReply = resolve })
+    }
+    window.ask = attemptId => window.showPrompts([{
+      id: 1, canvasId: 'canvas', nodeId: 'review', attemptId,
+      prompt: {
+        title: 'Codex needs your input', fields: [{ id: 'page', label: 'Which page?', type: 'text', required: true }],
+        actions: [{ id: 'send', label: 'Send', primary: true }],
+      },
+    }])
+    window.ask('first')
+  })
+
+  await field.click()
+  await field.pressSequentially('About us')
+  assert.equal(await inspector.count(), 0)
+  await page.evaluate(() => window.updateEntries())
+  await log.getByText('Check the examples too.').waitFor()
+  assert.ok(await log.evaluate(element => element.scrollTop > 0))
+  await log.press('Home')
+  await t.waitFor(async () => assert.equal(await log.evaluate(element => element.scrollTop), 0))
+  assert.equal(await field.inputValue(), 'About us')
+  const notes = await review.getByText('Review notes.').boundingBox()
+  assert.ok((await log.boundingBox()).y >= notes.y + notes.height)
+  const card = await review.boundingBox()
+  assert.ok(card.y + card.height < (await button('Check').boundingBox()).y)
+
+  await title.click()
+  await send(inspector).waitFor()
+  await send(review).click()
+  assert.ok(await send(review).isDisabled())
+  assert.ok(await send(inspector).isDisabled())
+  await inspector.getByLabel('Which page?').press('Escape')
+  assert.deepEqual(await page.evaluate(() => window.replies), [
+    { id: 1, attemptId: 'first', answer: { action: 'send', values: { page: 'About us' } } },
+  ])
+  await page.evaluate(() => {
+    window.showPrompts([])
+    window.failReview()
+  })
+  await button('Retry node').click()
+  await review.getByLabel('In progress').waitFor()
+  await page.evaluate(() => {
+    window.ask('retry')
+    window.finishReply()
+  })
+  assert.equal(await field.inputValue(), '')
+  assert.ok(await send(review).isEnabled())
+  await page.evaluate(() => {
+    window.showPrompts([])
+    window.finishRun()
+  })
+})
 
 test('live node logs reconnect, update independently and start fresh on retry', async t => {
   const { page, button } = await openLiveGraph(t)

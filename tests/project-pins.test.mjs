@@ -100,7 +100,7 @@ async function manage(page, project = 'Website') {
 async function run(page) {
   await button(page, 'Run').click()
   await button(page, 'Show Review').click()
-  const form = prompt(page)
+  const form = prompt(page.getByRole('complementary', { name: 'Node' }))
   await form.waitFor()
   return form
 }

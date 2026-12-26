@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Background, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, SelectionMode,
   getBezierPath, getNodesBounds, getViewportForBounds, useReactFlow, useStore, useViewport,
@@ -45,6 +45,7 @@ export function Status({ event, rejected, waiting }: { event?: Progress; rejecte
 type TaskNode = Node<{
   step: Step; start: boolean; number?: number; blockedReason?: string; event?: Progress; waiting: boolean; dismiss?: () => void
   activity?: readonly Activity[]
+  questions?: ReactNode
   maxHeight?: number
 }, 'task'>
 type Wire = FlowEdge<{ remove: () => void; status?: WireStatus }, 'wire'>
@@ -53,7 +54,7 @@ function taskTitle(step: Step, start: boolean) {
   return step.title.trim() || (start ? 'Start Node' : 'Untitled node')
 }
 
-function Task({ data: { step, start, number, blockedReason, event, waiting, dismiss, activity, maxHeight }, isConnectable }: NodeProps<TaskNode>) {
+function Task({ data: { step, start, number, blockedReason, event, waiting, dismiss, activity, questions, maxHeight }, isConnectable }: NodeProps<TaskNode>) {
   const detail = useStore(selectCardDetail)
   const addition = !!step.additionOf
   const title = taskTitle(step, start)
@@ -95,6 +96,12 @@ function Task({ data: { step, start, number, blockedReason, event, waiting, dism
         >
           {activity.map(item => <ActivityEntry key={item.id} item={item} active={!waiting} />)}
         </ActivityFeed>
+      )}
+      {questions && (
+        <div className="task-questions nowheel nodrag nopan nokey" tabIndex={0}
+          onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+          {questions}
+        </div>
       )}
       {!addition && <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />}
     </article>
@@ -169,6 +176,7 @@ type Props = {
   events: Map<string, Progress>
   liveActivity: ReadonlyMap<string, readonly Activity[]>
   waiting: (nodeId: string) => boolean
+  questions?: (nodeId: string) => ReactNode
   unread: ReadonlySet<string>
   dismissAddition: (id: string) => void
   locked: boolean
@@ -198,7 +206,7 @@ function ZoomControls({ onAdjust, onFit }: { onAdjust: () => void; onFit: () => 
   )
 }
 
-export function Canvas({ projectId, graph, buildDecisions, events, liveActivity, waiting, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
+export function Canvas({ projectId, graph, buildDecisions, events, liveActivity, waiting, questions, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
   initialViewport, onViewportChange, fitRequest }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const panelWidth = useStore(state => state.width)
@@ -227,7 +235,8 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
   const liveHeights = useStore(({ nodeLookup }) => {
     const heights = new Map<string, number | undefined>()
     for (const [id, items] of liveActivity) {
-      if (items.length) heights.set(id, nodeLookup.get(id)?.measured.height)
+      // A question can arrive before the running node's first log entry.
+      if (items.length || (questions && waiting(id))) heights.set(id, nodeLookup.get(id)?.measured.height)
     }
     return heights
   }, (a, b) => a.size === b.size && [...a].every(([id, value]) => b.has(id) && b.get(id) === value))
@@ -242,6 +251,7 @@ export function Canvas({ projectId, graph, buildDecisions, events, liveActivity,
     connectable: step.additionOf ? false : undefined,
     data: {
       step, start: step.id === startId, number: numbers.get(step.id), event: events.get(step.id), activity: liveActivity.get(step.id),
+      questions: waiting(step.id) ? questions?.(step.id) : undefined,
       maxHeight: liveHeights.has(step.id) ? activityHeightLimit(step, graph.nodes) : undefined,
       blockedReason: unavailableProducer.has(step.id) ? 'Blocked by a required producer outside the start path'
         : blocked.has(step.id) ? 'Blocked by a rejected node' : undefined,

@@ -163,7 +163,8 @@ test('peer advice cannot grant scope and only confirmed developer steering adds 
 
     await page.getByRole('tab', { name: 'Release' }).click()
     await button('Show Proofread').click()
-    const approval = page.getByRole('form', { name: 'Allow additional permissions?' })
+    const inspector = page.getByRole('complementary', { name: 'Node' })
+    const approval = inspector.getByRole('form', { name: 'Allow additional permissions?' })
     await approval.getByRole('button', { name: 'Decline' }).click()
     await page.getByRole('log').getByText('Peer checks').waitFor()
     const { tools, confirmed: peer } = replies('Peer checks')

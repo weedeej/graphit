@@ -3,7 +3,8 @@ import { Pin, Square } from 'lucide-react'
 import type { CodexField } from './codex-request'
 import { PinOptions } from './pin-options'
 import { canPinField, looksSensitive } from './project-pins'
-import type { ChoicePin, PromptRequest } from './shared'
+import type { ChoicePin } from './shared'
+import type { PendingPrompt, Workspace } from './workspace'
 
 function selectedOptions(value?: string) {
   if (value) {
@@ -104,13 +105,18 @@ function readFields(form: HTMLFormElement, fields: CodexField[]) {
   }))
 }
 
-type PromptProps = { request: PromptRequest; stop: () => void; stopping: boolean }
+type PromptProps = {
+  request: PendingPrompt
+  answerPrompt: Workspace['answerPrompt']
+  stop: () => void
+  stopping: boolean
+}
 
-export function CodexPromptForm({ request, stop, stopping }: PromptProps) {
+export function CodexPromptForm({ request, answerPrompt, stop, stopping }: PromptProps) {
   const { title, detail, fields = [], actions } = request.prompt
   const titleId = useId()
   const form = useRef<HTMLFormElement>(null)
-  const [sending, setSending] = useState(false)
+  const { sending } = request
   const [error, setError] = useState('')
   const [pins, setPins] = useState<(ChoicePin | undefined)[]>(() => Array(fields.length))
   const userInput = actions.some(action => action.id === 'send')
@@ -119,18 +125,17 @@ export function CodexPromptForm({ request, stop, stopping }: PromptProps) {
     if (sending || stopping) return
     const values = submit ? readFields(form.current!, fields) : {}
     if (submit && !form.current!.reportValidity()) return
-    setSending(true)
+    setError('')
     try {
       const answer = action ? { action, values } : null
       const selected = pins.filter(pin => pin !== undefined)
       if (submit && action === 'send' && selected.length) {
-        await window.graphit.answerPrompt(request.id, request.attemptId, answer, selected)
+        await answerPrompt(request, answer, selected)
       } else {
-        await window.graphit.answerPrompt(request.id, request.attemptId, answer)
+        await answerPrompt(request, answer)
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
-      setSending(false)
     }
   }
 

@@ -90,6 +90,13 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const resumable = !!progress.length && completed < order.length
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
   const waiting = (nodeId: string) => prompts.some(request => request.nodeId === nodeId)
+  const questions = (nodeId: string) => {
+    const requests = prompts.filter(request => request.nodeId === nodeId)
+    return requests.length ? requests.map(request => (
+      <CodexPromptForm key={request.attemptId + ':' + request.id} request={request}
+        answerPrompt={workspace.answerPrompt} stop={() => workspace.stop(id)} stopping={stopping} />
+    )) : null
+  }
   const current = progress.find(p => waiting(p.nodeId)) ?? progress.find(p => p.status === 'running') ?? progress.find(p => p.status === 'failed')
     ?? progress.find(p => p.status === 'stopped') ?? handoffProgress(doc, results) ?? progress.at(-1)
   const title = canvasName(doc, workspace.documents)
@@ -288,7 +295,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
       </header>
       <div className="workspace-body">
         <Canvas projectId={doc.projectId} graph={graph} locked={structureLocked} events={results} selection={selection}
-          buildDecisions={doc.run?.buildDecisions} unread={doc.unread} dismissAddition={dismissAddition} waiting={waiting}
+          buildDecisions={doc.run?.buildDecisions} unread={doc.unread} dismissAddition={dismissAddition} waiting={waiting} questions={questions}
           liveActivity={liveActivity} initialViewport={viewports.get(id)} fitRequest={fitRequest}
           onViewportChange={viewport => viewport ? viewports.set(id, viewport) : viewports.delete(id)}
           edit={edit} select={select} remove={remove} warn={warn}
@@ -297,11 +304,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
         />
         {selected && (
           <Inspector key={selected.id} doc={doc} node={selected} event={results.get(selected.id)} locked={locked || !!selected.pending}
-            questions={waiting(selected.id) && <div className="node-prompts">
-              {prompts.filter(request => request.nodeId === selected.id).map(request => (
-                <CodexPromptForm key={request.id} request={request} stop={() => workspace.stop(id)} stopping={stopping} />
-              ))}
-            </div>}
+            questions={waiting(selected.id) && <div className="node-prompts">{questions(selected.id)}</div>}
             review={selected.pending || selected.rejected ? reviewActions(selected) : undefined}
             source={{ workspace, projectId: doc.projectId, canvasName }}
             changeComposer={busy && !stopping

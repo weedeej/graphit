@@ -180,7 +180,7 @@ export function interruptedUsage(attempts?: UsageAttempt[]) {
 export type Activity = {
   nodeId: string
   id: string
-  kind: 'commentary' | 'tool' | 'steer'
+  kind: 'commentary' | 'tool' | 'steer' | 'prompt-reply'
   text: string
   sender?: string
   status?: 'running' | 'completed' | 'failed'

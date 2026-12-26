@@ -70,7 +70,8 @@ const layout = {
 
 async function openComposer(t) {
   const { page, button } = await openLiveGraph(t)
-  await button('Review').getByRole('heading', { name: 'Review' }).click()
+  const select = name => button(name).getByRole('heading', { name, exact: true }).click()
+  await select('Review')
   const inspector = page.getByRole('complementary', { name: 'Node' })
   const action = name => inspector.getByRole('button', { name, exact: true })
   await page.evaluate(() => {
@@ -83,18 +84,20 @@ async function openComposer(t) {
     window.graphit.steer = async (...args) => { window.guidance.push(args) }
     window.steerReady({ canvasId: 'canvas', nodeId: 'review' }, 'running-review')
   })
-  async function ask(field) {
-    await page.evaluate(field => window.showPrompts([{
-      id: 1, canvasId: 'canvas', nodeId: 'review', attemptId: 'reviewing',
+  async function ask(field, ...others) {
+    const requests = [field, ...others].map((field, index) => ({
+      id: index + 1, canvasId: 'canvas', nodeId: 'review', attemptId: 'reviewing',
       prompt: {
         title: 'Codex needs your input', fields: [field],
         actions: [{ id: 'send', label: 'Send', primary: true }, { id: 'cancel', label: 'Cancel' }],
       },
-    }]), field)
+    }))
+    await page.evaluate(requests => window.showPrompts(requests), requests)
     await inspector.getByRole('heading', { name: field.label }).waitFor()
+    return requests
   }
   const custom = inspector.getByRole('textbox', { name: 'Custom answer' })
-  return { page, inspector, ask, action, custom, send: action('Send answer') }
+  return { page, inspector, select, ask, action, custom, send: action('Send answer') }
 }
 
 test('a select-only question requires an explicit suggestion and sends its provider value', async t => {
@@ -174,6 +177,84 @@ test('answering a live question restores the separate steering draft for that tu
   assert.deepEqual(await page.evaluate(() => window.replies), [
     [1, 'reviewing', { action: 'send', values: { page: 'Contact' } }],
   ])
+})
+
+test('the inspector offers one ordinary question at a time alongside private fields', async t => {
+  const { page, inspector, ask, action, custom, send } = await openComposer(t)
+  const [, next, secret] = await ask(
+    { id: 'page', label: 'Which page?', type: 'text', required: true },
+    { ...layout, allowOther: true },
+    { id: 'code', label: 'Private code', type: 'password', required: true },
+  )
+  const code = inspector.getByLabel('Private code')
+  assert.equal(await code.getAttribute('type'), 'password')
+  assert.equal(await action('Beside').count(), 0)
+  await custom.fill('Contact')
+  await send.click()
+  await page.evaluate(requests => window.showPrompts(requests), [next, secret])
+  await action('Beside').waitFor()
+  assert.equal(await custom.inputValue(), '')
+  assert.equal(await code.inputValue(), '')
+  await action('Below').click()
+  await send.click()
+  assert.deepEqual(await page.evaluate(() => window.replies), [
+    [1, 'reviewing', { action: 'send', values: { page: 'Contact' } }],
+    [2, 'reviewing', { action: 'send', values: { layout: 'bottom' } }],
+  ])
+})
+
+test('switching running siblings keeps a suggested answer and subsequent guidance on their own turns', async t => {
+  const { page, inspector, select, ask, action, custom, send } = await openComposer(t)
+  const message = inspector.getByRole('textbox', { name: 'Message' })
+  const steer = action('Steer agent')
+  await page.evaluate(() => window.steerReady({ canvasId: 'canvas', nodeId: 'check' }, 'running-check'))
+  await ask({ ...layout, allowOther: true })
+  assert.equal(await message.count(), 0)
+  await custom.fill('Below the logo')
+
+  await select('Check')
+  assert.equal(await message.inputValue(), '')
+  assert.equal(await custom.count(), 0)
+  assert.equal(await send.count(), 0)
+  await message.fill('Check redirects')
+  await select('Review')
+  assert.equal(await steer.count(), 0)
+  await action('Beside').click()
+  await send.click()
+  assert.deepEqual(await page.evaluate(() => window.replies), [
+    [1, 'reviewing', { action: 'send', values: { layout: 'side' } }],
+  ])
+  assert.deepEqual(await page.evaluate(() => window.guidance), [])
+
+  await page.evaluate(() => window.showPrompts([]))
+  assert.equal(await message.inputValue(), '')
+  await message.fill('Review the headline')
+  await steer.click()
+  await select('Check')
+  assert.equal(await message.inputValue(), 'Check redirects')
+  await steer.click()
+  assert.deepEqual(await page.evaluate(() => window.guidance), [
+    ['running-review', 'Review the headline', []], ['running-check', 'Check redirects', []],
+  ])
+})
+
+test('collapsing node activity keeps a pending answer available while its log updates', async t => {
+  const { page, inspector, ask, action, custom } = await openComposer(t)
+  await ask({ ...layout, allowOther: true })
+  const toggle = action('Toggle activity')
+  const log = inspector.getByRole('log')
+  await custom.fill('Below the logo')
+  await log.getByText('Reading', { exact: true }).waitFor()
+  await toggle.click()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+  assert.ok(await log.isHidden())
+  await page.evaluate(() => window.updateEntries())
+  assert.equal(await custom.inputValue(), 'Below the logo')
+  await toggle.click()
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
+  await log.getByText('Check the examples too.').waitFor()
+  assert.doesNotMatch(await log.innerText(), /npm test|Below the logo/)
+  assert.equal(await custom.inputValue(), 'Below the logo')
 })
 
 test('a secret question and a structured request keep their own fields and actions', async t => {

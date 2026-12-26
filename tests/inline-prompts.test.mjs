@@ -90,6 +90,7 @@ test('sibling nodes and Quick Chat take independent answers, ignoring replies to
     const button = (name, scope = page) => scope.getByRole('button', { name, exact: true })
     const tab = name => page.getByRole('tab', { name, exact: true })
     const inspector = page.getByRole('complementary', { name: 'Node' })
+    const answered = scope => scope.getByRole('log').getByText('You answered', { exact: true })
     const prompt = scope => scope.getByRole('form', { name: 'Codex needs your input' })
     const form = prompt(inspector)
     const inline = nodeId => prompt(button(nodeId))
@@ -124,6 +125,8 @@ test('sibling nodes and Quick Chat take independent answers, ignoring replies to
     await button('Send answer', question).click()
     const approval = chat.getByRole('form', { name: 'Allow command?' })
     await approval.getByText('git status').waitFor()
+    await answered(chat).waitFor()
+    assert.doesNotMatch(await chat.getByRole('log').ariaSnapshot(), /You steered|Contact/)
     assert.equal(await button('Allow for session', approval).count(), 0)
     await button('Decline', approval).click()
     await chat.getByRole('log').getByText('Chat received Contact and decline').waitFor()
@@ -132,6 +135,7 @@ test('sibling nodes and Quick Chat take independent answers, ignoring replies to
     await message.press('Enter')
     await button('Cancel', question).click()
     await chat.getByRole('log').getByText('Question canceled').waitFor()
+    assert.equal(await answered(chat).count(), 1, 'Approval and cancellation are not answers')
     await button('Close chat').click()
 
     async function answer(nodeId, pageName, target) {
@@ -144,6 +148,8 @@ test('sibling nodes and Quick Chat take independent answers, ignoring replies to
       assert.equal(await other.getByLabel('Private code').inputValue(), '')
       await button('Send', target).click()
       await inspector.getByText(nodeId + ' checked ' + pageName, { exact: true }).waitFor()
+      await answered(inspector).waitFor()
+      assert.doesNotMatch(await inspector.getByRole('log').ariaSnapshot(), /You steered|private-|Obsolete|Home|About/)
       assert.equal(await form.count(), 0)
       assert.equal(await inline(nodeId).count(), 0)
     }
@@ -170,7 +176,14 @@ test('sibling nodes and Quick Chat take independent answers, ignoring replies to
     await answer(first.nodeId, 'Home', form)
     await button('Run').waitFor()
     assert.deepEqual(await page.evaluate(() => window.pending), [])
-    assert.doesNotMatch(readFileSync(join(profile, 'canvases', 'Review', 'canvas.json'), 'utf8'), /private-|Obsolete/)
+    await button('Activity').click()
+    const activity = page.getByRole('complementary', { name: 'Activity' })
+    await activity.waitFor()
+    assert.equal(await answered(activity).count(), siblings.length)
+    const saved = readFileSync(join(profile, 'canvases', 'Review', 'canvas.json'), 'utf8')
+    assert.doesNotMatch(saved, /private-|Obsolete/)
+    // The fixture's final output echoes the page. The activity log must not.
+    assert.doesNotMatch(JSON.stringify(JSON.parse(saved).activity), /Home|About/)
   } finally {
     await app.close()
   }

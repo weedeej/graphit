@@ -1,5 +1,5 @@
-import type { MouseEventHandler, ReactNode } from 'react'
-import { Flag, RotateCcw, Trash2, X } from 'lucide-react'
+import { useId, useState, type MouseEventHandler, type ReactNode } from 'react'
+import { ChevronDown, Ellipsis, Flag, NotepadText, PanelTop, Play, RotateCcw, Trash2, X } from 'lucide-react'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { appRestartAfterEdit, setAppRestart } from './app-restart'
 import { AppRestartControl } from './app-restart-control'
@@ -10,6 +10,7 @@ import { ChildNeedsEditor } from './child-needs-editor'
 import { ComparisonButton } from './comparison-view'
 import { ContextEditor, contextForMentions } from './context-editor'
 import { GitButton } from './git-inspector'
+import { InspectorPopover } from './inspector-popover'
 import { useMentionPicker, type MentionSource } from './mention-picker'
 import { chooseModel } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
@@ -22,6 +23,7 @@ import type { Activity, Progress, Step } from './shared'
 import { UsageButton } from './usage-inspector'
 import type { Document, NodeProgress, Workspace } from './workspace'
 import { WriteScopeEditor } from './write-scope-editor'
+import './node-inspector.css'
 
 function Close({ onClick }: { onClick: () => void }) {
   return <button onClick={onClick} title="Close" aria-label="Close"><X /></button>
@@ -89,9 +91,30 @@ type InspectorProps = {
   retry?: () => void
 }
 
+function NodeActivity({ activity, children }: { activity: Activity[]; children: ReactNode }) {
+  const [expanded, setExpanded] = useState(true)
+  const id = useId()
+  return (
+    <section className="inspector-activity">
+      <h3>
+        <button type="button" aria-label="Toggle activity" aria-expanded={expanded} aria-controls={expanded ? id : undefined}
+          onClick={() => setExpanded(!expanded)}>
+          Activity <ChevronDown aria-hidden="true" />
+        </button>
+      </h3>
+      {expanded && (
+        <ActivityFeed id={id} activity={activity} className="activity-feed" role="log" aria-label="Activity" tabIndex={0}>
+          {children}
+        </ActivityFeed>
+      )}
+    </section>
+  )
+}
+
 export function Inspector({ doc, node, event, activity, locked, source, changeComposer,
   update, close, remove, review, questions, start, retry }: InspectorProps) {
-  const name = node.title.trim() || (node.id === startNodeId(doc.graph) ? 'Start Node' : 'Untitled node')
+  const isStart = node.id === startNodeId(doc.graph)
+  const name = node.title.trim() || (isStart ? 'Start Node' : 'Untitled node')
   const origin = source.canvasName(doc, source.workspace.documents) + ' · ' + name
   const latestAttempt = (canvas: Document) => canvas.usageAttempts?.findLast(attempt => attempt.nodeId === node.id)?.attemptId
   const attemptId = latestAttempt(doc)
@@ -136,61 +159,110 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
     ...options, draft: { text: node.instruction, mentions: node.mentions?.instruction ?? [] },
     update: draft => updateDraft('instruction', draft),
   })
-  return (
-    <aside className="node-inspector" aria-label="Node">
-      <div className="inspector-head">
-        {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
-        {!node.additionOf && !node.pending && <GitButton canvasId={doc.id} nodeId={node.id} />}
-        {!node.additionOf && !node.pending && <ComparisonButton projects={source.workspace.projects} projectId={doc.projectId} />}
-        {!node.additionOf && !node.pending && <UsageButton doc={doc} nodeId={node.id} />}
-        {!node.additionOf && <ContextEditor source={source} node={node} doc={doc} value={node.context}
-          disabled={locked || !!review} onChange={context => {
-            const updated = { ...node, context }
-            if (!context) delete updated.context
-            update(updated)
-          }} />}
-        {!node.additionOf && !node.pending && <WriteScopeEditor value={node.writeScope} disabled={locked}
-          onChange={writeScope => {
-            const updated = { ...node, writeScope }
-            if (!writeScope) delete updated.writeScope
-            update(updated)
-          }} />}
-        {!node.additionOf && !node.pending && <ModelSettingsButton projectId={source.projectId} value={node.modelSettings}
-          disabled={locked} onChange={settings => update(chooseModel(node, settings))} />}
-        {remove && <button onClick={remove} title="Delete node" aria-label="Delete node" disabled={locked} className="delete"><Trash2 /></button>}
-        <Close onClick={close} />
-      </div>
-      {node.additionOf ? (
-        <div className="output">{node.instruction}</div>
-      ) : (
+  const tools = (
+    <>
+      {!node.additionOf && !node.pending && <GitButton canvasId={doc.id} nodeId={node.id} />}
+      {!node.additionOf && !node.pending && <ComparisonButton projects={source.workspace.projects} projectId={doc.projectId} />}
+      {!node.additionOf && !node.pending && <UsageButton doc={doc} nodeId={node.id} />}
+      {!node.additionOf && <ContextEditor source={source} node={node} doc={doc} value={node.context}
+        disabled={locked || !!review} onChange={context => {
+          const updated = { ...node, context }
+          if (!context) delete updated.context
+          update(updated)
+        }} />}
+      {!node.additionOf && !node.pending && <WriteScopeEditor value={node.writeScope} disabled={locked}
+        onChange={writeScope => {
+          const updated = { ...node, writeScope }
+          if (!writeScope) delete updated.writeScope
+          update(updated)
+        }} />}
+      {!node.additionOf && !node.pending && <ModelSettingsButton projectId={source.projectId} value={node.modelSettings}
+        disabled={locked} onChange={settings => update(chooseModel(node, settings))} />}
+      {remove && <button onClick={remove} title="Delete node" aria-label="Delete node" disabled={locked} className="delete"><Trash2 /></button>}
+    </>
+  )
+  const live = !node.additionOf && (!!questions || event?.status === 'running')
+  const instructions = (
+    <>
+      {!live && !node.additionOf && (
         <>
           <label>Title
             <input autoFocus={!node.title && !node.instruction} placeholder="Untitled node" {...title.field} />
           </label>
           {title.list}
-          {questions}
+        </>
+      )}
+      {node.additionOf ? (
+        <div className="output">{node.instruction}</div>
+      ) : (
+        <>
           <label>Instructions
             <textarea aria-label="Instructions" placeholder="What should Codex do?" {...instruction.field} />
           </label>
           {instruction.list}
           {!node.pending && !node.rejected && <AppRestartControl step={node} run={doc.run} disabled={locked}
             onChange={checked => update(setAppRestart(node, checked))} />}
-          {node.resultEvidence && !node.context?.excludeEvidence && <EvidenceQuote evidence={node.resultEvidence} />}
-          <ChildNeedsEditor graph={doc.graph} node={node} locked={locked} update={update} />
-          {review ?? ((retry || start) && <div className="node-actions">
-            {retry && <button onClick={retry} disabled={locked} className="retry"><RotateCcw /> Retry node</button>}
-            {start && <button onClick={start} disabled={locked}><Flag /> Set as Start Node</button>}
-          </div>)}
         </>
       )}
+    </>
+  )
+  const evidence = node.resultEvidence && !node.context?.excludeEvidence && <EvidenceQuote evidence={node.resultEvidence} />
+  const details = (
+    <>
+      {evidence}
+      <ChildNeedsEditor graph={doc.graph} node={node} locked={locked} update={update} />
+      {review ?? ((retry || start) && <div className="node-actions">
+        {retry && <button onClick={retry} disabled={locked} className="retry"><RotateCcw /> Retry node</button>}
+        {start && <button onClick={start} disabled={locked}><Flag /> Set as Start Node</button>}
+      </div>)}
+    </>
+  )
+  const entries = activity.map(item => <ActivityEntry key={item.id} item={item} active={event?.status === 'running' && !questions}
+    followUp={{ projectId: doc.projectId, source: origin }} />)
+  if (live) {
+    const Icon = isStart ? name.toLowerCase() === 'start node' ? Play : NotepadText : PanelTop
+    const status = questions ? waitingLabel : 'Running'
+    return (
+      <aside className="node-inspector live" aria-label="Node">
+        <div className="inspector-head">
+          <span className="inspector-icon" aria-hidden="true"><Icon /></span>
+          <h2 aria-label={name}><textarea aria-label="Title" readOnly rows={1} value={name} /></h2>
+          {!!(evidence || node.needs?.length || review || retry || start) && (
+            <InspectorPopover label="More" icon={<Ellipsis />} className="inspector-details">
+              {details}
+            </InspectorPopover>
+          )}
+          <Close onClick={close} />
+        </div>
+        <div className="inspector-content">
+          <div className="inspector-instructions">{instructions}</div>
+          <section className={questions ? 'inspector-turn running waiting' : 'inspector-turn running'}>
+            <h3 aria-live="polite" aria-label={status}><Status event={event} waiting={!!questions} />{status}</h3>
+            {questions || (event && changeComposer && (
+              <ChatComposer {...source} excludeNodeId={node.id} steerId={event.steerId}
+                state={event.composer} change={state => changeComposer(event, state)} />
+            ))}
+            {event?.output && <div className="output">{event.output}</div>}
+          </section>
+          {activity.length > 0 && <NodeActivity activity={activity}>{entries}</NodeActivity>}
+        </div>
+        <div className="inspector-head inspector-tools">{tools}</div>
+      </aside>
+    )
+  }
+  return (
+    <aside className="node-inspector" aria-label="Node">
+      <div className="inspector-head">
+        {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
+        {tools}
+        <Close onClick={close} />
+      </div>
+      {instructions}
+      {!node.additionOf && details}
       {event && (
         <section aria-live="polite">
           <h3><Status event={event} waiting={!!questions} />{questions ? waitingLabel : event.status === 'failed' ? 'Error'
             : event.status === 'running' ? 'Running' : event.status === 'stopped' ? 'Stopped' : 'Output'}</h3>
-          {event.status === 'running' && changeComposer && !questions && (
-            <ChatComposer {...source} excludeNodeId={node.id} steerId={event.steerId}
-              state={event.composer} change={state => changeComposer(event, state)} />
-          )}
           {event.status !== 'running' && event.composer?.error && (
             <div className="output composer-error" role="alert">{event.composer.error}{'\n'}{event.composer.text}</div>
           )}
@@ -208,8 +280,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       {activity.length > 0 && (
         <section role="log">
           <h3>Activity</h3>
-          {activity.map(item => <ActivityEntry key={item.id} item={item} active={event?.status === 'running' && !questions}
-            followUp={{ projectId: doc.projectId, source: origin }} />)}
+          {entries}
         </section>
       )}
     </aside>

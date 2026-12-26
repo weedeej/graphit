@@ -1,6 +1,6 @@
 import { createResponder, type CodexAnswer, type CodexResponder } from './codex-request'
 import { canPinField, copiesSensitiveValue, looksSensitive } from './project-pins'
-import type { PromptRequest } from './shared'
+import type { PromptRequest, SteerTarget } from './shared'
 
 type Source = { canvasId: string } | { chatId: string }
 type Pending = { request: PromptRequest; input: boolean; finish: (answer: CodexAnswer | null) => void }
@@ -76,7 +76,7 @@ export class PromptRegistry {
     })
   }
 
-  answer(id: unknown, attemptId: unknown, answer: unknown, pins?: unknown) {
+  answer(id: unknown, attemptId: unknown, answer: unknown, pins?: unknown): SteerTarget | undefined {
     const current = typeof id === 'number' && this.pending.get(id)
     if (!current || current.request.attemptId !== attemptId) {
       if (pins !== undefined) throw new Error('This question is no longer active.')
@@ -99,5 +99,10 @@ export class PromptRegistry {
       this.saveChoices(current.request, entries)
     }
     current.finish(response)
+    // Activity needs only the destination. Keep questions and answers out of the log.
+    if (!current.input || response?.action !== 'send') return
+    const { prompt, chatId, canvasId, nodeId } = current.request
+    if (!prompt.fields?.some(({ id }) => Object.hasOwn(response.values, id) && response.values[id].trim())) return
+    return chatId === undefined ? { canvasId, nodeId } : { chatId }
   }
 }

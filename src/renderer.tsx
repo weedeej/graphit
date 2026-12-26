@@ -11,7 +11,7 @@ import './shell.css'
 import type { DesktopSession } from './background'
 import { Canvas, sameEdge, Status, waitingLabel, type Selection } from './canvas'
 import { CanvasCompletionAction } from './canvas-menu'
-import { CodexPromptForm } from './codex-dialog'
+import { CodexPromptForm, promptInput } from './codex-dialog'
 import { projectName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { progressAfterEdit, restoreCheckpointModels, runOrder, startNodeId } from './plan'
@@ -111,8 +111,15 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const resumable = !!progress.length && completed < order.length
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
   const waiting = (nodeId: string) => prompts.some(request => request.nodeId === nodeId)
-  const questions = (nodeId: string) => {
-    const requests = prompts.filter(request => request.nodeId === nodeId)
+  const questions = (nodeId: string, view: 'card' | 'inspector' = 'card') => {
+    let hasQuestion = false
+    const requests = prompts.filter(request => {
+      if (request.nodeId !== nodeId) return false
+      if (view === 'card' || !promptInput(request.prompt).question) return true
+      if (hasQuestion) return false
+      hasQuestion = true
+      return true
+    })
     return requests.length ? requests.map(request => (
       <CodexPromptForm key={request.attemptId + ':' + request.id} request={request}
         answerPrompt={workspace.answerPrompt} stop={() => workspace.stop(id)} stopping={stopping} />
@@ -331,7 +338,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
         />
         {selected && (
           <Inspector key={selected.id} doc={doc} node={selected} event={results.get(selected.id)} locked={locked || !!selected.pending}
-            questions={waiting(selected.id) && <div className="node-prompts">{questions(selected.id)}</div>}
+            questions={waiting(selected.id) && <div className="node-prompts">{questions(selected.id, 'inspector')}</div>}
             review={selected.pending || selected.rejected ? reviewActions(selected) : undefined}
             source={{ workspace, projectId: doc.projectId, canvasName }}
             changeComposer={busy && !stopping

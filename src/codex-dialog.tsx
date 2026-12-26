@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type ChangeEventHandler } from 'react'
 import { Pin, Square } from 'lucide-react'
 import { MessageField } from './chat-composer'
-import type { CodexField } from './codex-request'
+import type { CodexField, CodexPrompt } from './codex-request'
 import { PinOptions } from './pin-options'
 import { canPinField, looksSensitive } from './project-pins'
 import type { ChoicePin } from './shared'
@@ -100,6 +100,13 @@ function ChoiceField(props: PinProps) {
 
 type AnswerDraft = { text: string; choice?: number }
 
+export function promptInput({ fields = [], actions }: CodexPrompt) {
+  const userInput = actions.find(action => action.id === 'send')
+  const question = userInput?.primary && fields.length === 1 &&
+    (fields[0].type === 'text' || fields[0].type === 'select') ? fields[0] : undefined
+  return { userInput, question }
+}
+
 function Question({ field, draft, change, disabled, answered }: {
   field: CodexField
   draft: AnswerDraft
@@ -171,9 +178,7 @@ export function CodexPromptForm({ request, answerPrompt, stop, stopping }: Promp
   const [error, setError] = useState('')
   const [pins, setPins] = useState<(ChoicePin | undefined)[]>(() => Array(fields.length))
   const [draft, setDraft] = useState<AnswerDraft>({ text: '' })
-  const userInput = actions.find(action => action.id === 'send')
-  const question = userInput?.primary && fields.length === 1 &&
-    (fields[0].type === 'text' || fields[0].type === 'select') ? fields[0] : undefined
+  const { userInput, question } = promptInput(request.prompt)
   const value = draft.choice === undefined ? draft.text.trim() : question?.options?.[draft.choice]?.value ?? ''
   const answered = !!value.trim()
   // PromptRegistry only pins restricted choices whose submitted value is a visible label.

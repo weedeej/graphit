@@ -187,8 +187,9 @@ export class LiveCanvases {
           return {
             nodeId: id, title, additionOf, status,
             output: result?.output, canSteer: !!turn && !isSelf(id),
-            // Incoming guidance is private to the receiving node and its local log.
-            activity: turn ? activity.slice(turn.activityStart).filter(item => item.nodeId === id && item.kind !== 'steer')
+            // Guidance and prompt replies stay in the receiving node's local log.
+            activity: turn ? activity.slice(turn.activityStart)
+              .filter(item => item.nodeId === id && (item.kind === 'commentary' || item.kind === 'tool'))
               .map(({ kind, text, status }) => ({ kind, text, status })) : [],
           }
         }),

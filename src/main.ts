@@ -292,7 +292,13 @@ function startDesktop() {
     pendingPrompts = requests
     send('prompt', requests)
   }, (request, entries) => pinSources.pinChoices(store, request, entries))
-  handle('answer-prompt', (id, attemptId, answer, pins) => prompts.answer(id, attemptId, answer, pins))
+  handle('answer-prompt', (id, attemptId, answer, pins) => {
+    const target = prompts.answer(id, attemptId, answer, pins)
+    if (!target) return
+    const event = { id: randomUUID(), kind: 'prompt-reply' as const, text: '' }
+    if ('chatId' in target) chatProgress(target.chatId, event)
+    else recordActivity(target.canvasId, { ...event, nodeId: target.nodeId })
+  })
   function recordActivity(canvasId: string, event: Activity, dispatchId = runs.get(canvasId)?.dispatchId) {
     if (!dispatchId || !store.isActive(canvasId, dispatchId)) return
     const item = store.activity(canvasId, event, dispatchId)

@@ -49,6 +49,7 @@ function editedPathCount(paths: Activity['editedPaths']) {
 
 export function ActivityEntry({ item, active, followUp }: ActivityEntryProps) {
   if (item.kind === 'commentary') return <div className="output commentary"><AgentReply text={item.text} /></div>
+  if (item.kind === 'prompt-reply') return <div className="output steer user"><strong>You answered</strong></div>
   if (item.kind === 'steer') return (
     <div className={item.sender ? 'output steer' : 'output steer user'}>
       <strong>{item.sender ? 'Message from ' + item.sender : 'You steered'}</strong>

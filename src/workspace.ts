@@ -3,7 +3,7 @@ import type { DesktopSession } from './background'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
 import type { CodexAnswer } from './codex-request'
-import { chooseCanvasModel, lastModelSettings, withModelPreferences, withoutProviderPreferences } from './model-preferences'
+import { chooseCanvasModel, withModelPreferences, withoutProviderPreferences } from './model-preferences'
 import { activityAfterEdit, interruptProgress, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
   hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, type CanvasDoc, type CanvasGroupState,
@@ -199,8 +199,8 @@ export function useWorkspace(initial: DesktopSession) {
       // Review reads the saved graph. Retry any unsaved edits before replacing the local copy.
       await saveGraph(doc)
       warn('')
-      const canvas = await window.graphit.reviewCanvas(id, decision, nodeId, lastModelSettings(doc.projectId))
-      // Keep field edits undoable without rolling back a decision or its initial model settings.
+      const canvas = await window.graphit.reviewCanvas(id, decision, nodeId)
+      // Keep field and canvas edits undoable without rolling back a review decision.
       const reviewed = new Map(canvas.graph.nodes.filter(node => !node.pending).map(node => [node.id, node]))
       function keepDecision(graph: Graph): Graph {
         const nodes = graph.nodes.map(node => {

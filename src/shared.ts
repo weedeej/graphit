@@ -307,7 +307,7 @@ export interface Graphit {
   setCanvasCompleted(id: string, completed: boolean): Promise<void>
   setAutoCompleteDays(days?: number): Promise<void>
   onCanvasCompletion(callback: (ids: string[], completed: boolean, lastInteractedAt?: number) => void): () => void
-  reviewCanvas(id: string, decision: 'accept' | 'reject', nodeId?: string, settings?: ModelSettings): Promise<CanvasDoc>
+  reviewCanvas(id: string, decision: 'accept' | 'reject', nodeId?: string): Promise<CanvasDoc>
   setTabs(tabs: string[], activeId: string): Promise<void>
   interact?(canvasId: string): Promise<void>
   setCanvasGroups(canvasId: string, groups: CanvasGroupState[]): Promise<void>

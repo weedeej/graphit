@@ -29,8 +29,7 @@ function setup(t: TestContext) {
   return { store, open, id, graph, results }
 }
 
-test('workspace model edits, Undo, Redo and Reset keep results and determine the next canvas choice', async t => {
-  const { store, open, id, graph, results } = setup(t)
+async function workspace(t: TestContext, store: LibraryStore) {
   const browser = await chromium.launch()
   t.after(() => browser.close())
   const page = await browser.newPage()
@@ -38,6 +37,7 @@ test('workspace model edits, Undo, Redo and Reset keep results and determine the
   await page.goto('https://graphit.test/')
   const save: Graphit['save'] = async (graph, id, groups) => store.edit(id, graph, groups)
   await page.exposeFunction('save', save)
+  await page.exposeFunction('reviewCanvas', store.reviewCanvas.bind(store))
   await page.exposeFunction('newCanvas', store.newCanvasForProject.bind(store))
   await page.exposeFunction('setTabs', store.setTabs.bind(store))
   await page.evaluate(data => { Object.assign(window, data) }, { initial: store.data, choice })
@@ -49,7 +49,7 @@ test('workspace model edits, Undo, Redo and Reset keep results and determine the
       contents: `
         import { createRoot } from 'react-dom/client'
         import { useWorkspace } from './workspace'
-        window.graphit = { save, newCanvas, setTabs, onProgress: () => () => {} }
+        window.graphit = { save, reviewCanvas, newCanvas, setTabs, onProgress: () => () => {} }
         localStorage.setItem('graphit.modelSettings.' + initial.projects[0].id, JSON.stringify({ model: 'unrelated' }))
         function Host() {
           const app = useWorkspace(initial)
@@ -61,6 +61,9 @@ test('workspace model edits, Undo, Redo and Reset keep results and determine the
             <button onClick={() => app.travel(doc, true)}>Undo</button>
             <button onClick={() => app.travel(doc, false)}>Redo</button>
             <button onClick={() => app.choose(doc.projectId)}>New</button>
+            <button onClick={() => app.review(doc, 'reject', doc.graph.startId)}>Reject start</button>
+            <button onClick={() => app.review(doc, 'accept', doc.graph.startId)}>Accept start</button>
+            <button onClick={() => app.review(doc, 'accept')}>Accept remaining</button>
             <output>{JSON.stringify({ graph: doc.graph, progress: doc.progress })}</output>
             {app.error && <div role="alert">{app.error}</div>}
           </>
@@ -72,6 +75,12 @@ test('workspace model edits, Undo, Redo and Reset keep results and determine the
   await page.addScriptTag({ content: outputFiles[0].text })
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   const current = async () => JSON.parse(await page.locator('output').innerText())
+  return { page, click, current }
+}
+
+test('workspace model edits, Undo, Redo and Reset keep results and determine the next canvas choice', async t => {
+  const { store, open, id, graph, results } = setup(t)
+  const { page, click, current } = await workspace(t, store)
   const changed = chooseCanvasModel(graph, choice)
   async function check(action: string, expected: Graph) {
     await click(action)
@@ -95,6 +104,40 @@ test('workspace model edits, Undo, Redo and Reset keep results and determine the
   await t.waitFor(async () => assert.deepEqual((await current()).graph, created))
   assert.deepEqual(created.modelSettings, choice)
   assert.deepEqual(resolveModelSettings({ kind: 'node', graph: created, node: created.nodes[0] }), choice)
+})
+
+test('Undo and Redo preserve individual and whole proposal decisions without reviving a browser model', async t => {
+  const { store, open } = setup(t)
+  const { id } = store.proposeCanvas(store.data.projects[0].id, {
+    title: 'Proposed', nodes: [
+      { id: 'plan', title: 'Plan', instruction: 'Prepare a plan.' },
+      { id: 'review', title: 'Review', instruction: 'Check the plan.' },
+    ], edges: [{ source: 'plan', target: 'review' }],
+  })
+  store.setTabs(store.data.tabs, id)
+  const { click, current } = await workspace(t, store)
+  const preferences = { agentNode: { model: 'agent' } }
+  async function check(action: string, decisions: string[], expected?: typeof choice) {
+    await click(action)
+    await t.waitFor(async () => {
+      const graph: Graph = (await current()).graph
+      assert.deepEqual(graph.nodes.map(node => node.pending ? 'pending' : node.rejected ? 'rejected' : 'accepted'), decisions)
+      assert.deepEqual(graph.modelSettings, expected)
+      assert.deepEqual(store.canvas(id).graph, graph)
+    })
+    const graph = store.canvas(id).graph
+    for (const node of graph.nodes) {
+      assert.deepEqual(resolveModelSettings({ kind: 'node', graph, node }), expected)
+      assert.deepEqual(resolveModelSettings({ kind: 'node', graph, node, preferences }), preferences.agentNode)
+    }
+  }
+  await check('Choose', ['pending', 'pending'], choice)
+  await check('Reject start', ['rejected', 'pending'], choice)
+  await check('Accept remaining', ['rejected', 'accepted'], choice)
+  await check('Undo', ['rejected', 'accepted'])
+  await check('Accept start', ['accepted', 'accepted'])
+  await check('Redo', ['accepted', 'accepted'], choice)
+  assert.deepEqual(open().canvas(id).graph, (await current()).graph)
 })
 
 test('a direct node Reset still invalidates that branch even after restoring an old inherited copy', t => {

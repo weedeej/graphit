@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
+import { chooseCanvasModel, chooseModel, resolveModelSettings } from '../src/model-preferences'
 import { example } from '../src/shared'
 
 function setup(t: TestContext) {
@@ -456,6 +457,12 @@ const proposal = {
   edges: [{ source: 'list', target: 'docs' }, { source: 'list', target: 'code' }],
 }
 
+function nodeChoices(store: LibraryStore, id: string) {
+  const { graph, projectId } = store.canvas(id)
+  const preferences = store.project(projectId).modelPreferences
+  return graph.nodes.map(node => resolveModelSettings({ kind: 'node', graph, node, preferences }))
+}
+
 test('canvas proposal uses its project, local references and a background tab across restart', t => {
   const { a, b, open } = setup(t)
   const store = open()
@@ -487,6 +494,7 @@ test('canvas proposal rejects malformed, disconnected or unauthorized input with
     { title: ' ' }, { projectId }, { nodes: [] }, { nodes: [...nodes, nodes[0]] },
     { nodes: [{ ...nodes[0], instruction: ' ' }, ...nodes.slice(1)] },
     { nodes: [{ ...nodes[0], pending: false }, ...nodes.slice(1)] },
+    { nodes: [{ ...nodes[0], agentCreated: true }, ...nodes.slice(1)] },
     { nodes: [{ ...nodes[0], modelSettings: { model: 'other' } }, ...nodes.slice(1)] },
     { edges: [] }, { edges: [...edges, edges[0]] },
     { edges: [...edges, { source: 'code', target: 'list' }] },
@@ -496,21 +504,26 @@ test('canvas proposal rejects malformed, disconnected or unauthorized input with
   assert.deepEqual(open().data, original)
 })
 
-test('canvas proposal requires review, keeps individual decisions and applies project settings on transition', t => {
+test('canvas proposal keeps individual decisions and explicit model choices through review and reconsideration', t => {
   const { open } = setup(t)
   const store = open()
-  const { id, graph } = store.proposeCanvas(store.data.projects[0].id, proposal)
+  const projectId = store.data.projects[0].id
+  const agent = { provider: 'local', model: 'agent' }
+  store.setModelPreference(projectId, 'agentNode', agent)
+  const { id, graph } = store.proposeCanvas(projectId, proposal)
   const [docs, list, code] = graph.nodes
   assert.throws(() => store.reviewCanvas(id, 'run'))
   assert.throws(() => store.reviewCanvas(id, 'accept', null))
   assert.throws(() => store.reviewCanvas(id, 'accept', 'missing'))
   assert.throws(() => store.edit(id, example))
   assert.throws(() => store.edit(store.data.activeId, graph))
-  store.reviewCanvas(id, 'reject', docs.id, { model: 'first' })
-  store.reviewCanvas(id, 'accept', list.id, { model: 'second' })
+  store.reviewCanvas(id, 'reject', docs.id)
+  store.reviewCanvas(id, 'accept', list.id)
+  assert.deepEqual(nodeChoices(store, id), [agent, agent, agent])
   assert.throws(() => store.reviewCanvas(id, 'reject', list.id))
   const edited = structuredClone(store.canvas(id).graph)
   edited.nodes[0].title = 'Review docs'
+  edited.nodes[0].modelSettings = {}
   edited.nodes[1].instruction = 'List files by extension.'
   edited.nodes[1].modelSettings = { model: 'chosen' }
   store.edit(id, edited)
@@ -521,23 +534,70 @@ test('canvas proposal requires review, keeps individual decisions and applies pr
   assert.throws(() => store.edit(id, replaced))
   const restored = open()
   assert.throws(() => restored.begin(id, 'run'), /pending/i)
-  const approved = restored.reviewCanvas(id, 'accept', undefined, { model: 'last' })
+  const approved = restored.reviewCanvas(id, 'accept')
   assert.deepEqual(approved.graph.edges, graph.edges)
   assert.equal(approved.graph.startId, list.id)
   assert.deepEqual(approved.graph.nodes.map(n => n.id), [docs.id, list.id, code.id])
   assert.ok(approved.graph.nodes.every(node => !node.pending))
   assert.equal(approved.graph.nodes[0].title, 'Review docs')
   assert.equal(approved.graph.nodes[1].instruction, 'List files by extension.')
-  assert.deepEqual(approved.graph.nodes.map(n => n.modelSettings?.model), ['first', 'chosen', 'last'])
+  assert.deepEqual(nodeChoices(restored, id), [{}, { model: 'chosen' }, agent])
   assert.deepEqual(approved.graph.nodes.filter(n => n.rejected).map(n => n.id), [docs.id])
   assert.throws(() => restored.edit(id, { ...graph, nodes: graph.nodes.map(({ pending, ...node }) => node) }))
   restored.begin(id, 'run')
   restored.checkpoint(id, { nodeId: list.id, status: 'completed', output: 'Listed' })
-  const reconsidered = restored.reviewCanvas(id, 'accept', docs.id, { model: 'another' })
-  assert.equal(reconsidered.graph.nodes[0].modelSettings?.model, 'first')
+  const reconsidered = restored.reviewCanvas(id, 'accept', docs.id)
+  assert.deepEqual(nodeChoices(open(), id), [{}, { model: 'chosen' }, agent])
   assert.ok(!reconsidered.graph.nodes.some(node => node.rejected))
   assert.equal(reconsidered.progress[0].output, 'Listed')
   assert.deepEqual(open().canvas(id), reconsidered)
+})
+
+test('canvas proposal acceptance keeps Start and tasks linked to the saved canvas and current agent default', t => {
+  const { open } = setup(t)
+  const store = open()
+  const projectId = store.data.projects[0].id
+  const first = { model: 'first', effort: 'high' }
+  const second = { model: 'second' }
+  const agent = { provider: 'custom', model: 'agent' }
+  store.setModelPreference(projectId, 'lastCanvas', first)
+  const { id } = store.proposeCanvas(projectId, proposal)
+  store.setModelPreference(projectId, 'lastCanvas', { model: 'unrelated' })
+  const { graph } = store.reviewCanvas(id, 'accept')
+  assert.deepEqual(nodeChoices(open(), id), [first, first, first])
+  const pinned = chooseModel(graph.nodes[0], first)
+  store.edit(id, chooseCanvasModel({ ...graph, nodes: graph.nodes.with(0, pinned) }, second))
+  assert.deepEqual(nodeChoices(open(), id), [first, second, second])
+  store.setModelPreference(projectId, 'agentNode', agent)
+  assert.deepEqual(nodeChoices(open(), id), [first, agent, agent])
+  store.setModelPreference(projectId, 'agentNode', {})
+  assert.deepEqual(nodeChoices(open(), id), [first, {}, {}])
+  store.setModelPreference(projectId, 'agentNode')
+  assert.deepEqual(nodeChoices(open(), id), [first, second, second])
+})
+
+test('older canvas proposals recover only identifiable agent tasks and keep explicit provider changes', t => {
+  const { profile, open } = setup(t)
+  const store = open()
+  const { id, projectId, graph } = structuredClone(store.canvas(store.data.activeId))
+  const [, pending, rejected, chosen] = graph.nodes
+  pending.pending = true
+  rejected.rejected = chosen.rejected = true
+  rejected.modelSettings = rejected.inheritedModelSettings = { model: 'old' }
+  chosen.inheritedModelSettings = { model: 'old' }
+  const explicit = { provider: 'custom', model: 'chosen' }
+  chosen.modelSettings = explicit
+  const agent = { model: 'agent' }
+  store.setModelPreference(projectId, 'agentNode', agent)
+  writeFileSync(join(profile, 'canvases', id, 'canvas.json'), JSON.stringify({ ...store.canvas(id), graph }))
+  const restored = open()
+  assert.deepEqual(nodeChoices(restored, id), [undefined, agent, agent, explicit])
+  restored.reviewCanvas(id, 'accept')
+  restored.reviewCanvas(id, 'accept', rejected.id)
+  restored.reviewCanvas(id, 'accept', chosen.id)
+  assert.deepEqual(nodeChoices(open(), id), [undefined, agent, agent, explicit])
+  restored.setModelPreference(projectId, 'agentNode')
+  assert.deepEqual(nodeChoices(open(), id), [undefined, undefined, undefined, explicit])
 })
 
 test('canvas proposal acceptance preserves prior results across reopen and waits for Resume', t => {

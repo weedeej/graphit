@@ -298,11 +298,10 @@ function startDesktop() {
     return previews.open(store.projectFolder(projectId), source, { html })
   })
   handle('close-browser-preview', url => previews.close(url))
-  handle('review-canvas', (id, decision, nodeId, settings) => {
-    if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
+  handle('review-canvas', (id, decision, nodeId) => {
     const canvas = store.canvas(id)
     if (runs.has(canvas.id)) throw new Error('Wait for this canvas to finish running before editing it.')
-    return store.reviewCanvas(canvas.id, decision, nodeId, settings)
+    return store.reviewCanvas(canvas.id, decision, nodeId)
   })
   handle('set-tabs', (tabs, activeId) => store.setTabs(tabs, activeId))
   handle('set-canvas-completed', (id, completed) => {

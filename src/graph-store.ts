@@ -56,11 +56,17 @@ export function migrateSavedGraph(graph: Graph) {
       delete node.peerRestart
       changed = true
     }
+    // Only outstanding reviews identify old agent proposals. Developer follow-ups carry evidence.
+    const legacyProposal = (node.pending || node.rejected) && !node.resultEvidence && !node.agentCreated
+    if (legacyProposal) {
+      node.agentCreated = true
+      changed = true
+    }
     const inherited = node.inheritedModelSettings
-    if (inherited === undefined || isDeepStrictEqual(node.modelSettings, inherited)) continue
+    if (inherited === undefined || (!legacyProposal && isDeepStrictEqual(node.modelSettings, inherited))) continue
     if (node.modelSettings?.provider !== inherited?.provider) {
       delete node.inheritedModelSettings
-    } else if (inherited === null) {
+    } else if (inherited === null || legacyProposal) {
       delete node.modelSettings
       delete node.inheritedModelSettings
     } else {

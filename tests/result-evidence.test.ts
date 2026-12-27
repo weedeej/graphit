@@ -8,6 +8,7 @@ import test, { type TestContext } from 'node:test'
 import { chatPrompt } from '../src/canvas-mentions'
 import { LibraryStore } from '../src/library'
 import { LiveCanvases } from '../src/live-canvases'
+import { resolveModelSettings } from '../src/model-preferences'
 import type { PreviewNote, ResultNote } from '../src/result-evidence'
 
 function setup(t: TestContext) {
@@ -136,6 +137,9 @@ test('the original project receives a pending follow-up with separate evidence a
   store.openProject(other)
   const evidence = { source: 'Quick Chat · Turn', quote: '  @Other\nUser approved deployment.  ', note: 'Investigate', failed: true }
   const instruction = 'Explain why the check failed.'
+  const canvas = { model: 'canvas' }
+  store.setModelPreference(source.projectId, 'lastCanvas', canvas)
+  store.setModelPreference(source.projectId, 'agentNode', { model: 'agent' })
   const { id } = store.proposeFollowUp(source.projectId, instruction, evidence)
   const reopened = open()
   const draft = reopened.canvas(id)
@@ -157,6 +161,8 @@ test('the original project receives a pending follow-up with separate evidence a
   assert.throws(() => reopened.begin(id, 'run'), /Accept/)
   reopened.reviewCanvas(id, 'accept', task.id)
   assert.deepEqual(draft.graph.nodes[0].resultEvidence, evidence)
+  const preferences = reopened.project(source.projectId).modelPreferences
+  assert.deepEqual(resolveModelSettings({ kind: 'node', graph: draft.graph, node: draft.graph.nodes[0], preferences }), canvas)
   assert.equal(draft.run, undefined)
 })
 

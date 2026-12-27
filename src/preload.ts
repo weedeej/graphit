@@ -52,7 +52,7 @@ const graphit: Graphit = {
     ipcRenderer.on('canvas-completion', receive)
     return () => ipcRenderer.removeListener('canvas-completion', receive)
   },
-  reviewCanvas: (id, decision, nodeId, settings) => invoke('review-canvas', id, decision, nodeId, settings),
+  reviewCanvas: (id, decision, nodeId) => invoke('review-canvas', id, decision, nodeId),
   setTabs: (tabs, activeId) => invoke('set-tabs', tabs, activeId),
   interact: canvasId => invoke('interact', canvasId),
   setCanvasGroups: (canvasId, groups) => invoke('set-canvas-groups', canvasId, groups),

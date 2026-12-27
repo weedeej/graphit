@@ -69,7 +69,7 @@ function createCanvas(projectId: string, graph?: Graph): CanvasDoc {
 function resultProposal(projectId: string, instruction: unknown, evidence: unknown, branch?: string) {
   if (!validResultEvidence(evidence)) throw new Error('Invalid result evidence.')
   const title = branch ?? (evidence.failed ? 'Follow up on failed check' : 'Follow-up')
-  const graph = proposedGraph({ title, nodes: [{ id: 'follow-up', title, instruction }], edges: [] })
+  const graph = proposedGraph({ title, nodes: [{ id: 'follow-up', title, instruction }], edges: [] }, 'developer')
   // Only developer actions can attach evidence. Agent proposals still use the closed schema.
   graph.nodes[0].resultEvidence = evidence
   return createCanvas(projectId, graph)
@@ -569,9 +569,9 @@ export class LibraryStore {
     return canvas
   }
 
-  reviewCanvas(id: string, decision: unknown, nodeId?: unknown, settings?: ModelSettings): CanvasDoc {
+  reviewCanvas(id: string, decision: unknown, nodeId?: unknown): CanvasDoc {
     const canvas = this.canvas(id)
-    this.updateGraph(canvas, reviewedGraph(canvas.graph, decision, nodeId, settings))
+    this.updateGraph(canvas, reviewedGraph(canvas.graph, decision, nodeId))
     return canvas
   }
 

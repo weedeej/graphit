@@ -9,6 +9,7 @@ import './model-settings.css'
 export type ModelSettingsProps = {
   projectId: string
   value?: ModelSettings
+  inherited?: boolean
   onChange: (value: ModelSettings | undefined) => void
   disabled?: boolean
 }
@@ -114,7 +115,7 @@ function useModelCatalog(projectId: string, provider: string | undefined, list: 
 
 type PickerProps = ModelSettingsProps & { heading?: string; inheritCanvas?: boolean; providers?: Provider[] }
 
-function SettingsPanel({ projectId, value, onChange, disabled, heading, inheritCanvas, providers: saved }: PickerProps) {
+function SettingsPanel({ projectId, value, inherited, onChange, disabled, heading, inheritCanvas, providers: saved }: PickerProps) {
   const panel = useRef<HTMLDivElement>(null)
   const providerField = useRef<HTMLSelectElement>(null)
   const namedField = useRef<HTMLInputElement>(null)
@@ -158,8 +159,9 @@ function SettingsPanel({ projectId, value, onChange, disabled, heading, inheritC
     <div ref={panel} className="model-settings">
       <div className="model-settings-head">
         {heading ? <h4>{heading}</h4> : <strong>Model settings</strong>}
-        <button type="button" disabled={disabled || (!value && !draft)} onClick={() => {
-          update()
+        <button type="button" disabled={disabled || (!draft && (!value || inherited))} onClick={() => {
+          if (inherited) setDraft(undefined)
+          else update()
           if (heading) providerField.current?.focus()
         }}>Reset</button>
       </div>

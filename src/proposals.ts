@@ -2,9 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { checkChildNeeds, validChildNeeds } from './child-needs'
 import { arrangeGraph } from './layout'
-import { inheritedSelection } from './model-preferences'
 import { graphOrder } from './plan'
-import { hasPending, type Graph, type ModelSettings, type Step } from './shared'
+import { hasPending, type Graph, type Step } from './shared'
 
 function fields(value: unknown, required: string[], optional: string[] = []) {
   if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype ||
@@ -28,7 +27,7 @@ function proposedNeeds(value: unknown) {
   }))
 }
 
-export function proposedGraph(input: unknown): Graph {
+export function proposedGraph(input: unknown, source: 'agent' | 'developer' = 'agent'): Graph {
   const { title, nodes, edges } = fields(input, ['title', 'nodes', 'edges'])
   if (!Array.isArray(nodes) || !nodes.length || !Array.isArray(edges)) {
     throw new Error('Provide the proposed nodes and connections.')
@@ -41,6 +40,7 @@ export function proposedGraph(input: unknown): Graph {
       return {
         id: text(node.id), title: text(node.title), instruction: text(node.instruction),
         ...(Object.hasOwn(node, 'needs') && { needs: proposedNeeds(node.needs) }),
+        ...(source === 'agent' && { agentCreated: true }),
         x: 0, y: 0, pending: true,
       }
     }),
@@ -68,7 +68,7 @@ export function proposedGraph(input: unknown): Graph {
   })
 }
 
-export function reviewedGraph(graph: Graph, decision: unknown, nodeId?: unknown, settings?: ModelSettings): Graph {
+export function reviewedGraph(graph: Graph, decision: unknown, nodeId?: unknown): Graph {
   if (decision !== 'accept' && decision !== 'reject') throw new Error('Invalid review decision.')
   if (nodeId !== undefined && (typeof nodeId !== 'string' || !nodeId.trim())) throw new Error('Invalid node ID.')
   let changed = false
@@ -78,7 +78,6 @@ export function reviewedGraph(graph: Graph, decision: unknown, nodeId?: unknown,
     if (!node.pending && !(nodeId !== undefined && node.rejected && decision === 'accept')) return node
     changed = true
     const { pending, rejected, ...task } = node
-    if (pending) Object.assign(task, inheritedSelection(settings))
     return decision === 'reject' ? { ...task, rejected: true } : task
   })
   if (!changed) throw new Error('No matching nodes to review.')

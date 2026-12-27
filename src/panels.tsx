@@ -10,7 +10,7 @@ import { ContextEditor, contextForMentions } from './context-editor'
 import { GitButton } from './git-inspector'
 import { InspectorPopover } from './inspector-popover'
 import { useMentionPicker, type MentionSource } from './mention-picker'
-import { chooseModel } from './model-preferences'
+import { chooseModel, resolveModelSettings } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { PinResultButton } from './pin-editor'
 import { startNodeId } from './plan'
@@ -169,6 +169,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
     ...options, draft: { text: node.instruction, mentions: node.mentions?.instruction ?? [] },
     update: draft => updateDraft('instruction', draft),
   })
+  const preferences = source.workspace.projects.find(project => project.id === doc.projectId)?.modelPreferences
   const tools = (
     <>
       {!node.additionOf && !node.pending && <GitButton canvasId={doc.id} nodeId={node.id} />}
@@ -180,7 +181,9 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
           if (!context) delete updated.context
           update(updated)
         }} />}
-      {!node.additionOf && !node.pending && <ModelSettingsButton projectId={source.projectId} value={node.modelSettings}
+      {!node.additionOf && !node.pending && <ModelSettingsButton projectId={doc.projectId}
+        value={resolveModelSettings({ kind: 'node', graph: doc.graph, node, preferences })}
+        inherited={node.modelSettings === undefined}
         disabled={locked} onChange={settings => update(chooseModel(node, settings))} />}
       {remove && <button onClick={remove} title="Delete node" aria-label="Delete node" disabled={locked} className="delete"><Trash2 /></button>}
     </>

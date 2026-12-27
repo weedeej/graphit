@@ -19,7 +19,7 @@ import { ComparisonButton } from './comparison-view'
 import { ContextEditor, contextForMentions } from './context-editor'
 import { GitButton } from './git-inspector'
 import { interactionTime, minute } from './interaction-time'
-import { lastModelSettings } from './model-preferences'
+import { followModelSettings, lastModelSettings } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { RestartBadge } from './node-restart-indicator'
 import { PinResultButton, ProjectPinsButton } from './pin-editor'
@@ -135,7 +135,8 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   const [closing, setClosing] = useState(false)
   const [composer, setComposer] = useState<ComposerState>({ text: '', mentions: [] })
   const [restartApp, setRestartApp] = useState<boolean>()
-  const [settings, setSettings] = useState(() => restored ? restored.settings : lastModelSettings(project.id))
+  const [settings, setSettings] = useState(() => lastModelSettings(project.id, restored))
+  useLayoutEffect(() => followModelSettings(project.id, { id, update: setSettings }), [project.id, id])
   const [submitted, setSubmitted] = useState(restored?.submitted)
   const retryOnFailure = useRef(restored?.turns.at(-1)?.status === 'waiting')
   const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
@@ -259,8 +260,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
       const reply = await window.graphit.sendChat(id, project.id, draft.text, settings, draft.mentions, context, restartApp)
       finish(index, 'completed', reply)
     } catch (e) {
-      const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)
-      finish(index, 'error', reply)
+      finish(index, 'error', message(e))
     }
   }
 

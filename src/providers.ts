@@ -16,7 +16,7 @@ export type ResolveProvider = (id: string) => {
   name: string; baseUrl: string; model?: string; apiKey?: string; headers?: Record<string, string>
 }
 
-// A fresh thread must not send earlier work to a changed endpoint or account.
+// An automatic handoff must keep the initiating turn's endpoint and account.
 export function boundProvider(resolve?: ResolveProvider): ResolveProvider | undefined {
   if (!resolve) return
   let initial: { id: string; provider: ReturnType<ResolveProvider> } | undefined
@@ -24,7 +24,7 @@ export function boundProvider(resolve?: ResolveProvider): ResolveProvider | unde
     const provider = resolve(id)
     initial ??= { id, provider }
     if (id !== initial.id || !isDeepStrictEqual(initial.provider, provider)) {
-      throw new Error('Provider settings changed. Start a new task or Quick Chat to use the updated provider.')
+      throw new Error('Provider settings changed during the task. Review the provider and try again.')
     }
     return provider
   }

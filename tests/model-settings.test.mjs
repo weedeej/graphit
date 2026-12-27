@@ -1,6 +1,8 @@
-// After npm run build, run node tests/model-settings.test.mjs with Playwright Chromium installed.
+// Run node tests/model-settings.test.mjs against dist or GRAPHIT_TEST_DIST.
 import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright-core'
 import { installCanvas } from './canvas-bridge.mjs'
 
@@ -33,8 +35,7 @@ async function editor(t) {
     ],
     edges: [{ source: 'draft', target: 'review' }],
   })
-  await page.goto(new URL('../dist/index.html', import.meta.url).href)
-  await page.evaluate(catalog => {
+  await page.addInitScript(catalog => {
     window.graphit.listProviders = async () => []
     window.graphit.codexStatus = async () => ({ installed: true, signedIn: true })
     window.graphit.listModels = async projectId => {
@@ -49,6 +50,7 @@ async function editor(t) {
       return 'Received ' + message
     }
   }, catalog)
+  await page.goto(pathToFileURL(resolve(process.env.GRAPHIT_TEST_DIST || 'dist', 'index.html')).href)
   const button = name => page.getByRole('button', { name, exact: true })
   const popover = page.getByRole('dialog', { name: 'Model settings' })
   const field = name => popover.getByRole('combobox', { name, exact: true })
@@ -198,6 +200,114 @@ test('Quick Chat keeps settings after minimizing and reuses them in the next cha
   await input.press('Enter')
   await page.getByRole('log').getByText('Received Fresh').waitFor()
   assert.deepEqual(await page.evaluate(() => window.sent), settings)
+})
+
+test('an open Quick Chat follows project choices without replacing drafts, history or explicit node settings', async t => {
+  const { page, button, field, configure, saved } = await editor(t)
+  const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
+  await page.evaluate(provider => {
+    window.graphit.listProviders = async () => [{ id: provider, name: 'Local' }]
+  }, provider)
+  await button('Quick Chat for Example').click()
+  const input = page.getByRole('textbox', { name: 'Message' })
+  const log = page.getByRole('log')
+  await input.fill('First')
+  await input.press('Enter')
+  await log.getByText('Received First').waitFor()
+  await input.fill('Follow-up')
+  await button('Minimize chat').click()
+  await button('Draft').click()
+  await button('Model settings').click()
+  await field('Provider').selectOption(provider)
+  await field('Model').selectOption('advanced')
+  await page.keyboard.press('Escape')
+  await button('Close').click()
+  await button('Chat for Example').click()
+  await button('Model settings').click()
+  assert.equal(await field('Provider').inputValue(), provider)
+  assert.equal(await field('Model').inputValue(), 'advanced')
+  await page.keyboard.press('Escape')
+  assert.equal(await input.inputValue(), 'Follow-up')
+  await input.press('Enter')
+  await log.getByText('Received Follow-up').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent), { provider, model: 'advanced' })
+  await input.fill('Back')
+  await button('Model settings').click()
+  await field('Provider').selectOption('')
+  await page.keyboard.press('Escape')
+  await configure()
+  assert.equal(await input.inputValue(), 'Back')
+  await input.press('Enter')
+  await log.getByText('Received Back').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent), settings)
+  assert.deepEqual(await saved('draft'), { provider, model: 'advanced' })
+  assert.ok(await log.getByText('Received First').isVisible())
+})
+
+test('a failed provider switch keeps the draft for retry in the same Quick Chat', async t => {
+  const { page, button, field } = await editor(t)
+  const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
+  const reason = 'Provider unavailable. Choose another provider in Model settings.'
+  await page.evaluate(({ provider, reason }) => {
+    window.graphit.listProviders = async () => [{ id: provider, name: 'Local' }]
+    const send = window.graphit.sendChat
+    window.graphit.sendChat = async (id, project, text, settings) => {
+      if (settings?.provider === provider) throw new Error(reason)
+      return send(id, project, text, settings)
+    }
+  }, { provider, reason })
+  await button('Quick Chat for Example').click()
+  const input = page.getByRole('textbox', { name: 'Message' })
+  const log = page.getByRole('log')
+  await input.fill('First')
+  await input.press('Enter')
+  await log.getByText('Received First').waitFor()
+  const draft = 'Follow-up\nKeep the second line.'
+  await input.fill(draft)
+  await button('Model settings').click()
+  await field('Provider').selectOption(provider)
+  await field('Model').selectOption('advanced')
+  await page.keyboard.press('Escape')
+  await input.press('Enter')
+  await log.getByText(reason).waitFor()
+  assert.doesNotMatch(await log.innerText(), /Chat ended\./)
+  assert.equal(await input.inputValue(), draft)
+  await button('Model settings').click()
+  await field('Provider').selectOption('')
+  await page.keyboard.press('Escape')
+  assert.equal(await input.inputValue(), draft)
+  await input.press('Enter')
+  await log.getByText('Received Follow-up').waitFor()
+  assert.ok(await log.getByText('Received First').isVisible())
+})
+
+test('reconnecting a chat uses later project selections and respects Reset after the last send', async t => {
+  const { page, button, configure } = await editor(t)
+  await button('Draft').click()
+  await configure()
+  await page.addInitScript(() => {
+    window.graphit.connect = async () => ({
+      ...await window.graphit.load(),
+      live: { runs: [], prompts: [], steers: [], chats: [{
+        id: 'chat', projectId: 'project', settings: { provider: 'previous', model: 'old' },
+        turns: [{ text: 'First', reply: 'Earlier reply', status: 'completed', activity: [] }],
+      }] },
+    })
+  })
+  async function reconnectAndSend() {
+    await page.reload()
+    await button('Chat for Example').click()
+    await page.getByRole('log').getByText('Earlier reply').waitFor()
+    const input = page.getByRole('textbox', { name: 'Message' })
+    await input.fill('Follow-up')
+    await input.press('Enter')
+    await page.getByRole('log').getByText('Received Follow-up').waitFor()
+    return page.evaluate(() => window.sent)
+  }
+  assert.deepEqual(await reconnectAndSend(), settings)
+  await button('Model settings').click()
+  await button('Reset').click()
+  assert.equal(await reconnectAndSend(), undefined)
 })
 
 test('new chats inherit the last complete node selection even if another model list fails', async t => {

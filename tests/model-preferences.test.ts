@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  chooseModel, forgetProvider, inheritedSelection, lastModelSettings, rememberModelSettings,
+  chooseModel, followModelSettings, forgetProvider, inheritedSelection, lastModelSettings, rememberModelSettings,
 } from '../src/model-preferences'
 
 class MemoryStorage {
@@ -55,4 +55,25 @@ test('removing a provider clears its defaults across projects and preserves othe
   assert.equal(lastModelSettings('a'), undefined)
   assert.deepEqual(lastModelSettings('b'), standard)
   assert.equal(lastModelSettings('c'), undefined)
+})
+
+test('a reconnect after choosing then deleting another provider cannot revive the previous route', t => {
+  const restored = { id: 'live', settings: custom }
+  const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
+  let choice = lastModelSettings('a', restored)
+  assert.deepEqual(choice, custom)
+  t.after(followModelSettings('a', { id: restored.id, update: value => { choice = value } }))
+  rememberModelSettings('b', standard)
+  rememberModelSettings('a', { provider })
+  assert.deepEqual(choice, custom)
+  rememberModelSettings('a', { provider, model: 'new' })
+  forgetProvider(provider)
+  assert.equal(choice?.provider, provider)
+  assert.equal(lastModelSettings('a', restored)?.provider, provider)
+  assert.equal(lastModelSettings('a'), undefined)
+  assert.equal(lastModelSettings('a', { id: 'later' }), undefined)
+  rememberModelSettings('a', {})
+  assert.deepEqual(lastModelSettings('a', restored), {})
+  rememberModelSettings('a', undefined)
+  assert.equal(lastModelSettings('a', restored), undefined)
 })

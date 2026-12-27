@@ -50,7 +50,8 @@ function appServer(t: TestContext, replies: Record<string, (params: Params) => o
       const defaults: Record<string, object> = {
         'config/read': { config: {} },
         'model/list': { data: [model], nextCursor: null },
-        'thread/start': { thread: { id: String(threads.length) }, cwd, model: 'base', reasoningEffort: 'low' },
+        'thread/start': { thread: { id: String(threads.length) }, cwd, modelProvider: params.modelProvider,
+          model: 'base', reasoningEffort: 'low' },
       }
       send({ id, result: defaults[method] ?? {} })
       if (method !== 'turn/start') return
@@ -394,12 +395,10 @@ test('a chat without configured reasoning restores the model default after an ov
   assert.equal(turns[1].effort, 'medium')
 })
 
-test('managed chats use provider defaults, support model overrides and reject stale credentials', async t => {
+test('managed chats use provider defaults, support model overrides and refresh credentials', async t => {
   const provider = 'graphit_5c96168e-fb68-4fd4-8f04-175ec93306b0'
   const saved = { name: 'Gateway', model: 'local', baseUrl: 'https://example.com/v1', apiKey: 'dummy-secret' }
-  const { turns } = appServer(t, {
-    'thread/start': ({ modelProvider }) => ({ result: { cwd, thread: { id: 'root' }, modelProvider } }),
-  })
+  const { threads, turns } = appServer(t)
   const controller = new AbortController()
   t.after(() => controller.abort())
   const chat = createChat(cwd, controller.signal, respond, { resolveProvider: () => ({ ...saved }) })
@@ -407,8 +406,10 @@ test('managed chats use provider defaults, support model overrides and reject st
   await chat.send('Next', { settings: { provider, model: 'other' } })
   await chat.send('Default', { settings: { provider } })
   saved.apiKey = 'replacement'
-  await assert.rejects(chat.send('Again', { settings: { provider } }), /new Quick Chat/)
-  assert.deepEqual(turns.map(turn => turn.model), ['local', 'other', 'local'])
+  assert.equal(await chat.send('Again', { settings: { provider } }), 'Reply')
+  assert.deepEqual(turns.map(turn => turn.model), ['local', 'other', 'local', 'local'])
+  const { model_providers } = threads.at(-1)!.config as { model_providers: Record<string, Params> }
+  assert.equal(model_providers[provider].experimental_bearer_token, saved.apiKey)
 })
 
 test('managed providers without legacy defaults need a selection and send custom headers to Codex', async t => {
@@ -463,4 +464,41 @@ test('existing named Codex providers keep using Codex configuration', async t =>
   assert.equal(await chat.send('Hello', { settings: { provider: 'graphit_local', model: 'local' } }), 'Reply')
   assert.equal(threads[0].modelProvider, 'graphit_local')
   assert.equal(threads[0].config, undefined)
+})
+
+test('Quick Chat and explicit nodes refuse to send if Codex starts with a different provider', async t => {
+  const { turns } = appServer(t, {
+    'thread/start': () => ({ result: { cwd, thread: { id: 'root' }, modelProvider: 'unexpected' } }),
+  })
+  const chat = createChat(cwd, t.signal, respond)
+  t.after(() => chat.close())
+  const settings = { provider: 'graphit_local', model: 'local' }
+  await assert.rejects(chat.send('Private', { settings }), /selected provider/i)
+  await assert.rejects(runNode(cwd, 'Private', t.signal, respond, { settings }), /selected provider/i)
+  assert.deepEqual(turns, [])
+})
+
+test('Quick Chat keeps echoed credentials out of streamed and completed replies', async t => {
+  const provider = 'graphit_5c96168e-fb68-4fd4-8f04-175ec93306b0'
+  const saved = { name: 'Gateway', baseUrl: 'https://example.com/v1', apiKey: 'dummy-key',
+    headers: { 'X-API-Key': 'dummy-header' } }
+  const text = 'Gateway echoed dummy-key and dummy-header'
+  appServer(t, {}, send => {
+    const params = { threadId: '1', turnId: 'turn' }
+    const item = { id: 'answer', type: 'agentMessage', phase: 'final_answer' }
+    send({ method: 'item/started', params: { ...params, item } })
+    send({ method: 'item/agentMessage/delta', params: { ...params, itemId: item.id, delta: text } })
+    send({ method: 'item/completed', params: { ...params, item: { ...item, text } } })
+    send({ method: 'turn/completed', params: { ...params, turn: { status: 'completed' } } })
+  })
+  const streamed: string[] = []
+  const chat = createChat(cwd, t.signal, respond, {
+    resolveProvider: () => saved,
+    onProgress: event => { if (event.kind === 'answer') streamed.push(event.text) },
+  })
+  t.after(() => chat.close())
+  const reply = await chat.send('Hello', { settings: { provider, model: 'local' } })
+  assert.match(streamed.join(''), /Gateway echoed/)
+  assert.match(reply, /Gateway echoed/)
+  assert.doesNotMatch([...streamed, reply].join('\n'), /dummy-key|dummy-header/)
 })

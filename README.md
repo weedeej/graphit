@@ -10,7 +10,7 @@ Switch canvases by clicking a tab or a canvas in the sidebar. Closing a tab leav
 
 Type `@` in a node title, its instructions or Quick Chat and select a canvas. The agent can check live progress on that canvas and steer its running nodes. In Quick Chat, select the canvas in each message that needs this access.
 
-Click the gear in Quick Chat or a runnable node to choose a **Provider** and **Model**. Codex also offers **Reasoning**, **Speed mode** and **Cyber access** where supported. Graphit remembers the last selection for new chats and nodes in the same project, including the Start Node on a new canvas. Existing nodes keep their own settings. Choose **Reset** to restore the project defaults and clear the remembered selection.
+Click the gear in Quick Chat or a runnable node to choose a **Provider** and **Model**. Codex also offers **Reasoning**, **Speed mode** and **Cyber access** where supported. In the same project, Quick Chat uses your latest selection for the next message, even in an open chat. New nodes inherit it too, including the Start Node on a new canvas. Existing nodes keep their own settings. Choose **Reset** to restore the project defaults and clear the remembered selection.
 
 ## Review an AI canvas
 
@@ -98,7 +98,7 @@ Graphit uses the installed Codex CLI. Choose a provider that supports OpenAI mod
 1. Open **Settings** from the gear at the right end of the tab bar. **Providers** shows the Codex CLI status and saved providers.
 2. Choose **Add provider**. Enter a name and the API base URL (for example, `http://127.0.0.1:1234/v1`, without `/responses`).
 3. For Bearer authentication, enter the key in **API key**. If your provider expects the key in a header such as `X-API-Key`, leave **API key** blank and use **Add header** to enter the header name and its full value. Graphit sends these credentials for model discovery and model requests. Click **Save**.
-4. Open **Model settings** in a node or Quick Chat, choose the saved **Provider**, then select a **Model** from its list. Start a new Quick Chat to switch providers after sending a message.
+4. Open **Model settings** in a node or Quick Chat, choose the saved **Provider**, then select a **Model** from its list. Switching providers or editing the selected provider keeps your Quick Chat draft and conversation. When you next send a message, the selected provider receives previous messages, confirmed guidance and replies for context.
 
 Click a provider in **Settings** to edit or delete it. Graphit encrypts saved keys and header values locally and keeps them separate from canvases. Leave a saved value blank to keep it. Use **Clear saved API key** or **Remove header** to remove credentials. If the URL’s origin changes, re-enter or remove saved credentials.
 

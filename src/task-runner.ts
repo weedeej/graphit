@@ -190,7 +190,7 @@ async function executeTask({
       const options = { settings, live: turnLive, onUsage: usage.update }
       invokingWorker = !!runtime
       event = chat && !live.step
-        ? { nodeId, status: 'completed', output: await chat.send(input, options) }
+        ? { nodeId, status: 'completed', output: await chat.send(input, { ...options, resolveProvider }) }
         : { nodeId, ...await run(workspace, input, signal, respond, { ...options, onActivity: activity, resolveProvider }) }
       active = false
       invokingWorker = false

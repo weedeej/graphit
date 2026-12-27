@@ -1,0 +1,186 @@
+// node tests/application.test.mjs
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { compileFunction } from 'node:vm'
+import { build } from 'esbuild'
+
+// Exercise the process owner without a window. Only the Codex executable is replaced.
+const { outputFiles } = await build({
+  entryPoints: ['src/application.ts'], bundle: true, platform: 'node', write: false,
+  define: { 'process.env.GRAPHIT_CODEX': 'process.execPath' },
+})
+const service = {}
+compileFunction(outputFiles[0].text, ['module', 'require'])(service, createRequire(import.meta.url))
+const { createApplication } = service.exports
+const canvasTools = ['graphit_canvas_progress', 'graphit_propose_canvas', 'graphit_steer_node']
+
+async function appServer() {
+  const input = require('node:readline').createInterface({ input: process.stdin })
+  const send = packet => console.log(JSON.stringify(packet))
+  const threadId = 'thread', turnId = 'turn'
+  const event = (method, data, id) => send({ method, id, params: { threadId, turnId, ...data } })
+  let page
+  for await (const line of input) {
+    const { method, id, params, result } = JSON.parse(line)
+    if (id === undefined) continue
+    if (method === 'thread/start') {
+      require('node:fs').writeFileSync('tools.json', JSON.stringify(params.dynamicTools.map(tool => tool.name)))
+      send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
+    } else if (method === 'turn/start') {
+      send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
+      event('item/tool/requestUserInput', { questions: [{ id: 'page', question: 'Which page?' }] }, 'question')
+    } else if (id === 'question') {
+      page = result.answers.page.answers[0]
+      event('item/commandExecution/requestApproval', { command: 'git status' }, 'approval')
+    } else if (id === 'approval') {
+      const text = page + ': ' + result.decision
+      event('item/completed', { item: { id: 'reply', type: 'agentMessage', phase: 'final_answer', text } })
+      event('turn/completed', { turn: { id: turnId, status: 'completed' } })
+    } else send({ id, result: {} })
+  }
+}
+
+function fixture(t) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-application-')))
+  const userData = join(root, 'profile'), sourceRoot = join(root, 'project')
+  mkdirSync(userData)
+  mkdirSync(sourceRoot)
+  writeFileSync(join(sourceRoot, 'app-server'), '(' + appServer.toString() + ')()')
+  const application = createApplication({ userData, sourceRoot, safeStorage: { isEncryptionAvailable: () => false } })
+  t.after(async () => {
+    application.shutdown()
+    await rm(root, { recursive: true, force: true, maxRetries: 10 })
+  })
+  const saved = id => JSON.parse(readFileSync(join(userData, 'canvases', id, 'canvas.json'), 'utf8'))
+  const registrations = join(sourceRoot, 'tools.json')
+  const tools = () => existsSync(registrations) ? JSON.parse(readFileSync(registrations, 'utf8')).sort() : undefined
+  return { application, root, saved, tools }
+}
+
+test('external and desktop edits use the same saved library and reject invalid changes', async t => {
+  const { application: { desktop, external }, root, saved } = fixture(t)
+  const { activeId: original } = external.snapshot()
+  const folder = join(root, 'other')
+  mkdirSync(folder)
+  const { canvas: { id, graph } } = await external.openProject(folder)
+  const opened = await desktop.load()
+  assert.equal(opened.activeId, id)
+  assert.deepEqual(opened.tabs, [original, id])
+  graph.nodes[0].instruction = 'Review the draft.'
+  assert.equal(desktop.snapshot().canvases.find(c => c.id === id).graph.nodes[0].instruction, '')
+  await external.save(graph, id)
+  graph.nodes[0].instruction = 'Unsaved change'
+  const copy = (await external.load()).canvases.find(c => c.id === id)
+  assert.equal(copy.graph.nodes[0].instruction, 'Review the draft.')
+  copy.graph.title = 'Notes'
+  assert.equal((await desktop.load()).canvases.find(c => c.id === id).graph.title, '')
+  await desktop.save(copy.graph, id)
+  for (const caller of [desktop, external]) {
+    await assert.rejects(caller.save({ ...graph, title: null }, id), /Invalid Graphit graph/)
+    await assert.rejects(caller.setTabs([original], id), /Invalid canvas tabs/)
+  }
+  assert.deepEqual(saved(id).graph, copy.graph)
+  await desktop.setTabs([original], original)
+  assert.deepEqual(external.snapshot().tabs, [original])
+  assert.equal((await external.openProject(folder)).canvas.id, id)
+  assert.deepEqual((await desktop.load()).tabs, [original, id])
+})
+
+test('subscribers see completion before a reversal requested by another subscriber', async t => {
+  const { application: { desktop, external }, saved } = fixture(t)
+  const { activeId: id } = desktop.snapshot()
+  const changes = [], desktopChanges = [], seen = []
+  const unsubscribe = external.subscribe((channel, ids, completed) => {
+    if (channel !== 'canvas-completion') return
+    seen.push([completed, external.snapshot().canvases[0].completed])
+    ids.length = 0
+    unsubscribe()
+    return external.setCanvasCompleted(id, false)
+  })
+  external.subscribe((channel, ids, completed) => {
+    if (channel === 'canvas-completion') changes.push([ids, completed])
+  })
+  desktop.subscribe((channel, ids, completed) => {
+    if (channel === 'canvas-completion') desktopChanges.push([ids, completed])
+  })
+  await desktop.setCanvasCompleted(id, true)
+  await t.waitFor(() => assert.equal(changes.length, 2))
+  assert.deepEqual(changes, [[[id], true], [[id], false]])
+  assert.deepEqual(desktopChanges, changes)
+  assert.deepEqual(seen, [[true, true]])
+  assert.equal(saved(id).completed, false)
+})
+
+test('the desktop can attach to an external run, enforce its edit lock and stop the same dispatch', async t => {
+  const { application, saved, tools } = fixture(t)
+  const { desktop, external } = application
+  const { canvases: [{ id, graph: stale }] } = external.snapshot()
+  const graph = { title: 'Review', edges: [],
+    nodes: [{ id: 'check', title: 'Check', instruction: 'Check the draft.', x: 0, y: 0 }] }
+  await desktop.save(graph, id)
+  const before = saved(id)
+  for (const mode of ['run', 'resume', { retry: stale.nodes[0].id }]) {
+    await assert.rejects(external.run(stale, id, mode), /canvas has changed/)
+  }
+  assert.deepEqual(saved(id), before)
+  assert.deepEqual(external.snapshot().live.runs, [])
+  assert.equal(tools(), undefined)
+
+  let question
+  const disconnect = external.subscribe((channel, requests) => {
+    if (channel === 'prompt') question = requests[0]
+  })
+  const request = external.run(graph, id, 'run')
+  await t.waitFor(() => assert.equal(question?.canvasId, id), { timeout: 30_000 })
+  disconnect()
+  const { live } = application.attachDesktop()
+  assert.deepEqual(live, external.snapshot().live)
+  assert.deepEqual(tools(), canvasTools)
+  assert.deepEqual(live.prompts, [question])
+  const { dispatchId } = live.runs[0]
+  assert.equal(saved(id).run.dispatchId, dispatchId)
+  await assert.rejects(desktop.run(graph, id, 'run'), /already running/)
+  await assert.rejects(desktop.save({ ...graph, title: 'Edit' }, id), /finish running/)
+  const ended = []
+  desktop.subscribe((channel, ...args) => {
+    if (channel === 'run-ended') ended.push(args)
+  })
+  await desktop.stop(id)
+  const result = await request
+  assert.equal(result.dispatchId, dispatchId)
+  assert.equal(result.status, 'stopped')
+  assert.deepEqual(ended, [[id, dispatchId, undefined, result]])
+  assert.equal(saved(id).run.status, 'stopped')
+  assert.deepEqual(external.snapshot().live.runs, [])
+  assert.deepEqual(desktop.snapshot().live.prompts, [])
+})
+
+test('Quick Chat shares ordinary questions while command approvals remain with the desktop', async t => {
+  const { application, tools } = fixture(t)
+  const { desktop, external } = application
+  const { projects: [{ id: project }] } = application.attachDesktop()
+  await external.openChat('chat', project)
+  const reply = desktop.sendChat('chat', project, 'Review a page.')
+  const pending = () => external.snapshot().live.prompts[0]
+  await t.waitFor(() => assert.equal(pending()?.chatId, 'chat'), { timeout: 30_000 })
+  assert.deepEqual(tools(), [...canvasTools, 'graphit_handoff'].sort())
+  await assert.rejects(external.sendChat('chat', project, 'Another page'), /current reply/)
+  const question = pending()
+  await external.answerQuestion(question.id, question.attemptId, { action: 'send', values: { page: 'Contact' } })
+  await t.waitFor(() => assert.equal(pending()?.prompt.title, 'Allow command?'), { timeout: 30_000 })
+  const { id, attemptId } = pending()
+  assert.equal(external.answerPrompt, undefined)
+  await assert.rejects(external.answerQuestion(id, attemptId, { action: 'acceptForSession', values: {} }),
+    /must be answered in Graphit/)
+  assert.equal(desktop.snapshot().live.prompts[0].id, id)
+  await desktop.answerPrompt(id, attemptId, { action: 'decline', values: {} })
+  assert.equal(await reply, 'Contact: decline')
+  assert.equal(external.snapshot().live.chats[0].turns[0].reply, 'Contact: decline')
+  await external.closeChat('chat')
+  assert.deepEqual(desktop.snapshot().live.chats, [])
+})

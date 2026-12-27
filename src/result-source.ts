@@ -1,4 +1,3 @@
-import { shell } from 'electron'
 import { constants as buffer } from 'node:buffer'
 import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
@@ -131,13 +130,14 @@ export async function readPreviewAsset(folder: string, page: string, reference: 
 
 // Called only for a developer-selected source. Local files are never launched.
 export async function openResultSource(folder: string, target: unknown,
-  openWeb = (href: string) => shell.openExternal(href)): Promise<ResultSource | null> {
+  openWeb?: (href: string) => Promise<void>): Promise<ResultSource | null> {
   if (typeof target !== 'string' || !target.trim()) throw new Error('Invalid source.')
   if (/^https?:\/\//i.test(target)) {
     const url = URL.parse(target)
     if (!url || url.username || url.password || /[\s\\\x00-\x1f\x7f]/.test(target) || /^https?:\/\/\//i.test(target)) {
       throw new Error('Invalid source URL.')
     }
+    if (!openWeb) throw new Error('Opening web links is unavailable.')
     await openWeb(url.href)
     return null
   }

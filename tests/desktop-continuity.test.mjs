@@ -153,7 +153,9 @@ async function fixture(t) {
     },
     mainFrame: { isDestroyed: () => false, send() {} },
   })
+  let window
   class BrowserWindow extends EventEmitter {
+    constructor() { super(); window = this }
     webContents = sender
     isDestroyed() { return false }
     async loadFile(file) { sender.mainFrame.url = pathToFileURL(file).href }
@@ -170,8 +172,9 @@ async function fixture(t) {
     return timer
   })
   await t.waitFor(() => assert.ok(handlers.has('connect')))
+  const request = (event, channel, ...args) => handlers.get(channel)(event, ...structuredClone(args))
   async function invoke(channel, ...args) {
-    const reply = await handlers.get(channel)({ sender, senderFrame: sender.mainFrame }, ...structuredClone(args))
+    const reply = await request({ sender, senderFrame: sender.mainFrame }, channel, ...args)
     if (reply.error) throw new Error(reply.error)
     return structuredClone(reply.value)
   }
@@ -192,7 +195,7 @@ async function fixture(t) {
     assert.equal(existsSync(join(profile, 'intermediate-builds')), false)
   }
   return { id, project, invoke, connect, answer, chat, events, saved, checkPrivate, checkDesktop, workspace,
-    other: join(root, 'other') }
+    other: join(root, 'other'), window, request }
 }
 
 function catalog(folder, config, models) {
@@ -200,6 +203,55 @@ function catalog(folder, config, models) {
   writeFileSync(join(folder, 'app-server'), '(' + appServer.toString() + ')()')
   writeFileSync(join(folder, 'catalog.json'), JSON.stringify({ config, models }))
 }
+
+test('only the live Graphit window and its current main frame can save a canvas', async t => {
+  const { id, invoke, window, request, saved } = await fixture(t)
+  const sender = window.webContents
+  const frame = sender.mainFrame
+  const denied = (event = { sender, senderFrame: frame }) =>
+    assert.rejects(request(event, 'save', graph('blocked'), id), /Unknown Graphit window/)
+  await invoke('save', graph('original'), id)
+  const before = saved(id)
+  await denied({ sender: { ...sender }, senderFrame: frame })
+  await denied({ sender, senderFrame: { ...frame } })
+  const page = frame.url
+  frame.url = 'about:blank'
+  await denied()
+  frame.url = page
+  for (const [target, property] of [[sender, 'isCrashed'], [sender, 'isDestroyed'], [window, 'isDestroyed']]) {
+    const check = t.mock.method(target, property, () => true)
+    await denied()
+    check.mock.restore()
+  }
+  assert.deepEqual(saved(id), before)
+  assert.equal((await invoke('load')).canvases.find(doc => doc.id === id).graph.title, 'original')
+})
+
+test('Quick Chat queues updates until the renderer is ready and finishes each turn on the event stream', async t => {
+  const { window, request, invoke, chat, project } = await fixture(t)
+  const sender = window.webContents
+  const stale = { sender, senderFrame: sender.mainFrame }
+  const deliveries = []
+  sender.mainFrame = { ...sender.mainFrame, send: (...event) => deliveries.push(event) }
+  sender.emit('did-navigate')
+  assert.deepEqual((await invoke('connect')).live.chats, [])
+  assert.equal(await chat('Private message'), 'Private reply')
+  await assert.rejects(request(stale, 'connected'), /Unknown Graphit window/)
+  assert.deepEqual(deliveries, [])
+  await invoke('connected')
+  assert.ok(deliveries.some(([channel, , id]) => channel === 'chat-progress' && id === 'chat'))
+  assert.deepEqual(deliveries.slice(-2), [
+    ['chat-ended', 'chat', 'completed', 'Private reply'], ['chat-finished-turn'],
+  ])
+  deliveries.length = 0
+  await invoke('connected')
+  await assert.rejects(request(stale, 'send-chat', 'stale', 'chat', project, ' '), /Unknown Graphit window/)
+  const current = { sender, senderFrame: sender.mainFrame }
+  const reply = await request(current, 'send-chat', 'empty', 'chat', project, ' ')
+  assert.equal(reply.error, 'Enter a chat message.')
+  assert.deepEqual(deliveries, [['chat-finished-empty']])
+  await invoke('close-chat', 'chat')
+})
 
 test('a background canvas uses its own project’s agent model and falls back to its saved model on retry', async t => {
   const { id, project, invoke, saved, other } = await fixture(t)

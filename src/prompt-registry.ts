@@ -76,6 +76,16 @@ export class PromptRegistry {
     })
   }
 
+  // Only the worker's original request method establishes that this is a
+  // question. An approval or elicitation cannot become one via its answer.
+  answerQuestion(id: unknown, attemptId: unknown, answer: unknown, pins?: unknown) {
+    const current = typeof id === 'number' && this.pending.get(id)
+    if (current && current.request.attemptId === attemptId && !current.input) {
+      throw new Error('This request must be answered in Graphit.')
+    }
+    return this.answer(id, attemptId, answer, pins)
+  }
+
   answer(id: unknown, attemptId: unknown, answer: unknown, pins?: unknown): SteerTarget | undefined {
     const current = typeof id === 'number' && this.pending.get(id)
     if (!current || current.request.attemptId !== attemptId) {

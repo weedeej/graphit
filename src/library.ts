@@ -11,7 +11,7 @@ import type { GitReviewState } from './git-review'
 import { gitReviewKey, type GitReviewFile } from './git-types'
 import { validateHandoff } from './handoff'
 import { interactionDays } from './interaction-time'
-import { inheritedSelection } from './model-preferences'
+import { chooseModel, inheritedSelection } from './model-preferences'
 import { referenceTargets } from './node-context'
 import { activityAfterEdit, interruptProgress, runOrder, settledActivity } from './plan'
 import { checkPinDraft, checkProjectPins, validPinSource, type PinSource, type ProjectPin } from './project-pins'
@@ -24,7 +24,7 @@ import {
   type AppRestartRequest, type PendingDecision,
 } from './run-state'
 import {
-  example, hasPending, interruptedUsage, updateUsage, validResultOrigin, type UsageAttempt, type Activity,
+  example, interruptedUsage, updateUsage, validResultOrigin, type UsageAttempt, type Activity,
   type CanvasDoc, type Experiment, type Graph, type Library, type ModelSettings,
   type Progress, type Project, type RunMode, type Step,
 } from './shared'
@@ -283,13 +283,14 @@ export class LibraryStore {
       checkGraph(doc.graph)
       if (signedIds.has(id)) originals.set(id, structuredClone(doc))
       if (migrateRestarts(doc)) migrated.add(doc.id)
-      if ((hasPending(doc.graph) && (doc.progress.length || doc.activity.length)) ||
-        (doc.usageAttempts !== undefined && (!Array.isArray(doc.usageAttempts) ||
+      if ((doc.usageAttempts !== undefined && (!Array.isArray(doc.usageAttempts) ||
           !doc.usageAttempts.every(a => typeof a?.attemptId === 'string' && a.attemptId.trim() && typeof a.nodeId === 'string' &&
             (a.stepIndex === undefined || (Number.isSafeInteger(a.stepIndex) && a.stepIndex >= 0)) &&
             ['running', 'stopped', 'failed', 'completed'].includes(a.status)))) ||
         !validRun(doc)) throw new Error('Invalid checkpoint at ' + path)
       const tasks = new Map((doc.run?.graph ?? doc.graph).nodes.filter(n => !n.additionOf && !n.rejected).map(n => [n.id, n]))
+      // An earlier run cannot authorize results or activity for a task currently under review.
+      for (const node of doc.graph.nodes) if (node.pending) tasks.delete(node.id)
       if (!doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string') ||
         (doc.gitReviews !== undefined && (!Array.isArray(doc.gitReviews) ||
           !doc.gitReviews.every(r => typeof r?.nodeId === 'string' && typeof r.key === 'string'))) ||
@@ -571,7 +572,11 @@ export class LibraryStore {
     if (isDeepStrictEqual(canvas.graph, graph)) return
     checkGraph(graph)
     checkProposalEdit(canvas.graph, graph)
-    this.updateGraph(canvas, graph)
+    // Keep an explicit edit from looking like a legacy model override on reopen.
+    const nodes = graph.nodes.map(node =>
+      node.inheritedModelSettings && !isDeepStrictEqual(node.modelSettings, node.inheritedModelSettings)
+        ? chooseModel(node, node.modelSettings) : node)
+    this.updateGraph(canvas, { ...graph, nodes })
   }
 
   private updateGraph(canvas: CanvasDoc, graph: Graph) {

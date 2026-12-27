@@ -468,6 +468,66 @@ test('canvas proposal requires review, keeps individual decisions and applies pr
   assert.deepEqual(open().canvas(id), reconsidered)
 })
 
+test('canvas proposal acceptance preserves prior results across reopen and waits for Resume', t => {
+  const { open } = setup(t)
+  const store = open()
+  const { id, graph } = store.proposeCanvas(store.data.projects[0].id, proposal)
+  const [docs, list, code] = graph.nodes
+  store.reviewCanvas(id, 'reject', docs.id)
+  store.reviewCanvas(id, 'accept', list.id)
+  const edited = structuredClone(store.canvas(id).graph)
+  edited.nodes[1].instruction = 'List tracked files.'
+  store.edit(id, edited)
+  const activity = { nodeId: list.id, id: 'message', kind: 'commentary' as const, text: 'Inspecting files' }
+  const result = { nodeId: list.id, status: 'completed' as const, output: 'README.md' }
+  store.activity(id, activity)
+  store.checkpoint(id, result)
+
+  const restored = open()
+  assert.deepEqual(restored.canvas(id).progress, [result])
+  assert.throws(() => restored.begin(id, 'resume'), /pending/i)
+  const approved = restored.reviewCanvas(id, 'accept')
+  const expected = structuredClone(edited)
+  delete expected.nodes[2].pending
+  assert.deepEqual(approved.graph, expected)
+  assert.deepEqual(approved.progress, [result])
+  assert.deepEqual(approved.activity, [activity])
+  assert.equal(approved.run, undefined)
+  const reopened = open()
+  assert.deepEqual(reopened.canvas(id), approved)
+  reopened.begin(id, 'resume')
+  assert.deepEqual(reopened.canvas(id).run?.nodes.map(n => [n.nodeId, n.status]),
+    [[list.id, 'completed'], [code.id, 'ready']])
+})
+
+test('canvas proposal keeps earlier run results but cannot reuse approval from that run', t => {
+  const { profile, open } = setup(t)
+  const store = open()
+  const id = store.data.activeId
+  store.begin(id, 'run')
+  store.checkpoint(id, { nodeId: 'files', status: 'completed', output: 'Listed' })
+  store.interrupt(id)
+  const canvas = structuredClone(store.canvas(id))
+  // The saved run knows this ID, but its current instructions still need review.
+  const docs = canvas.graph.nodes.find(node => node.id === 'docs')!
+  docs.pending = true
+  docs.instruction = 'Review the revised guide.'
+  const path = join(profile, 'canvases', id, 'canvas.json')
+  writeFileSync(path, JSON.stringify(canvas))
+  const restored = open()
+  assert.deepEqual(restored.canvas(id).progress, canvas.progress)
+  const approved = restored.reviewCanvas(id, 'accept')
+  assert.deepEqual(approved.progress, canvas.progress)
+  assert.equal(approved.run?.status, 'interrupted')
+
+  const progress = [...canvas.progress, { nodeId: docs.id, status: 'completed', output: 'Unapproved' }]
+  const activity = [{ nodeId: docs.id, id: 'message', kind: 'commentary', text: 'Unapproved' }]
+  for (const fields of [{ progress }, { activity }]) {
+    writeFileSync(path, JSON.stringify({ ...canvas, ...fields }))
+    assert.throws(open, /Invalid checkpoint/)
+  }
+})
+
 test('canvas proposal rejection retains editable nodes and links, including earlier approvals', t => {
   const { open } = setup(t)
   const store = open()
@@ -503,5 +563,8 @@ test('canvas proposal cannot reload ambiguous review flags or unapproved checkpo
   }
   const progress = [{ nodeId: first.id, status: 'completed' }]
   writeFileSync(path, JSON.stringify({ ...canvas, progress }))
+  assert.throws(open, /Invalid checkpoint/)
+  const activity = [{ nodeId: first.id, id: 'message', kind: 'commentary', text: 'Unapproved' }]
+  writeFileSync(path, JSON.stringify({ ...canvas, activity }))
   assert.throws(open, /Invalid checkpoint/)
 })

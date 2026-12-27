@@ -178,3 +178,28 @@ test('redoing Add node keeps the restored card visible and clear of the canvas c
       'The restored card overlaps the ' + name)
   }
 })
+
+test('double-clicking Accept canvas with a saved result does not restart execution', async t => {
+  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 920 } })
+  await installCanvas(page, { ...graph, nodes: graph.nodes.map(n => n.id === 'draft' ? { ...n, pending: true } : n) })
+  await page.route('https://graphit.test/', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
+  await page.goto('https://graphit.test/')
+  await page.evaluate(async accepted => {
+    const [canvas] = (await window.graphit.load()).canvases
+    canvas.progress = [{ nodeId: 'plan', status: 'completed', output: 'Preview planned.' }]
+    window.graphit.reviewCanvas = async () => ({ ...canvas, graph: accepted })
+    window.runs = []
+    window.graphit.run = async (graph, id, mode) => { window.runs.push(mode) }
+  }, graph)
+  await page.addStyleTag({ content: outputFiles.find(file => file.path.endsWith('.css')).text })
+  await page.addScriptTag({ content: outputFiles.find(file => file.path.endsWith('.js')).text })
+
+  // Run from Start Node replaces the check mark between clicks when Resume is available.
+  await page.getByRole('button', { name: 'Accept canvas' }).locator('svg').dblclick({ delay: 90 })
+  assert.deepEqual(await page.evaluate(() => window.runs), [])
+  await page.getByRole('button', { name: 'Resume' }).waitFor()
+  await page.getByTitle('Run from Start Node').click()
+  assert.deepEqual(await page.evaluate(() => window.runs), ['run'])
+})

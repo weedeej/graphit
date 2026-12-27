@@ -341,7 +341,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
         ) : (
           <>
             {resumable && <button aria-label="Run" title="Run from Start Node" className="restart" disabled={!canRun}
-              onClick={() => run('run')}><RotateCcw /></button>}
+              onClick={singleClick(() => run('run'))}><RotateCcw /></button>}
             <button className="run" disabled={!canRun} onClick={singleClick(() => run(resumable ? 'resume' : 'run'))}>
               <Play fill="currentColor" />{resumable ? 'Resume' : 'Run'}
             </button>

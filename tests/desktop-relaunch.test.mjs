@@ -157,7 +157,10 @@ async function fixture(t) {
     app.on('quit', quit)
     const sender = Object.assign(new EventEmitter(), {
       isDestroyed: () => false, isCrashed: () => false, setWindowOpenHandler() {},
-      session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
+      session: {
+        setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, async clearStorageData() {},
+        protocol: { handle() {} }, webRequest: { onBeforeRequest() {} },
+      },
       mainFrame: { isDestroyed: () => false, send() {} },
     })
     class BrowserWindow extends EventEmitter {
@@ -167,6 +170,7 @@ async function fixture(t) {
     }
     const electron = {
       app, BrowserWindow, dialog: { showErrorBox: (...args) => errors.push(args) },
+      protocol: { registerSchemesAsPrivileged() {} }, session: { defaultSession: sender.session },
       ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, Menu: { setApplicationMenu() {} },
     }
     start(name => name === 'electron' ? electron :

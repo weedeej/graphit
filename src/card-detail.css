@@ -44,6 +44,16 @@
 .task.compact:is(.start, :has(> .node-restart-indicator)):has(> .task-activity + .task-questions) {
   padding-block: 10px 3px;
 }
+/* Keep the header compact while the live log and answer share a stacked card.
+   Enlarging it at intermediate zoom would clip the answer's focus ring. */
+.task.compact[data-detail=title]:has(> p + .task-activity + .task-questions) .task-title {
+  font-size: var(--heading-size);
+}
+.task.compact:not([data-detail=overview]):has(> .task-activity + .task-questions) > p {
+  margin-top: 0;
+  font-size: var(--section-heading-size);
+  line-height: 1.15;
+}
 .task[data-detail=overview] > .task-activity:has(+ .task-questions) {
   flex: 1 0 1lh;
 }

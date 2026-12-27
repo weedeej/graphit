@@ -119,6 +119,31 @@ test('a compact card with a restart badge shows the later field, its label and f
   assert.ok(ring > 0 && box.y - ring >= viewport.y && box.y + box.height + ring <= viewport.y + viewport.height)
 })
 
+test('a compact live card keeps the single answer and its focus ring in view below the restart badge', async t => {
+  const { page, button, review, zoom, focused } = await openQuestions(t, { compact: true, restartApp: true })
+  await zoom('Title?').press('Enter')
+  const answer = review.getByRole('textbox', { name: 'Custom answer' })
+  const heading = review.getByRole('heading', { name: 'Title?' })
+  const field = review.locator('.message-field').filter({ has: page.getByRole('textbox', { name: 'Custom answer' }) })
+  const percentage = () => page.getByTitle('Actual size').innerText()
+  await answer.waitFor()
+  while (await answer.isVisible()) {
+    await focused(answer, heading, button('Send answer', field))
+    const viewport = await review.locator('.task-questions').boundingBox()
+    const box = await field.boundingBox()
+    const ring = await field.evaluate(element => {
+      const spread = getComputedStyle(element).boxShadow.match(/[\d.]+px/g)?.at(-1)
+      return parseFloat(spread) * element.getBoundingClientRect().height / element.offsetHeight
+    })
+    assert.ok(ring > 0 && box.y - ring >= viewport.y && box.y + box.height + ring <= viewport.y + viewport.height,
+      'The entire reply border and focus ring should be visible at ' + await percentage())
+    const before = await percentage()
+    await button('Zoom out').click()
+    await t.waitFor(async () => assert.notEqual(await percentage(), before))
+    if (await answer.isVisible()) await answer.focus()
+  }
+})
+
 for (const compact of [false, true]) {
   test((compact ? 'compact' : 'regular') + ' cards reveal each pending field from Fit and send only its own answers', async t => {
     const { page, button, review, check, log, zoom, fit, focused } = await openQuestions(t, { compact })

@@ -31,7 +31,10 @@ async function desktop(t, root, home) {
   })
   const sender = Object.assign(new EventEmitter(), {
     isDestroyed: () => false, isCrashed: () => false, setWindowOpenHandler() {},
-    session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} },
+    session: {
+      setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, async clearStorageData() {},
+      protocol: { handle() {} }, webRequest: { onBeforeRequest() {} },
+    },
     mainFrame: { isDestroyed: () => false, send() {} },
   })
   class BrowserWindow extends EventEmitter {
@@ -41,6 +44,7 @@ async function desktop(t, root, home) {
   }
   const electron = {
     app, BrowserWindow, ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, Menu: { setApplicationMenu() {} },
+    protocol: { registerSchemesAsPrivileged() {} }, session: { defaultSession: sender.session },
     safeStorage: {
       isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'gnome_libsecret',
       encryptString: value => Buffer.from(value).reverse(), decryptString: buffer => buffer.reverse().toString(),

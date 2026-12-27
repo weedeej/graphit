@@ -19,7 +19,7 @@
 .preview-page[data-mode=element] { cursor: grab; touch-action: none; }
 .preview-page[data-mode=element]:active { cursor: grabbing; }
 .preview-page[data-mode=region] { cursor: crosshair; touch-action: none; }
-:is(.preview-page, .result-thumbnail) > :is(iframe, img) {
+.preview-page > :is(iframe, img) {
   display: block;
   width: 100%;
   height: 100%;
@@ -27,7 +27,8 @@
   pointer-events: none;
   transform-origin: top left;
 }
-:is(.preview-page, .result-thumbnail) iframe { color-scheme: light; background: Canvas; }
+.preview-page iframe { color-scheme: light; background: Canvas; }
+.preview-page[data-mode=view] iframe { pointer-events: auto; }
 .preview-selection {
   position: absolute;
   pointer-events: none;

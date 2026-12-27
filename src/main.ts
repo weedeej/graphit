@@ -1,10 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, safeStorage, session, webFrameMain } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { applyChatProgress, chatInstruction, chatRestartPending, type DesktopSession, type LiveChat } from './background'
+import { BrowserPreviews, previewScheme } from './browser-preview'
 import { BuildError } from './build-needs'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
@@ -26,12 +27,13 @@ import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
 import { activeMentions, linkedReferences, validContext } from './node-context'
 import { pinChoices, pinResult } from './pin-sources'
+import { installPreviewInspection } from './preview-inspection'
 import { pinsFor } from './project-pins'
 import { projectRules } from './project-rules'
 import { PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore } from './providers'
 import { validResultNotes } from './result-evidence'
-import { openResultPreview, openResultSource } from './result-source'
+import { openResultSource } from './result-source'
 import { pendingAppRestarts, type AppRestartRequest, type RunState } from './run-state'
 import { runGraph, runTask } from './runner'
 import { isManagedProvider, type Activity, type ChatProgress, type Mention, type Progress, type RunMode,
@@ -45,6 +47,11 @@ mkdirSync(profile, { recursive: true })
 app.setPath('userData', resolve(profile))
 const userData = app.getPath('userData')
 const restartSwitch = 'graphit-restart'
+
+protocol.registerSchemesAsPrivileged([{
+  scheme: previewScheme,
+  privileges: { standard: true, secure: true, corsEnabled: true, supportFetchAPI: true },
+}])
 
 function runMode(mode: unknown): RunMode {
   if (mode === 'run' || mode === 'resume') return mode
@@ -92,7 +99,7 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
-function createWindow() {
+function createWindow(previews: BrowserPreviews) {
   const win = new BrowserWindow({
     title: 'Graphit',
     width: 1440,
@@ -112,7 +119,19 @@ function createWindow() {
   const view = win.webContents
   view.setWindowOpenHandler(() => ({ action: 'deny' }))
   view.on('will-navigate', (event) => event.preventDefault())
-  view.on('will-frame-navigate', (event) => event.preventDefault())
+  view.on('will-frame-navigate', event => {
+    if (event.isMainFrame || !previews.isDocument(event.url)) event.preventDefault()
+  })
+  view.on('did-frame-finish-load', (_event, main, processId, routingId) => {
+    if (main) return
+    const frame = webFrameMain.fromId(processId, routingId)
+    if (!frame || frame.parent !== view.mainFrame || !previews.canInspect(frame.origin)) return
+    // Run only the fixed, unprivileged inspector in the preview's own world.
+    // Closing the dialog can destroy its frame before the evaluation completes.
+    void frame.executeJavaScript(`void (${installPreviewInspection.toString()})()`).catch(() => {})
+  })
+  view.on('did-navigate', () => previews.clear())
+  view.once('destroyed', () => previews.clear())
   view.session.setPermissionRequestHandler((_webContents, _permission, respond) => respond(false))
   view.session.setPermissionCheckHandler(() => false)
   win.once('ready-to-show', () => {
@@ -126,6 +145,12 @@ function createWindow() {
 // One owner per locked profile. Windows subscribe to it and never start or
 // recover workers just by connecting.
 function startDesktop(build?: DesktopBuild) {
+  const desktop = session.defaultSession
+  const previews = new BrowserPreviews(origin => {
+    void desktop.clearStorageData({ origin }).catch(error => console.error(error))
+  })
+  desktop.protocol.handle(previewScheme, request => previews.respond(request))
+  desktop.webRequest.onBeforeRequest((request, done) => done({ cancel: !previews.allows(request) }))
   let window: BrowserWindow | undefined
   let quitting = false
   let replacement: AbortController | undefined
@@ -264,8 +289,13 @@ function startDesktop(build?: DesktopBuild) {
   })
   handle('open-result-preview', (projectId, target) => {
     checkProjectId(projectId)
-    return openResultPreview(store.projectFolder(projectId), target)
+    return previews.open(store.projectFolder(projectId), target, { mode: 'thumbnail' })
   })
+  handle('open-browser-preview', (projectId, source, html) => {
+    checkProjectId(projectId)
+    return previews.open(store.projectFolder(projectId), source, { html })
+  })
+  handle('close-browser-preview', url => previews.close(url))
   handle('review-canvas', (id, decision, nodeId, settings) => {
     if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
     const canvas = store.canvas(id)
@@ -843,7 +873,7 @@ function startDesktop(build?: DesktopBuild) {
       window.focus()
       return
     }
-    const win = createWindow()
+    const win = createWindow(previews)
     window = win
     const view = win.webContents
     function disconnect() {

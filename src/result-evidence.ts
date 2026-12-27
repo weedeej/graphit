@@ -4,10 +4,12 @@ export type PassageNote = { quote: string; start: number; end?: number; plain: b
 
 // Store the viewport in CSS pixels and the selection as fractions of that viewport.
 export type PreviewSize = { width: number; height: number }
-export type PreviewRect = { x: number; y: number; width: number; height: number }
-export type PreviewTarget =
-  | { kind: 'element'; selector: string; rect: PreviewRect; viewport: PreviewSize }
-  | { kind: 'region'; rect: PreviewRect; viewport: PreviewSize }
+export type PreviewPoint = { x: number; y: number }
+export type PreviewRect = PreviewPoint & PreviewSize
+export type PreviewTarget = { rect: PreviewRect; viewport: PreviewSize; scroll?: PreviewPoint } & (
+  | { kind: 'element'; selector: string }
+  | { kind: 'region' }
+)
 export type PreviewNote = { preview: { source: string; revision: string }; target: PreviewTarget; note: string }
 export type ResultNote = PassageNote | PreviewNote
 export type ResultEvidence = { source: string; quote: string; note?: string; failed?: boolean }
@@ -41,9 +43,14 @@ function validPreviewNote(value: unknown): value is PreviewNote {
   const { preview, target } = value
   if (!fields(preview, ['source', 'revision']) || !text(preview.source) ||
     typeof preview.revision !== 'string' || !/^[a-f0-9]{64}$/.test(preview.revision)) return false
-  if (!fields(target, ['kind', 'selector', 'rect', 'viewport'])) return false
-  const { kind, selector, rect, viewport } = target
+  return validPreviewTarget(target)
+}
+
+export function validPreviewTarget(target: unknown): target is PreviewTarget {
+  if (!fields(target, ['kind', 'selector', 'rect', 'viewport', 'scroll'])) return false
+  const { kind, selector, rect, viewport, scroll } = target
   return (kind === 'element' ? text(selector) : kind === 'region' && !('selector' in target)) &&
+    (scroll === undefined || (fields(scroll, ['x', 'y']) && Number.isFinite(scroll.x) && Number.isFinite(scroll.y))) &&
     fields(viewport, ['width', 'height']) && pixels(viewport.width) && pixels(viewport.height) &&
     fields(rect, ['x', 'y', 'width', 'height']) && normalizedSpan(rect.x, rect.width) && normalizedSpan(rect.y, rect.height)
 }

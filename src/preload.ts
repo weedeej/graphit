@@ -36,6 +36,8 @@ const graphit: Graphit = {
   proposeFollowUp: (...args) => invoke('propose-follow-up', ...args),
   openResultSource: (...args) => invoke('open-result-source', ...args),
   openResultPreview: (...args) => invoke('open-result-preview', ...args),
+  openBrowserPreview: (...args) => invoke('open-browser-preview', ...args),
+  closeBrowserPreview: url => invoke('close-browser-preview', url),
   onCanvasProposed(callback) {
     const receive = (_event: IpcRendererEvent, canvas: CanvasDoc, project?: Project) => callback(canvas, project)
     ipcRenderer.on('canvas-proposed', receive)
@@ -129,4 +131,4 @@ const graphit: Graphit = {
   },
 }
 
-contextBridge.exposeInMainWorld('graphit', graphit)
+if (process.isMainFrame) contextBridge.exposeInMainWorld('graphit', graphit)

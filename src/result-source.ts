@@ -2,10 +2,10 @@ import { shell } from 'electron'
 import { constants as buffer } from 'node:buffer'
 import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export type ResultSource = { path: string; text: string; line?: number }
-export type PreviewContent = { kind: 'html'; html: string } | { kind: 'image'; url: string }
+export type PreviewContent = { kind: 'html'; html: string; url?: string } | { kind: 'image'; url: string }
 
 function projectPath(folder: string, reference: string) {
   // Markdown encodes spaces and Windows separators, and may prefix a drive with '/'.
@@ -84,9 +84,12 @@ function staticWebp(bytes: Buffer) {
   return chunk === 'VP8 ' || chunk === 'VP8L' || (chunk === 'VP8X' && !(bytes[20] & 2))
 }
 
-// Only the selected file is read. The renderer displays untrusted HTML in
-// isolation, with scripts and resource requests disabled.
-export async function openResultPreview(folder: string, target: unknown): Promise<PreviewContent> {
+// Passive previews and live browser previews use the same document checks.
+export function openResultPreview(folder: string, target: unknown): Promise<PreviewContent>
+export function openResultPreview(folder: string, target: unknown,
+  register: (path: string, html: string) => string): Promise<PreviewContent & { url: string }>
+export async function openResultPreview(folder: string, target: unknown,
+  register?: (path: string, html: string) => string): Promise<PreviewContent> {
   try {
     if (typeof target !== 'string') throw new Error()
     const { path } = sourceLocation(folder, target)
@@ -96,7 +99,7 @@ export async function openResultPreview(folder: string, target: unknown): Promis
     if (extension === '.html' || extension === '.htm') {
       const html = decodeText(bytes)
       if (!html.trim()) throw new Error()
-      return { kind: 'html', html }
+      return register ? { kind: 'html', html, url: register(path, html) } : { kind: 'html', html }
     }
     const type = extension === '.png' ? 'png' : extension === '.webp' ? 'webp' : 'jpeg'
     if (type === 'png' && !staticPng(bytes)) throw new Error()
@@ -108,6 +111,22 @@ export async function openResultPreview(folder: string, target: unknown): Promis
   } catch {
     throw new Error('Could not load this preview. Choose an HTML file or a static PNG, JPEG or WebP in this project.')
   }
+}
+
+const nonPublic = /(?:^|[._ -])(?:credentials?|secrets?|passwords?|private|api[-_]?keys?|env|server|backend|node_modules)(?:[._ -]|$)/i
+const sharedAssets = /^(?:assets|public|static|styles|css|images|img|icons|fonts|media|scripts|js)$/i
+
+export async function readPreviewAsset(folder: string, page: string, reference: string) {
+  const path = projectPath(folder, reference)
+  if (!path || path.split(sep).some(part => part.startsWith('.') || nonPublic.test(part))) throw new Error()
+  // The page's own directory may have any layout. Above it, allow shared
+  // web assets but never expose arbitrary sibling apps or a project entry script.
+  const local = relative(dirname(page), path)
+  if (local.startsWith('..' + sep)) {
+    const parts = local.split(sep).filter(part => part !== '..')
+    if (parts.length === 1 ? /\.m?js$/i.test(path) : !sharedAssets.test(parts[0])) throw new Error()
+  }
+  return readProjectFile(folder, path)
 }
 
 // Called only for a developer-selected source. Local files are never launched.

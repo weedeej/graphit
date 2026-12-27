@@ -5,7 +5,7 @@ import type { PreviewContent } from './result-source'
 const markdown = new MarkdownIt({ html: false })
 const documentStart = /^\s*(?:<!doctype\s+html\b|<html(?:\s|>))/i
 
-export async function loadPreviewChoice(projectId: string, { source, html }: PreviewChoice): Promise<PreviewContent> {
+export async function loadThumbnail(projectId: string, { source, html }: PreviewChoice): Promise<PreviewContent> {
   return html === undefined ? window.graphit.openResultPreview(projectId, source) : { kind: 'html', html }
 }
 

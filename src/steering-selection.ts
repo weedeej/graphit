@@ -19,7 +19,8 @@ function selectedText(selection: SteeringSelection) {
     preview.source,
     `Revision ${preview.revision}`,
     ...(target.kind === 'element' ? [`Element ${target.selector}`] : []),
-    `Viewport ${target.viewport.width} × ${target.viewport.height} CSS pixels`,
+    `Viewport ${target.viewport.width} × ${target.viewport.height} CSS pixels` +
+      (target.scroll ? `, scrolled to x=${target.scroll.x} y=${target.scroll.y}` : ''),
     `Region (viewport fractions) x=${x} y=${y} width=${width} height=${height}`,
     ...(note ? ['\n' + note] : []),
   ].join('\n')

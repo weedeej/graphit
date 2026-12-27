@@ -10,8 +10,7 @@ import type { AdoptionReview } from './git-compare'
 import { diffLines } from './git-diff-lines'
 import { previewChoices } from './preview-choices'
 import { PreviewSurface } from './preview-surface'
-import type { PreviewChoice } from './result-preview'
-import type { PreviewContent } from './result-source'
+import { useBrowserPreview, type PreviewChoice } from './result-preview'
 import { sameExperimentGroup, type Experiment, type Project } from './shared'
 import { message } from './workspace'
 import './comparison-view.css'
@@ -104,15 +103,10 @@ function Checks({ results }: { results: Results }) {
 const readOnlyPreview = { onSelect() {}, onMark() {}, onElementPress() {} }
 
 function Preview({ id, choice }: { id: string; choice: PreviewChoice }) {
-  const { source, html } = choice
-  const [content, setContent] = useState<PreviewContent | undefined>(html === undefined ? undefined : { kind: 'html', html })
-  const [error, setError] = useState('')
-  useEffect(() => {
-    if (html === undefined) window.graphit.openResultPreview(id, source).then(setContent).catch(e => setError(message(e)))
-  }, [id, source, html])
-  if (error) return <div role="alert">{error}</div>
-  if (!content) return <div role="status">Loading…</div>
-  return <PreviewSurface content={content} mode="view" zoom={1} {...readOnlyPreview} />
+  const { snapshot, loadError } = useBrowserPreview(id, choice)
+  if (loadError) return <div role="alert">{loadError}</div>
+  if (!snapshot) return <div role="status">Loading…</div>
+  return <PreviewSurface content={snapshot.content} mode="view" zoom={1} {...readOnlyPreview} />
 }
 
 function previews(files: FileDiffData[], results: Results) {

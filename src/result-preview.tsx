@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Crosshair, Eye, Minus, MousePointer2, Plus, SquareDashed, Trash2, X } from 'lucide-react'
-import { loadPreviewChoice } from './preview-choices'
+import type { BrowserPreview } from './browser-preview'
 import { PreviewSurface, type PreviewMark } from './preview-surface'
 import type { PreviewNote, PreviewTarget, ResultNote } from './result-evidence'
 import { useSelectionSteering } from './selection-steering'
@@ -18,13 +18,48 @@ type Props = {
   close: () => void
 }
 
-async function loadPreview(projectId: string, choice: PreviewChoice) {
-  const content = await loadPreviewChoice(projectId, choice)
+async function snapshotOf(source: string, content: BrowserPreview) {
   // Hash the snapshot sent to the surface, never a second read of a mutable file.
   const bytes = new TextEncoder().encode(content.kind === 'html' ? content.html : content.url)
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   const revision = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-  return { content, preview: { source: choice.source, revision } }
+  return { content, preview: { source, revision } }
+}
+
+export function useBrowserPreview(projectId: string, { source, html }: PreviewChoice) {
+  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof snapshotOf>>>()
+  const [loadError, setLoadError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    let opened: BrowserPreview | undefined
+    function release() {
+      if (opened?.kind === 'html') void window.graphit.closeBrowserPreview(opened.url)
+      opened = undefined
+    }
+    async function open() {
+      opened = await window.graphit.openBrowserPreview(projectId, source, html)
+      if (!active) return release()
+      if (opened.kind === 'html') {
+        const url = URL.parse(opened.url)
+        if (url?.protocol !== 'graphit-preview:' || !url.host) throw new Error('Could not display this preview.')
+      }
+      const result = await snapshotOf(source, opened)
+      if (active) setSnapshot(result)
+    }
+    setSnapshot(undefined)
+    setLoadError('')
+    open().catch(e => {
+      release()
+      if (active) setLoadError(message(e))
+    })
+    return () => {
+      active = false
+      release()
+    }
+  }, [projectId, source, html])
+
+  return { snapshot, loadError }
 }
 
 // Match the canvas zoom controls.
@@ -33,14 +68,13 @@ const maxZoom = 2.5
 const step = 1.2
 
 export function ResultPreview({ projectId, resultSource, choice, notes, saveNotes, close }: Props) {
-  const { source, html } = choice
+  const { source } = choice
   const dialog = useRef<HTMLDialogElement>(null)
   const review = useSelectionSteering(projectId)
   const steerButton = useRef<HTMLButtonElement>(null)
-  const [drag, setDrag] = useState<{ target: PreviewTarget; pointerId: number; over: boolean }>()
+  const [drag, setDrag] = useState<{ target: Promise<PreviewTarget | undefined>; pointerId: number; over: boolean }>()
   const [mark, setMark] = useState<PreviewMark>()
-  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof loadPreview>>>()
-  const [loadError, setLoadError] = useState('')
+  const { snapshot, loadError } = useBrowserPreview(projectId, choice)
   const [mode, setMode] = useState<'view' | PreviewTarget['kind']>('view')
   const [zoom, setZoom] = useState(1)
   const [draft, setDraft] = useState<{ target: PreviewTarget; value: string }>()
@@ -53,15 +87,6 @@ export function ResultPreview({ projectId, resultSource, choice, notes, saveNote
     element.showModal()
     return () => element.close()
   }, [])
-
-  useEffect(() => {
-    let active = true
-    loadPreview(projectId, { source, html }).then(
-      result => { if (active) setSnapshot(result) },
-      e => { if (active) setLoadError(message(e)) },
-    )
-    return () => { active = false }
-  }, [projectId, source, html])
 
   function selectMode(next: typeof mode, note?: PreviewNote) {
     setDrag(undefined)
@@ -120,7 +145,9 @@ export function ResultPreview({ projectId, resultSource, choice, notes, saveNote
       onPointerUp={event => {
         if (drag?.pointerId !== event.pointerId) return
         setDrag(undefined)
-        if (overSteer(event)) steer(drag.target)
+        if (overSteer(event)) void drag.target.then(target => {
+          if (target && dialog.current?.open) steer(target)
+        })
       }}
       onLostPointerCapture={cancelDrag} onPointerCancel={cancelDrag}
       onCancel={event => {
@@ -139,7 +166,7 @@ export function ResultPreview({ projectId, resultSource, choice, notes, saveNote
               data-drop={mode === 'element' ? (drag?.over ? 'over' : 'ready') : undefined}
               disabled={saving || !mark || mark.target !== target}
               onClick={() => {
-                if (mark && mark.target === target) steer({ ...target, rect: mark.rect }, draft?.value ?? selected?.note)
+                if (mark && mark.target === target) steer(mark.visible, draft?.value ?? selected?.note)
               }}>
               <Crosshair /> Steer
             </button>

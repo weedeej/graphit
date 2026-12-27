@@ -8,11 +8,15 @@
   border-radius: 8px;
   background: var(--canvas);
 }
-.result-thumbnail img { object-fit: contain; }
+.result-thumbnail > :is(iframe, img) { display: block; border: 0; }
+.result-thumbnail img { width: 100%; height: 100%; object-fit: contain; }
 /* Lay the interface out at page size before scaling it into the thumbnail. */
 .result-thumbnail > iframe {
   --scale: .125;
+  color-scheme: light;
+  background: Canvas;
   width: calc(100% / var(--scale));
   height: calc(100% / var(--scale));
+  transform-origin: top left;
   transform: scale(var(--scale));
 }

@@ -283,6 +283,8 @@ export interface Graphit {
   proposeFollowUp(projectId: string, instruction: string, evidence: ResultEvidence): Promise<void>
   openResultSource(projectId: string, target: string): Promise<import('./result-source').ResultSource | null>
   openResultPreview(projectId: string, target: string): Promise<import('./result-source').PreviewContent>
+  openBrowserPreview(projectId: string, source: string, html?: string): Promise<import('./browser-preview').BrowserPreview>
+  closeBrowserPreview(url: string): Promise<void>
   onCanvasProposed(callback: (canvas: CanvasDoc, project?: Project) => void): () => void
   setCanvasCompleted(id: string, completed: boolean): Promise<void>
   setAutoCompleteDays(days?: number): Promise<void>

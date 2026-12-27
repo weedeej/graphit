@@ -148,9 +148,11 @@ test('redoing Add node keeps the restored card visible and clear of the canvas c
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } })
   // Both central positions are occupied, so Add node places the card below them.
-  await installCanvas(page, graph)
+  const modelSettings = { model: 'canvas', effort: 'high' }
+  await installCanvas(page, { ...graph, modelSettings })
   await page.route('https://graphit.test/', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
   await page.goto('https://graphit.test/')
+  await page.evaluate(() => localStorage.setItem('graphit.modelSettings.project', JSON.stringify({ model: 'legacy' })))
   await page.addStyleTag({ content: outputFiles.find(file => file.path.endsWith('.css')).text })
   await page.addScriptTag({ content: outputFiles.find(file => file.path.endsWith('.js')).text })
   const button = name => page.getByRole('button', { name, exact: true })
@@ -161,11 +163,17 @@ test('redoing Add node keeps the restored card visible and clear of the canvas c
   await button('Add node').click()
   await card.waitFor()
   await inspector.waitFor()
+  const added = await page.evaluate(() => window.saved)
+  assert.deepEqual(added.modelSettings, modelSettings)
+  assert.equal(added.nodes.at(-1).modelSettings, undefined)
+  assert.equal(added.nodes.at(-1).inheritedModelSettings, undefined)
   await button('Undo').click()
   await card.waitFor({ state: 'hidden' })
   await inspector.waitFor({ state: 'hidden' })
+  assert.deepEqual(await page.evaluate(() => window.saved), { ...graph, modelSettings })
   await button('Redo').click()
   await card.waitFor()
+  assert.deepEqual(await page.evaluate(() => window.saved), added)
   const [node, canvas, toolbar, zoom, minimap] = await Promise.all([
     card.boundingBox(), page.getByRole('application').boundingBox(), page.locator('.toolbar').boundingBox(),
     page.locator('.zoom').boundingBox(), map.boundingBox(),

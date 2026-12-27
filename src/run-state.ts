@@ -118,7 +118,7 @@ export function recoverInputs(doc: CanvasDoc, graph: Graph, folder: string, docs
   const tasks = new Map(graph.nodes.map(task => [task.id, task]))
   const events = new Map(doc.progress.map(event => [event.nodeId, event]))
   const candidates = [...parents.keys()].map(nodeId => ({ nodeId, status: 'running' as const }))
-  const valid = new Set(progressAfterEdit(approved, graph, candidates).map(p => p.nodeId))
+  const valid = new Set(progressAfterEdit(approved, graph, candidates, doc.graph).map(p => p.nodeId))
   const completed = new Set<string>()
   const canvas = { ...doc, graph }
   const states = new Map(run?.nodes.map(node => [node.nodeId, node]))

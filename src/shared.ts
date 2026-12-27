@@ -238,6 +238,7 @@ export type Library = {
   tabs: string[]
   activeId: string
   autoCompleteDays?: number
+  lastCanvasProjectId?: string
 }
 
 // Frames share the canvas node namespace. Only a surviving group can claim

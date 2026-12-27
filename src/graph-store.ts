@@ -6,7 +6,7 @@ import { checkChildNeeds } from './child-needs'
 import { validContext } from './node-context'
 import { graphOrder } from './plan'
 import { validResultEvidence } from './result-evidence'
-import { example, validModelSettings, type Graph } from './shared'
+import { example, validModelPreferences, validModelSettings, type Graph } from './shared'
 
 export { validModelSettings }
 
@@ -14,7 +14,7 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
   const value = graph as Partial<Graph> | null
   if (
     typeof value?.title !== 'string' ||
-    !validModelSettings(value.modelSettings) ||
+    !validModelPreferences({ lastCanvas: value.modelSettings }) ||
     !Array.isArray(value.nodes) ||
     !Array.isArray(value.edges) ||
     !value.nodes.every((node) =>

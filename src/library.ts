@@ -10,9 +10,9 @@ import type { GitReviewState } from './git-review'
 import { gitReviewKey, type GitReviewFile } from './git-types'
 import { validateHandoff } from './handoff'
 import { interactionDays } from './interaction-time'
-import { chooseModel, inheritedSelection } from './model-preferences'
+import { chooseModel, newCanvasSelection } from './model-preferences'
 import { referenceTargets } from './node-context'
-import { activityAfterEdit, interruptProgress, runOrder, settledActivity } from './plan'
+import { activityAfterEdit, interruptProgress, runOrder, sameModelSettings, settledActivity } from './plan'
 import { checkPinDraft, checkProjectPins, validNodePinSource, type NodePinSource, type ProjectPin } from './project-pins'
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
 import { validResultEvidence, validResultNotes, type ResultEvidence } from './result-evidence'
@@ -24,8 +24,12 @@ import {
 import {
   example, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, validModelPreferenceScope,
   validModelSettings, validResultOrigin, type Activity, type CanvasDoc, type Experiment, type Graph, type Library,
-  type ModelPreferences, type ModelSettings, type Progress, type Project, type RunMode, type Step, type UsageAttempt,
+  type ModelPreferences, type ModelPreferenceScope, type ModelSettings, type Progress, type Project, type RunMode,
+  type Step, type UsageAttempt,
 } from './shared'
+
+type CanvasSelection = Pick<Graph, 'modelSettings'>
+type CheckCanvasSelection = (sourceFolder: string, destinationFolder: string, settings: ModelSettings) => Promise<boolean>
 
 function readOptional(path: string): unknown {
   try {
@@ -42,6 +46,13 @@ function directory(path: string) {
     if (statSync(folder).isDirectory()) return folder
   } catch { /* The selected folder may have been moved or deleted. */ }
   throw new Error('Project folder unavailable. ' + path)
+}
+
+function checkedFolder({ folder: path, experiment }: Project) {
+  const folder = directory(path)
+  if (relative(path, folder)) throw new Error('The project path has changed. Choose the folder again.')
+  if (experiment) verifyWorktree(folder, experiment.checkout)
+  return folder
 }
 
 function createCanvas(projectId: string, graph?: Graph): CanvasDoc {
@@ -88,6 +99,21 @@ function withModelPreferences(project: Project, preferences: ModelPreferences) {
   if (Object.keys(preferences).length) updated.modelPreferences = structuredClone(preferences)
   else delete updated.modelPreferences
   return updated
+}
+
+function withPreference(data: Library, project: Project, scope: ModelPreferenceScope, settings?: ModelSettings, canvasEdit = false) {
+  const preferences = { ...project.modelPreferences }
+  if (settings === undefined) delete preferences[scope]
+  else preferences[scope] = settings
+  let { lastCanvasProjectId } = data
+  if (scope === 'lastCanvas') {
+    if (settings) lastCanvasProjectId = project.id
+    // Reset on a canvas also supersedes the choice it inherited from a different project.
+    else if (canvasEdit || lastCanvasProjectId === project.id) lastCanvasProjectId = undefined
+  }
+  if (lastCanvasProjectId === data.lastCanvasProjectId && isDeepStrictEqual(preferences, project.modelPreferences ?? {})) return data
+  const projects = data.projects.map(item => item === project ? withModelPreferences(item, preferences) : item)
+  return { ...data, projects, lastCanvasProjectId }
 }
 
 function validProgress(event: Progress, node: Step | undefined, activity: Activity[]) {
@@ -213,7 +239,7 @@ export class LibraryStore {
   readonly data: Library
   private readonly index: string
 
-  constructor(private readonly profile: string, initialFolder: string) {
+  constructor(private readonly profile: string, initialFolder: string, private readonly checkSelection?: CheckCanvasSelection) {
     this.index = join(profile, 'library.json')
     const manifest = readOptional(this.index)
     if (manifest === undefined) {
@@ -229,13 +255,14 @@ export class LibraryStore {
       this.saveIndex(this.data)
       return
     }
-    const { projects, canvases: ids, tabs, activeId, autoCompleteDays } =
+    const { projects, canvases: ids, tabs, activeId, autoCompleteDays, lastCanvasProjectId } =
       manifest as Omit<Library, 'canvases'> & { canvases: string[] }
     if (!Array.isArray(projects) || !projects.every(p =>
       typeof p?.id === 'string' && typeof p.folder === 'string' && isAbsolute(p.folder) &&
       validModelPreferences(p.modelPreferences) &&
       (p.experiment === undefined || validExperiment(p.experiment))) ||
       new Set(projects.map(p => p.id)).size !== projects.length ||
+      (lastCanvasProjectId !== undefined && !projects.some(p => p.id === lastCanvasProjectId && p.modelPreferences?.lastCanvas)) ||
       !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
       new Set(ids).size !== ids.length || !validTabs(ids, tabs, activeId) || !validAutoCompleteDays(autoCompleteDays)) {
       throw new Error('Invalid project library at ' + this.index)
@@ -272,7 +299,10 @@ export class LibraryStore {
       if (migrateSavedInputs(doc, canvases)) migrated.add(doc.id)
     }
     for (const project of projects) checkProjectPins(project, canvases)
-    this.data = { projects, canvases, tabs, activeId, ...(autoCompleteDays !== undefined && { autoCompleteDays }) }
+    this.data = {
+      projects, canvases, tabs, activeId, ...(autoCompleteDays !== undefined && { autoCompleteDays }),
+      ...(lastCanvasProjectId !== undefined && { lastCanvasProjectId }),
+    }
     const restored = this.recover(canvases.map(restoredCanvas), true)
     restored.forEach((doc, i) => {
       if (migrated.has(doc.id) || !isDeepStrictEqual(doc, canvases[i])) this.write(doc, canvases[i])
@@ -305,11 +335,22 @@ export class LibraryStore {
   private saveIndex(data: Library) {
     saveJson(this.index, { ...data, canvases: data.canvases.map(c => c.id) })
     Object.assign(this.data, data)
+    if (data.lastCanvasProjectId === undefined) delete this.data.lastCanvasProjectId
   }
 
-  private write(doc: CanvasDoc, previous?: CanvasDoc) {
+  private write(doc: CanvasDoc, previous?: CanvasDoc, index = this.data) {
     const folder = this.folder(doc.id)
-    const commit = () => saveJson(join(folder, 'canvas.json'), doc)
+    const path = join(folder, 'canvas.json')
+    const commit = () => {
+      saveJson(path, doc)
+      if (previous && index !== this.data) {
+        // A failed preference write must leave this edit retryable, including its snapshot.
+        try { this.saveIndex(index) } catch (error) {
+          saveJson(path, previous)
+          throw error
+        }
+      }
+    }
     if (!previous) mkdirSync(folder, { recursive: true })
     if (previous && doc.graph !== previous.graph) withSnapshot(folder, previous.graph, commit)
     else commit()
@@ -331,16 +372,12 @@ export class LibraryStore {
   setModelPreference(projectId: unknown, scope: unknown, settings?: unknown): ModelPreferences {
     const project = this.project(projectId)
     if (!validModelPreferenceScope(scope) || !validModelSettings(settings)) throw new Error('Invalid model preference.')
-    const preferences = structuredClone(project.modelPreferences ?? {})
     // Listing a provider's models does not commit a new default.
-    if (settings?.provider && !settings.model) return preferences
-    if (settings === undefined) delete preferences[scope]
-    else preferences[scope] = { ...settings }
-    if (!isDeepStrictEqual(preferences, project.modelPreferences ?? {})) {
-      const projects = this.data.projects.map(item => item === project ? withModelPreferences(item, preferences) : item)
-      this.saveIndex({ ...this.data, projects })
+    if (!settings?.provider || settings.model) {
+      const next = withPreference(this.data, project, scope, settings)
+      if (next !== this.data) this.saveIndex(next)
     }
-    return preferences
+    return structuredClone(this.project(projectId).modelPreferences ?? {})
   }
 
   forgetProviderModelPreferences(providerId: string) {
@@ -351,7 +388,10 @@ export class LibraryStore {
       const kept = entries.filter(([, settings]) => settings.provider !== providerId)
       return kept.length === entries.length ? project : withModelPreferences(project, Object.fromEntries(kept))
     })
-    if (projects.some((project, i) => project !== this.data.projects[i])) this.saveIndex({ ...this.data, projects })
+    if (projects.some((project, i) => project !== this.data.projects[i])) {
+      const source = projects.find(project => project.id === this.data.lastCanvasProjectId)
+      this.saveIndex({ ...this.data, projects, lastCanvasProjectId: source?.modelPreferences?.lastCanvas && source.id })
+    }
   }
 
   private savePins(project: Project, pins: ProjectPin[]) {
@@ -397,23 +437,61 @@ export class LibraryStore {
   }
 
   projectFolder(projectId: string) {
-    const { folder: path, experiment } = this.project(projectId)
+    return checkedFolder(this.project(projectId))
+  }
+
+  // Check the latest choice first, then the destination's own choice. Commit
+  // synchronously after checking so a Reset or deletion cannot race the save.
+  private async withCanvasSelection<T>(destination: Project, create: (selection: CanvasSelection) => T): Promise<T> {
+    if (!this.checkSelection) return create(newCanvasSelection(destination.modelPreferences))
+    const { lastCanvasProjectId } = this.data
+    for (const id of new Set([lastCanvasProjectId, destination.id])) {
+      const source = this.data.projects.find(p => p.id === id)
+      const { modelSettings } = newCanvasSelection(source?.modelPreferences)
+      if (!source || !modelSettings) continue
+      let available = false
+      try {
+        const from = checkedFolder(source)
+        const to = source === destination ? from : checkedFolder(destination)
+        available = await this.checkSelection(from, to, { ...modelSettings }) &&
+          from === checkedFolder(source) && (source === destination || to === checkedFolder(destination))
+      } catch { /* A missing folder or unavailable provider cannot supply a new selection. */ }
+      if (lastCanvasProjectId !== this.data.lastCanvasProjectId ||
+        !sameModelSettings(modelSettings, this.project(source.id).modelPreferences?.lastCanvas)) break
+      if (available) return create({ modelSettings })
+    }
+    return create({})
+  }
+
+  private projectAt(path: string): Project {
     const folder = directory(path)
-    if (relative(path, folder)) throw new Error('The project path has changed. Choose the folder again.')
-    if (experiment) verifyWorktree(folder, experiment.checkout)
-    return folder
+    return this.data.projects.find(p => !relative(p.folder, folder)) ?? { id: randomUUID(), folder }
+  }
+
+  async openProjectWithSelection(path: string) {
+    const project = this.projectAt(path)
+    if (this.data.canvases.some(c => c.projectId === project.id)) return this.activateProject(project)
+    return this.withCanvasSelection(project, selection => this.activateProject(project, selection))
   }
 
   openProject(path: string) {
-    const folder = directory(path)
-    const known = this.data.projects.find(p => !relative(p.folder, folder))
-    const project = known ?? { id: randomUUID(), folder }
+    return this.activateProject(this.projectAt(path))
+  }
+
+  private activateProject(destination: Project, selection?: CanvasSelection) {
     const { activeId, tabs, canvases, projects } = this.data
+    // Another open may have completed while checking the destination's provider.
+    const known = projects.find(p => !relative(p.folder, destination.folder))
+    const project = known ?? destination
     const existing = [activeId, ...tabs].map(id => canvases.find(c => c.id === id))
       .find(c => c?.projectId === project.id) ?? canvases.find(c => c.projectId === project.id)
     const canvas = existing ?? createCanvas(project.id)
     if (existing) this.interact(canvas.id)
-    else this.write(canvas)
+    else {
+      checkedFolder(project)
+      Object.assign(canvas.graph, selection ?? newCanvasSelection(known?.modelPreferences))
+      this.write(canvas)
+    }
     this.saveIndex({
       ...this.data,
       projects: known ? projects : [...projects, project],
@@ -425,41 +503,80 @@ export class LibraryStore {
   }
 
   newCanvas(projectId: unknown, modelSettings?: ModelSettings) {
-    const canvas = createCanvas(this.project(projectId).id)
-    Object.assign(canvas.graph.nodes[0], inheritedSelection(modelSettings))
-    return this.addCanvas(canvas, canvas.id)
+    const project = this.project(projectId)
+    const canvas = createCanvas(project.id)
+    if (modelSettings === undefined) return this.addCanvas(canvas, canvas.id)
+    const selection = newCanvasSelection({ lastCanvas: modelSettings })
+    const data = withPreference(this.data, project, 'lastCanvas', selection.modelSettings)
+    return this.addCanvas(canvas, canvas.id, selection, data)
+  }
+
+  async newCanvasForProject(projectId: unknown, modelSettings?: ModelSettings) {
+    if (modelSettings !== undefined) return this.newCanvas(projectId, modelSettings)
+    const project = this.project(projectId)
+    return this.withCanvasSelection(project, selection => {
+      const canvas = createCanvas(project.id)
+      return this.addCanvas(canvas, canvas.id, selection)
+    })
   }
 
   proposeCanvas(projectId: string, input: unknown) {
-    const canvas = createCanvas(this.project(projectId).id, proposedGraph(input))
-    return this.addCanvas(canvas, this.data.activeId || canvas.id)
+    return this.addProposal(createCanvas(this.project(projectId).id, proposedGraph(input)))
+  }
+
+  async proposeCanvasWithSelection(projectId: string, input: unknown) {
+    return this.proposeWithSelection(createCanvas(this.project(projectId).id, proposedGraph(input)))
   }
 
   proposeFollowUp(projectId: string, instruction: unknown, evidence: unknown) {
-    const canvas = resultProposal(this.project(projectId).id, instruction, evidence)
-    return this.addCanvas(canvas, this.data.activeId || canvas.id)
+    return this.addProposal(resultProposal(this.project(projectId).id, instruction, evidence))
+  }
+
+  async proposeFollowUpWithSelection(projectId: string, instruction: unknown, evidence: unknown) {
+    return this.proposeWithSelection(resultProposal(this.project(projectId).id, instruction, evidence))
+  }
+
+  private proposeWithSelection(canvas: CanvasDoc) {
+    return this.withCanvasSelection(this.project(canvas.projectId), selection => this.addProposal(canvas, selection))
+  }
+
+  private addProposal(canvas: CanvasDoc, selection?: CanvasSelection) {
+    return this.addCanvas(canvas, this.data.activeId || canvas.id, selection)
   }
 
   addExperiment(folder: string, experiment: Experiment, instruction: string, evidence: ResultEvidence) {
+    return this.prepareExperiment(folder, experiment, instruction, evidence).save({})
+  }
+
+  async addExperimentWithSelection(folder: string, experiment: Experiment, instruction: string, evidence: ResultEvidence) {
+    const { project, save } = this.prepareExperiment(folder, experiment, instruction, evidence)
+    return this.withCanvasSelection(project, save)
+  }
+
+  private prepareExperiment(folder: string, experiment: Experiment, instruction: string, evidence: ResultEvidence) {
     if (!validExperiment(experiment)) throw new Error('Invalid experiment.')
     const { checkout, origin, projectId } = experiment
     const sourceId = 'canvasId' in origin ? this.canvas(origin.canvasId).projectId : this.project(origin.projectId).id
     if (sourceId !== projectId) throw new Error('Invalid result source.')
     const project = { id: randomUUID(), folder: directory(folder), experiment }
-    if (this.data.projects.some(p => !relative(p.folder, project.folder))) {
-      throw new Error('This worktree already belongs to a project.')
-    }
-    verifyWorktree(project.folder, checkout)
     const canvas = resultProposal(project.id, instruction, evidence, checkout.branch)
-    this.addCanvas(canvas, canvas.id, [...this.data.projects, project])
-    return { project, canvas }
+    const save = (selection: CanvasSelection) => {
+      if (this.data.projects.some(p => !relative(p.folder, project.folder))) {
+        throw new Error('This worktree already belongs to a project.')
+      }
+      checkedFolder(project)
+      this.addCanvas(canvas, canvas.id, selection, { ...this.data, projects: [...this.data.projects, project] })
+      return { project, canvas }
+    }
+    return { project, save }
   }
 
-  private addCanvas(canvas: CanvasDoc, activeId: string, projects = this.data.projects) {
+  private addCanvas(canvas: CanvasDoc, activeId: string,
+    selection = newCanvasSelection(this.project(canvas.projectId).modelPreferences), data = this.data) {
+    Object.assign(canvas.graph, selection)
     this.write(canvas)
     this.saveIndex({
-      ...this.data, projects, canvases: [...this.data.canvases, canvas],
-      tabs: [...this.data.tabs, canvas.id], activeId,
+      ...data, canvases: [...data.canvases, canvas], tabs: [...data.tabs, canvas.id], activeId,
     })
     return canvas
   }
@@ -576,11 +693,14 @@ export class LibraryStore {
   }
 
   private updateGraph(canvas: CanvasDoc, graph: Graph, groups: unknown = canvas.groups) {
-    const next = recoverInputs(settled(canvas), graph, this.project(canvas.projectId).folder, this.data.canvases)
+    const project = this.project(canvas.projectId)
+    const next = recoverInputs(settled(canvas), graph, project.folder, this.data.canvases)
     if (groups !== undefined) next.groups = normalizeCanvasGroups(graph, groups)
     const activity = activityAfterEdit(graph, canvas.activity)
     if (canvas.gitReviews) next.gitReviews = canvas.gitReviews.filter(r => graph.nodes.some(node => node.id === r.nodeId))
-    this.write({ ...next, activity, lastInteractedAt: Date.now() }, canvas)
+    const index = sameModelSettings(canvas.graph.modelSettings, graph.modelSettings) ? this.data
+      : withPreference(this.data, project, 'lastCanvas', graph.modelSettings, true)
+    this.write({ ...next, activity, lastInteractedAt: Date.now() }, canvas, index)
   }
 
   begin(id: string, mode: RunMode) {

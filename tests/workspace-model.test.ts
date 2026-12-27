@@ -1,0 +1,119 @@
+// node_modules/.bin/esbuild tests/workspace-model.test.ts --bundle --platform=node --packages=external | node
+import assert from 'node:assert/strict'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test, { type TestContext } from 'node:test'
+import { build } from 'esbuild'
+import { chromium } from 'playwright-core'
+import { LibraryStore } from '../src/library'
+import { chooseCanvasModel, chooseModel, inheritedSelection, resolveModelSettings } from '../src/model-preferences'
+import { example, type Graph, type Graphit } from '../src/shared'
+
+const choice = { model: 'advanced', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'standard' } as const
+
+function setup(t: TestContext) {
+  const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-workspace-model-')))
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const open = () => new LibraryStore(profile, profile)
+  const store = open()
+  const id = store.data.activeId
+  const graph = structuredClone(example)
+  Object.assign(graph.nodes[0], inheritedSelection({ model: 'legacy' }))
+  graph.nodes[1].modelSettings = {}
+  Object.assign(graph.nodes[2], inheritedSelection({ model: 'another' }))
+  store.edit(id, graph)
+  store.begin(id, 'run')
+  const results = graph.nodes.map(({ id }) => ({ nodeId: id, status: 'completed' as const, output: 'Saved ' + id }))
+  for (const result of results) store.checkpoint(id, result)
+  return { store, open, id, graph, results }
+}
+
+test('workspace model edits, Undo, Redo and Reset keep results and determine the next canvas choice', async t => {
+  const { store, open, id, graph, results } = setup(t)
+  const browser = await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.route('https://graphit.test/', route => route.fulfill({ contentType: 'text/html', body: '<main></main>' }))
+  await page.goto('https://graphit.test/')
+  const save: Graphit['save'] = async (graph, id, groups) => store.edit(id, graph, groups)
+  await page.exposeFunction('save', save)
+  await page.exposeFunction('newCanvas', store.newCanvasForProject.bind(store))
+  await page.exposeFunction('setTabs', store.setTabs.bind(store))
+  await page.evaluate(data => { Object.assign(window, data) }, { initial: store.data, choice })
+  // Bind the public workspace actions to a test host, using the same graph bridge as the editor.
+  const { outputFiles } = await build({
+    bundle: true, write: false, jsx: 'automatic',
+    stdin: {
+      resolveDir: join(process.cwd(), 'src'), loader: 'tsx',
+      contents: `
+        import { createRoot } from 'react-dom/client'
+        import { useWorkspace } from './workspace'
+        window.graphit = { save, newCanvas, setTabs, onProgress: () => () => {} }
+        localStorage.setItem('graphit.modelSettings.' + initial.projects[0].id, JSON.stringify({ model: 'unrelated' }))
+        function Host() {
+          const app = useWorkspace(initial)
+          const doc = app.documents.find(doc => doc.id === app.activeId)
+          return <>
+            <button onClick={() => app.setCanvasModel(doc, choice)}>Choose</button>
+            <button onClick={() => app.setCanvasModel(doc, { provider: 'incomplete' })}>Incomplete</button>
+            <button onClick={() => app.setCanvasModel(doc)}>Reset</button>
+            <button onClick={() => app.travel(doc, true)}>Undo</button>
+            <button onClick={() => app.travel(doc, false)}>Redo</button>
+            <button onClick={() => app.choose(doc.projectId)}>New</button>
+            <output>{JSON.stringify({ graph: doc.graph, progress: doc.progress })}</output>
+            {app.error && <div role="alert">{app.error}</div>}
+          </>
+        }
+        createRoot(document.querySelector('main')).render(<Host />)
+      `,
+    },
+  })
+  await page.addScriptTag({ content: outputFiles[0].text })
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
+  const current = async () => JSON.parse(await page.locator('output').innerText())
+  const changed = chooseCanvasModel(graph, choice)
+  async function check(action: string, expected: Graph) {
+    await click(action)
+    assert.deepEqual(await current(), { graph: expected, progress: results })
+    await t.waitFor(() => assert.deepEqual(store.canvas(id).graph, expected))
+    const saved = open().canvas(id)
+    assert.deepEqual(saved.graph, expected)
+    assert.deepEqual(saved.run?.graph, graph)
+    assert.deepEqual(saved.progress, results)
+  }
+  await check('Choose', changed)
+  await click('Incomplete')
+  await page.getByRole('alert').filter({ hasText: /invalid model/i }).waitFor()
+  await check('Undo', graph)
+  await check('Redo', changed)
+  await check('Reset', chooseCanvasModel(changed))
+  await check('Undo', changed)
+  await click('New')
+  await t.waitFor(() => assert.notEqual(store.data.activeId, id))
+  const created = open().canvas(store.data.activeId).graph
+  await t.waitFor(async () => assert.deepEqual((await current()).graph, created))
+  assert.deepEqual(created.modelSettings, choice)
+  assert.deepEqual(resolveModelSettings({ kind: 'node', graph: created, node: created.nodes[0] }), choice)
+})
+
+test('a direct node Reset still invalidates that branch even after restoring an old inherited copy', t => {
+  const { id, store, graph, open, results } = setup(t)
+  store.edit(id, chooseCanvasModel(graph, choice))
+  store.edit(id, graph)
+  const reset = { ...graph, nodes: graph.nodes.with(2, chooseModel(graph.nodes[2])) }
+  store.edit(id, reset)
+  assert.deepEqual(open().canvas(id).progress, [results[0], results[1]])
+})
+
+test('pending proposals permit canvas choices without permitting direct changes to pending nodes', t => {
+  const { store, open } = setup(t)
+  const { id, graph } = store.proposeCanvas(store.data.projects[0].id, {
+    title: 'Proposed', nodes: [{ id: 'task', title: 'Task', instruction: 'Review.' }], edges: [],
+  })
+  const changed = chooseCanvasModel(graph, choice)
+  store.edit(id, changed)
+  assert.deepEqual(open().canvas(id).graph, changed)
+  const edited = { ...changed, nodes: [chooseModel(changed.nodes[0], {})] }
+  assert.throws(() => store.edit(id, edited), /pending/i)
+})

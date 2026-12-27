@@ -98,7 +98,7 @@ export function resultBranch(store: LibraryStore, chats: Chats, target: unknown,
     if (!base?.revision) throw new Error('The checkout or its changes have changed. Review the experiment again.')
     const { folder, checkout } = await createWorktree(parent, base.repo, base.revision, branch, recheck)
     try {
-      return store.addExperiment(folder, { checkout, origin, projectId }, instruction, evidence)
+      return await store.addExperimentWithSelection(folder, { checkout, origin, projectId }, instruction, evidence)
     } catch (error) {
       throw new Error('Could not save the experiment. The worktree is at ' + folder + '. ' +
         (error instanceof Error ? error.message : String(error)))

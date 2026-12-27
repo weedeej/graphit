@@ -33,7 +33,15 @@ async function appServer() {
   for await (const line of input) {
     const { method, id, params } = JSON.parse(line)
     if (id === undefined) continue
-    if (method === 'thread/start') {
+    if (method === 'config/read' || method === 'model/list') {
+      const file = require('node:path').join(params.cwd ?? process.cwd(), 'catalog.json')
+      const fs = require('node:fs')
+      const { config = {}, models } = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : {}
+      const data = models?.[params.modelProvider ?? 'openai']
+      if (method === 'config/read') send({ id, result: { config } })
+      else if (data) send({ id, result: { data } })
+      else send({ id, error: { message: 'Models unavailable' } })
+    } else if (method === 'thread/start') {
       if (params.dynamicTools?.some(tool => tool.name === 'graphit_app_restart_ready')) record('restart tool')
       send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
     } else if (method === 'turn/start') {
@@ -152,6 +160,7 @@ async function fixture(t) {
   }
   const electron = {
     app, BrowserWindow,
+    dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [join(root, 'other')] }) },
     protocol: { registerSchemesAsPrivileged() {} }, session: { defaultSession: sender.session },
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, Menu: { setApplicationMenu() {} },
   }
@@ -182,8 +191,87 @@ async function fixture(t) {
     assert.equal(existsSync(join(profile, 'app-restart.json')), false)
     assert.equal(existsSync(join(profile, 'intermediate-builds')), false)
   }
-  return { id, project, invoke, connect, answer, chat, events, saved, checkPrivate, checkDesktop, workspace }
+  return { id, project, invoke, connect, answer, chat, events, saved, checkPrivate, checkDesktop, workspace,
+    other: join(root, 'other') }
 }
+
+function catalog(folder, config, models) {
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, 'app-server'), '(' + appServer.toString() + ')()')
+  writeFileSync(join(folder, 'catalog.json'), JSON.stringify({ config, models }))
+}
+
+test('a new canvas checks the destination Codex provider, model and options before reusing a saved choice', async t => {
+  const { id, project, invoke, saved, workspace, other } = await fixture(t)
+  const settings = { model: 'base', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'standard' }
+  const model = { model: 'base', supportedReasoningEfforts: [{ reasoningEffort: 'high' }],
+    serviceTiers: [{ id: 'priority', name: 'Fast' }], availableAccessPrograms: { cyber: ['standard'] } }
+  const config = { openai_base_url: 'https://example.com/original' }
+  catalog(workspace, config, { openai: [model] })
+  catalog(other, config, { openai: [model] })
+  await invoke('save', { ...saved(id).graph, modelSettings: settings }, id)
+  await invoke('set-model-preference', project, 'quickChat', { model: 'chat' })
+  const opened = await invoke('choose-workspace')
+  assert.deepEqual(opened.canvas.graph.modelSettings, settings)
+  const create = async () => (await invoke('new-canvas', opened.project.id)).graph.modelSettings
+  catalog(other, { openai_base_url: 'https://example.com/different' }, { openai: [model] })
+  assert.equal(await create(), undefined)
+  catalog(other, { model_provider: 'different' }, { different: [model] })
+  assert.equal(await create(), undefined)
+  for (const change of [{ model: 'other' }, { supportedReasoningEfforts: [] }, { serviceTiers: [] },
+    { availableAccessPrograms: null }]) {
+    catalog(other, config, { openai: [{ ...model, ...change }] })
+    assert.equal(await create(), undefined)
+  }
+  catalog(other, config, { openai: [model] })
+  assert.deepEqual(await create(), settings)
+  assert.deepEqual(saved(opened.canvas.id).graph.modelSettings, settings)
+})
+
+test('a named provider can cross projects with different defaults only if its route matches', async t => {
+  const { project, invoke, workspace, other, checkPrivate } = await fixture(t)
+  const settings = { provider: 'team', model: 'base' }
+  const team = { base_url: 'https://example.com/team', experimental_bearer_token: 'Private credential' }
+  const models = { team: [{ model: 'base' }] }
+  catalog(workspace, { model_provider: 'one', model_providers: { team } }, models)
+  const destination = { model_provider: 'two', model_providers: { team } }
+  catalog(other, destination, models)
+  await invoke('set-model-preference', project, 'lastCanvas', settings)
+  const opened = await invoke('choose-workspace')
+  assert.deepEqual(opened.canvas.graph.modelSettings, settings)
+  const create = async () => (await invoke('new-canvas', opened.project.id)).graph.modelSettings
+  for (const change of [{ base_url: 'https://example.com/different' }, { experimental_bearer_token: 'Private other' }]) {
+    catalog(other, { ...destination, model_providers: { team: { ...team, ...change } } }, models)
+    assert.equal(await create(), undefined)
+  }
+  catalog(other, destination, { two: models.team })
+  assert.equal(await create(), undefined)
+  assert.doesNotMatch(JSON.stringify(await invoke('load')), /Private /)
+  checkPrivate()
+})
+
+test('new projects and proposals reuse an available managed provider by ID only', async t => {
+  const { project, invoke, chat, other } = await fixture(t)
+  mkdirSync(other)
+  const [provider] = await invoke('save-provider', { name: 'Team', baseUrl: 'https://example.com/team' })
+  await invoke('save-provider', { name: 'Other', baseUrl: 'https://example.com/other' })
+  let available = true
+  t.mock.method(globalThis, 'fetch', async url => Response.json({
+    data: available || url !== provider.baseUrl + '/models' ? [{ id: 'base' }] : [],
+  }))
+  const settings = { provider: provider.id, model: 'base' }
+  await invoke('set-model-preference', project, 'lastCanvas', settings)
+  const opened = await invoke('choose-workspace')
+  assert.deepEqual(opened.canvas.graph.modelSettings, settings)
+  await invoke('propose-follow-up', project, 'Review the result.', { source: 'Result', quote: 'Check' })
+  await chat('Private proposal')
+  const proposals = (await invoke('load')).canvases.filter(doc => doc.graph.nodes.some(node => node.pending))
+  assert.deepEqual(proposals.map(doc => doc.graph.modelSettings), [settings, settings])
+  available = false
+  assert.equal((await invoke('new-canvas', opened.project.id)).graph.modelSettings, undefined)
+  await invoke('delete-provider', provider.id)
+  assert.equal((await invoke('new-canvas', opened.project.id)).graph.modelSettings, undefined)
+})
 
 test('a legacy checkbox never delays a child for another canvas’s question or an open chat', async t => {
   const { id, project, invoke, connect, answer, events, saved, checkPrivate, checkDesktop } = await fixture(t)

@@ -139,18 +139,31 @@ function sameContext(before: Step, after: Step) {
     sameMentions(before, after, 'title') && sameMentions(before, after, 'instruction')
 }
 
-function sameModelSettings(before?: ModelSettings, after?: ModelSettings) {
-  return before?.provider === after?.provider && before?.model === after?.model && before?.effort === after?.effort &&
-    before?.serviceTier === after?.serviceTier && before?.cyberAccessProgram === after?.cyberAccessProgram
+export function sameModelSettings(before?: ModelSettings, after?: ModelSettings) {
+  if (!before || !after) return before === after
+  return before.provider === after.provider && before.model === after.model && before.effort === after.effort &&
+    before.serviceTier === after.serviceTier && before.cyberAccessProgram === after.cyberAccessProgram
+}
+
+function sameNodeModel(before: Step, after: Step, allowLegacyCopy: boolean) {
+  // A canvas edit retires inherited copies. Undo can restore them. Neither changes a manual choice.
+  if (allowLegacyCopy && ((before.inheritedModelSettings && !after.modelSettings) ||
+    (after.inheritedModelSettings && !before.modelSettings))) return true
+  return !!before.inheritedModelSettings === !!after.inheritedModelSettings &&
+    sameModelSettings(before.modelSettings, after.modelSettings)
 }
 
 // Layout, titles and reported additions don't change the work. Reuse a
 // result only when the task, direct inputs and every upstream task still match.
-export function progressAfterEdit(before: Graph, after: Graph, progress: Progress[]): Progress[] {
+export function progressAfterEdit(before: Graph, after: Graph, progress: Progress[], current = before): Progress[] {
   if (!progress.length) return progress
   const previous = reachable(before)
   const next = reachable(after)
   const nodes = new Map(previous.order.map(node => [node.id, node]))
+  // Recovery compares against the approved run, which can predate a canvas choice and its Reset.
+  // Check node-specific edits against the last saved graph as well.
+  const saved = current === before ? nodes : new Map(current.nodes.map(node => [node.id, node]))
+  const canvasChanged = !sameModelSettings(current.modelSettings, after.modelSettings)
   const valid = new Set<string>()
   for (const node of next.order) {
     const { id, instruction } = node
@@ -158,10 +171,9 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
     if (!old || old.instruction !== instruction) continue
     if (!sameResultEvidence(old.resultEvidence, node.resultEvidence)) continue
     if (!sameChildNeeds(old.needs, node.needs)) continue
-    // A manual Default, a reset and an inherited selection are distinct edits.
-    if (!!old.modelSettings !== !!node.modelSettings ||
-      !!old.inheritedModelSettings !== !!node.inheritedModelSettings ||
-      !sameModelSettings(old.modelSettings, node.modelSettings)) continue
+    const priorChoice = saved.get(id)
+    if (!priorChoice || !sameNodeModel(priorChoice, node, canvasChanged) ||
+      (old !== priorChoice && !sameNodeModel(old, node, true))) continue
     if (!sameContext(old, node)) continue
     const inputs = next.parents.get(id)!
     const prior = previous.parents.get(id)!

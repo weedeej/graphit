@@ -323,12 +323,28 @@ function modelOption(item: CatalogModel): ModelOption {
   return option
 }
 
-// Read only the selected project's picker data. Never send its full config to the renderer.
-export async function listModels(cwd: string, provider?: string): Promise<ModelCatalog> {
+// A named provider can have different endpoints or credentials in different projects.
+// Compare its config in memory only. The renderer receives just the picker data.
+function providerRoute(config: {
+  model_provider?: string | null
+  model_providers?: Record<string, unknown>
+  openai_base_url?: string | null
+  chatgpt_base_url?: string | null
+}, provider?: string) {
+  const id = provider ?? config.model_provider ?? 'openai'
+  return {
+    id, options: config.model_providers?.[id],
+    ...(id === 'openai' && { baseUrl: config.openai_base_url, chatgptUrl: config.chatgpt_base_url }),
+  }
+}
+
+export async function listModels(cwd: string, provider?: string, sourceFolder?: string): Promise<ModelCatalog> {
   const server = openServer(cwd)
   try {
     const defaults: ModelSettings = {}
     const models: ModelOption[] = []
+    const compare = sourceFolder !== undefined && sourceFolder !== cwd
+    let source: ReturnType<typeof providerRoute> | undefined
     let nextPage: ReturnType<typeof modelPages> | undefined
     server.initialize()
     for await (const { id, method, result } of server.messages()) {
@@ -337,14 +353,25 @@ export async function listModels(cwd: string, provider?: string): Promise<ModelC
         continue
       }
       if (id === 'initialize') {
-        if (provider) nextPage = modelPages(server, provider)
-        else server.request('config/read', { cwd })
+        if (provider && !compare) nextPage = modelPages(server, provider)
+        else server.request('config/read', { cwd: sourceFolder ?? cwd })
       } else if (id === 'config/read') {
+        if (compare) {
+          const route = providerRoute(result.config, provider)
+          if (!source) {
+            source = route
+            server.request('config/read', { cwd })
+            continue
+          }
+          if (!isDeepStrictEqual(source, route)) throw new Error('Projects use different model providers.')
+        }
         const { model, model_provider, model_reasoning_effort, service_tier } = result.config
-        if (model) defaults.model = model
-        if (model_reasoning_effort) defaults.effort = model_reasoning_effort
-        if (service_tier) defaults.serviceTier = service_tier
-        nextPage = modelPages(server, model_provider ?? undefined)
+        if (!provider) {
+          if (model) defaults.model = model
+          if (model_reasoning_effort) defaults.effort = model_reasoning_effort
+          if (service_tier) defaults.serviceTier = service_tier
+        }
+        nextPage = modelPages(server, provider ?? model_provider ?? undefined)
       } else if (id === 'model/list' && nextPage) {
         const { data, nextCursor }: ModelPage = result
         for (const item of data) {

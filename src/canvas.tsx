@@ -23,7 +23,6 @@ import { dependencyTrace } from './dependency-trace'
 import './dependency-trace.css'
 import { executionOrder, runPath, startNodeId } from './plan'
 import { arrangeGraph, width, height, rowSpacing } from './layout'
-import { inheritedSelection, lastModelSettings } from './model-preferences'
 import { NodeResultPreview, nodeResultPreviewText } from './node-result-preview'
 import { RevealQuestions } from './question-overview'
 
@@ -450,10 +449,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
       pos.y += stackSpacing
     }
     const id = crypto.randomUUID()
-    const step: Step = {
-      id, title: '', instruction: '', x: Math.round(pos.x), y: Math.round(pos.y),
-      ...inheritedSelection(lastModelSettings(projectId)),
-    }
+    const step: Step = { id, title: '', instruction: '', x: Math.round(pos.x), y: Math.round(pos.y) }
     const edges = [...graph.edges]
     if (port) edges.push(port.outgoing ? { source: port.id, target: id } : { source: id, target: port.id })
     edit({ ...graph, nodes: [...graph.nodes, step], edges, startId: startId ?? id })

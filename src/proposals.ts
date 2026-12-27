@@ -85,8 +85,8 @@ export function reviewedGraph(graph: Graph, decision: unknown, nodeId?: unknown,
   return { ...graph, nodes }
 }
 
-// During review, only the content of already reviewed nodes is editable.
-function reviewStructure(graph: Graph) {
+// The canvas model and the content of already reviewed nodes remain editable.
+function reviewStructure({ modelSettings, ...graph }: Graph) {
   const nodes = graph.nodes.map(node => {
     if (node.pending) return node
     const { title, instruction, mentions, context, needs, modelSettings, inheritedModelSettings, ...fixed } = node

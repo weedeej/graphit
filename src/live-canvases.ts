@@ -117,7 +117,7 @@ export class LiveCanvases {
   constructor(
     private readonly getCanvases: () => CanvasDoc[],
     private readonly onSteer: (target: Source, text: string, sender: string) => void,
-    private readonly propose?: (projectId: string, input: unknown) => CanvasDoc,
+    private readonly propose?: (projectId: string, input: unknown) => CanvasDoc | Promise<CanvasDoc>,
   ) {}
 
   register(canvasId: string, nodeId: string, steer: Steer) {
@@ -140,7 +140,7 @@ export class LiveCanvases {
     return async (tool, args) => {
       if (tool === proposalTool.name && this.propose) {
         // The turn fixes the project. Creating a proposal grants no access to it.
-        const proposal = this.propose(projectId, args)
+        const proposal = await this.propose(projectId, args)
         return { canvasId: proposal.id, title: proposal.graph.title, status: 'pending' }
       }
       const { canvasId, nodeId, message } = parseArguments(tool, args)

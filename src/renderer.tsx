@@ -47,7 +47,7 @@ function handoffProgress({ graph, run, busy }: Document, results: ReadonlyMap<st
     const stopped = (run.nodes ?? []).filter(({ nodeId, parents, status }) =>
       status !== 'stale' && consumers.has(nodeId) && !results.has(nodeId) && parents.every(completed) &&
       (typeof run.mode !== 'object' || run.mode.retry === nodeId))
-    return progressAfterEdit(run.graph, graph, stopped.map(({ nodeId }) => ({ nodeId, status: 'stopped' })))[0]
+    return progressAfterEdit(run.graph, graph, stopped.map(({ nodeId }) => ({ nodeId, status: 'stopped' })), graph)[0]
   }
   if (busy && run.status === 'running') {
     const active = run.buildDecisions.find(d => d.state === 'building' || d.state === 'restarting' || d.state === 'confirmed')
@@ -92,7 +92,7 @@ function focusInspector() {
 
 function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const { folder } = project
-  const { update, warn, error, choosing, changeGraph } = workspace
+  const { update, warn, error, choosing } = workspace
   const { graph, id, busy, past, future, selection, progress, activity, activityScope, usageAttempts, stopping } = doc
   const pending = hasPending(graph)
   const locked = busy || doc.reviewing
@@ -169,28 +169,23 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
 
   function edit(next: Graph, field?: string) {
     if (locked) return
-    const merge = field && lastField.current === field
+    const merge = !!field && lastField.current === field
     lastField.current = field
-    changeGraph(doc, next, { past: merge ? past : [...past, graph], future: [] })
+    workspace.editGraph(doc, next, merge)
   }
 
   function restore() {
     setMenu(false)
     if (!window.confirm('Replace “' + title + '” with the example?')) return
     select(null)
-    edit(example)
+    edit(graph.modelSettings ? { ...example, modelSettings: graph.modelSettings } : example)
     fit()
   }
 
   function travel(back: boolean) {
-    const next = back ? past.at(-1) : future.at(-1)
-    if (!next || locked) return
+    if (!workspace.travel(doc, back)) return
     lastField.current = undefined
     select(null)
-    changeGraph(doc, next, {
-      past: back ? past.slice(0, -1) : [...past, graph],
-      future: back ? [...future, graph] : future.slice(0, -1),
-    })
     if (!graph.nodes.length) fit()
   }
 

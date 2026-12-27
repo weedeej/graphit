@@ -23,6 +23,7 @@ import { checkGraph, validModelSettings } from './graph-store'
 import { minute } from './interaction-time'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
+import { supportedModelSettings } from './model-preferences'
 import { activeMentions, linkedReferences, validContext } from './node-context'
 import { pinChoices, pinResult } from './pin-sources'
 import { installPreviewInspection } from './preview-inspection'
@@ -34,7 +35,7 @@ import { validResultNotes } from './result-evidence'
 import { openResultSource } from './result-source'
 import type { RunState } from './run-state'
 import { runGraph, runTask } from './runner'
-import { isManagedProvider, type Activity, type ChatProgress, type Mention, type Progress, type RunMode,
+import { isManagedProvider, type Activity, type ChatProgress, type Mention, type ModelSettings, type Progress, type RunMode,
   type PromptRequest, type ResultOrigin, type SteerTarget, type UsageAttempt } from './shared'
 
 // Keep the previous workspace for profiles that have never chosen a folder.
@@ -154,8 +155,8 @@ function startDesktop() {
   let connection: { frame: Electron.WebFrameMain; queue?: Delivery[] } | undefined
   let store: LibraryStore
   const providers = new ProviderStore(userData, safeStorage)
-  const live = new LiveCanvases(() => store.data.canvases, logSteer, (projectId, input) => {
-    const canvas = store.proposeCanvas(projectId, input)
+  const live = new LiveCanvases(() => store.data.canvases, logSteer, async (projectId, input) => {
+    const canvas = await store.proposeCanvasWithSelection(projectId, input)
     send('canvas-proposed', canvas)
     return canvas
   })
@@ -200,9 +201,21 @@ function startDesktop() {
     const ids = store.completeInactiveCanvases()
     if (ids.length) send('canvas-completion', ids, true)
   }
+  function modelCatalog(folder: string, provider?: string, sourceFolder?: string) {
+    // Managed IDs resolve to one profile-wide provider. Codex routes can vary by folder.
+    return provider && isManagedProvider(provider) ? providers.listModels(provider) : listModels(folder, provider, sourceFolder)
+  }
+  async function canvasModelAvailable(source: string, destination: string, settings: ModelSettings) {
+    const catalog = await modelCatalog(destination, settings.provider, source)
+    if (!catalog.models.some(item => item.model === (settings.model ?? catalog.defaults.model))) return false
+    const supported = supportedModelSettings(settings, catalog)
+    return (!settings.effort || settings.effort === supported.effort) &&
+      (!settings.serviceTier || settings.serviceTier === supported.serviceTier) &&
+      (!settings.cyberAccessProgram || settings.cyberAccessProgram === supported.cyberAccessProgram)
+  }
   function library() {
     if (!store) {
-      store = new LibraryStore(userData, GRAPHIT_SOURCE_ROOT)
+      store = new LibraryStore(userData, GRAPHIT_SOURCE_ROOT, canvasModelAvailable)
       setInterval(completeInactiveCanvases, minute).unref()
     }
     return store
@@ -247,14 +260,14 @@ function startDesktop() {
         properties: ['openDirectory'],
       })
       if (result.canceled || !result.filePaths.length) return null
-      return store.openProject(result.filePaths[0])
+      return await store.openProjectWithSelection(result.filePaths[0])
     } finally {
       choosing = false
     }
   })
   handle('new-canvas', (projectId, settings) => {
     if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
-    return store.newCanvas(projectId, settings)
+    return store.newCanvasForProject(projectId, settings)
   })
   handle('set-model-preference', (projectId, scope, settings) => store.setModelPreference(projectId, scope, settings))
   handle('project-rules', projectId => {
@@ -268,9 +281,9 @@ function startDesktop() {
   })
   handle('save-result-notes', (id, nodeId, output, notes, attemptId) =>
     store.saveResultNotes(id, nodeId, output, notes, attemptId))
-  handle('propose-follow-up', (projectId, instruction, evidence) => {
+  handle('propose-follow-up', async (projectId, instruction, evidence) => {
     checkProjectId(projectId)
-    send('canvas-proposed', store.proposeFollowUp(projectId, instruction, evidence))
+    send('canvas-proposed', await store.proposeFollowUpWithSelection(projectId, instruction, evidence))
   })
   handle('open-result-source', (projectId, target) => {
     checkProjectId(projectId)
@@ -509,7 +522,7 @@ function startDesktop() {
     checkProjectId(projectId)
     const folder = store.projectFolder(projectId)
     if (provider !== undefined && (typeof provider !== 'string' || !provider.trim())) throw new Error('Invalid provider.')
-    return provider && isManagedProvider(provider) ? providers.listModels(provider) : listModels(folder, provider)
+    return modelCatalog(folder, provider)
   })
 
   type ChatSession = {

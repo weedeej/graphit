@@ -3,11 +3,11 @@ import type { DesktopSession } from './background'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
 import type { CodexAnswer } from './codex-request'
-import { lastModelSettings } from './model-preferences'
+import { chooseCanvasModel, lastModelSettings } from './model-preferences'
 import { activityAfterEdit, interruptProgress, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
-  hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, type CanvasDoc, type CanvasGroupState,
-  type ChoicePin, type Graph, type Progress, type PromptRequest, type RunMode,
+  hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, type CanvasDoc, type CanvasGroupState,
+  type ChoicePin, type Graph, type ModelSettings, type Progress, type PromptRequest, type RunMode,
 } from './shared'
 
 export type PendingPrompt = PromptRequest & { draftKey: object; sending?: boolean }
@@ -215,7 +215,7 @@ export function useWorkspace(initial: DesktopSession) {
     setChoosing(true)
     try {
       const result = projectId
-        ? { project: undefined, canvas: await window.graphit.newCanvas(projectId, lastModelSettings(projectId)) }
+        ? { project: undefined, canvas: await window.graphit.newCanvas(projectId) }
         : await window.graphit.chooseWorkspace()
       if (!result) return
       const { project, canvas } = result
@@ -376,6 +376,26 @@ export function useWorkspace(initial: DesktopSession) {
     saveGraph(doc, graph).catch(e => warn(message(e)))
   }
 
+  function editGraph(doc: Document, next: Graph, merge = false) {
+    changeGraph(doc, next, { past: merge ? doc.past : [...doc.past, doc.graph], future: [] })
+  }
+
+  function setCanvasModel(doc: Document, settings?: ModelSettings) {
+    if (!validModelPreferences({ lastCanvas: settings })) return warn('Invalid model settings.')
+    editGraph(doc, chooseCanvasModel(doc.graph, settings))
+  }
+
+  function travel(doc: Document, back: boolean) {
+    const { graph, past, future } = doc
+    const next = back ? past.at(-1) : future.at(-1)
+    if (!next || doc.busy || doc.reviewing) return false
+    changeGraph(doc, next, {
+      past: back ? past.slice(0, -1) : [...past, graph],
+      future: back ? [...future, graph] : future.slice(0, -1),
+    })
+    return true
+  }
+
   async function run(doc: Document, mode: RunMode) {
     if (doc.busy || doc.reviewing || hasPending(doc.graph) || active.current.has(doc.id)) return
     const { id } = doc
@@ -449,7 +469,8 @@ export function useWorkspace(initial: DesktopSession) {
   return {
     projects, documents, tabs, activeId, open, close, choose, choosing,
     autoCompleteDays, setAutoCompleteDays, setCanvasCompleted,
-    prompts: livePrompts, answerPrompt, error, warn, update, interact, changeGraph, changeGroups, changeComposer, review, run, stop,
+    prompts: livePrompts, answerPrompt, error, warn, update, interact, editGraph, setCanvasModel, travel,
+    changeGroups, changeComposer, review, run, stop,
   }
 }
 

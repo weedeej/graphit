@@ -119,6 +119,9 @@ async function verifyOutputs(root: string, stage: string, target: string, paths:
   }
   const hashes = []
   for (const path of await files(output)) {
+    // Crashpad may write this log beside Graphit.exe before the replacement
+    // confirms startup. files() has already rejected links and special files.
+    if (target === executable && path === 'debug.log') continue
     const file = join(output, path)
     if (file === main || file === worker) {
       if (!required.has(file)) throw new BuildError('The Graphit runtime has no matching build input.')

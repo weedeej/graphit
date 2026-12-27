@@ -38,9 +38,11 @@ export async function packageIntermediate(staging, dist) {
 async function packageGraphit(output, dist) {
   const app = join(output, 'resources', 'app')
   await mkdir(app, { recursive: true })
+  // Electron can leave machine-local Crashpad diagnostics beside its executable.
+  const debugLog = join(dirname(electron), 'debug.log')
   await cp(dirname(electron), output, {
     recursive: true,
-    filter: (path) => path !== electron && basename(path) !== 'default_app.asar',
+    filter: (path) => path !== electron && path !== debugLog && basename(path) !== 'default_app.asar',
   })
   await cp(dist, join(app, 'dist'), { recursive: true })
   await writeFile(join(app, 'package.json'), JSON.stringify({ name, productName, version, main }))

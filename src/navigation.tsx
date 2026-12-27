@@ -15,9 +15,10 @@ import { ComparisonButton } from './comparison-view'
 import { ContextEditor, contextForMentions } from './context-editor'
 import { GitButton } from './git-inspector'
 import { interactionTime, minute } from './interaction-time'
-import { chatModelSettings, rememberChatSettings } from './model-preferences'
+import { chatModelSettings, rememberChatSettings, resolveModelSettings } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { ProjectPinsButton } from './pin-editor'
+import { sameModelSettings } from './plan'
 import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
 import { BranchResultButton } from './result-branch'
@@ -135,12 +136,16 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   const [turns, setTurns] = useState<ChatTurn[]>(restored?.turns ?? [])
   const [closing, setClosing] = useState(false)
   const [composer, setComposer] = useState<ComposerState>({ text: '', mentions: [] })
-  const [settings, setSettings] = useState(() => chatModelSettings(project.id, restored))
+  const preferences = workspace.projects.find(p => p.id === project.id)?.modelPreferences
+  const defaults = resolveModelSettings({ kind: 'quickChat', preferences })
+  // Snapshot the project's default on open or Reset. An existing conversation keeps its route.
+  const [settings, setSettings] = useState(() =>
+    chatModelSettings(project.id, restored, restored?.turns.length ? undefined : defaults))
   const [submitted, setSubmitted] = useState(restored?.submitted)
-  const retryOnFailure = useRef(restored?.turns.at(-1)?.status === 'waiting')
   const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
+  const retryOnFailure = useRef(waiting || current?.status === 'error')
   const attempt = current?.usageAttempts?.at(-1)
   const liveAttempt = waiting && (!attempt || attempt.status === 'running')
   const prompts = !liveAttempt ? noPrompts : workspace.prompts.filter(request => {
@@ -178,6 +183,11 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   useLayoutEffect(() => {
     if (!restored) window.graphit.openChat?.(id, project.id).catch(e => warn(message(e)))
   }, [id, project.id, restored, warn])
+
+  useLayoutEffect(() => {
+    // Before the first send, the live transcript has no model to restore.
+    rememberChatSettings(project.id, id, settings)
+  }, [id, project.id, settings])
 
   useLayoutEffect(() => {
     // A question replaces the composer. Leave focus alone if the user moved elsewhere.
@@ -269,10 +279,8 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
         {visible && <ContextEditor source={{ workspace, projectId: project.id, canvasName }}
           draft={waiting ? submitted?.draft : composer} value={waiting ? submitted?.context : context}
           onChange={setContext} disabled={waiting} />}
-        {visible && <ModelSettingsButton projectId={project.id} value={settings} disabled={waiting} onChange={next => {
-          rememberChatSettings(project.id, id, next)
-          setSettings(next)
-        }} />}
+        {visible && <ModelSettingsButton projectId={project.id} value={settings} disabled={waiting}
+          inherited={sameModelSettings(settings, defaults)} onChange={next => setSettings(next ?? defaults)} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
         <button title="Close chat" aria-label="Close chat" disabled={closing} onClick={close}><X /></button>
       </div>

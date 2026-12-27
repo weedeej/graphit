@@ -134,12 +134,12 @@ async function defaultModels(t, initial = {}) {
       reset: group.getByRole('button', { name: 'Reset' }),
     }
   }
-  async function checkSaved(expected) {
+  async function checkSaved(expected, expectedCanvas = canvas) {
     const saved = await page.evaluate(async () => {
       const { projects, canvases } = await window.graphit.load()
       return { preferences: projects[0].modelPreferences, canvas: (window.saved ?? canvases[0].graph).modelSettings }
     })
-    assert.deepEqual(saved, { preferences: { lastCanvas, ...expected }, canvas })
+    assert.deepEqual(saved, { preferences: { lastCanvas, ...expected }, canvas: expectedCanvas })
   }
   async function reopen() {
     await button('Close settings').click()
@@ -190,6 +190,70 @@ test('Default Models keeps Quick Chat and Agent-Created Nodes independent across
   await checkSaved({ quickChat: { model: 'basic' } })
   assert.equal(await chat.field('Model').inputValue(), 'basic')
   assert.equal(await agentProvider.locator('option:checked').innerText(), 'Canvas')
+})
+
+test('Quick Chat sends its own default and overrides independently of canvas and agent choices', async t => {
+  const { page, button, chat, agent, checkSaved } = await defaultModels(t, { quickChat: advanced })
+  await button('Close settings').click()
+  await page.evaluate(() => {
+    window.graphit.onChatProgress = () => () => {}
+    window.graphit.closeChat = async () => {}
+    window.graphit.sendChat = async (id, project, message, settings) => {
+      window.sent = settings
+      return 'Received ' + message
+    }
+  })
+  const launch = button('Quick Chat for Example')
+  const input = page.getByRole('textbox', { name: 'Message' })
+  const field = name => page.getByRole('combobox', { name, exact: true })
+  async function send(message) {
+    await input.fill(message)
+    await input.press('Enter')
+    await page.getByRole('log').getByText('Received ' + message).waitFor()
+    return page.evaluate(() => window.sent)
+  }
+
+  await launch.click()
+  assert.deepEqual(await send('First'), advanced)
+  await button('Minimize chat').click()
+  await button('Canvas model settings').click()
+  await field('Model').selectOption(lastCanvas.model)
+  await page.keyboard.press('Escape')
+  await button('Settings').click()
+  await button('Default Models').click()
+  await agent.field('Provider').selectOption('')
+  await agent.field('Model').selectOption('basic')
+  await button('Close settings').click()
+  await button('Chat for Example').click()
+  assert.deepEqual(await send('Follow-up'), advanced)
+
+  await button('Model settings').click()
+  assert.equal(await field('Reasoning').inputValue(), advanced.effort)
+  await field('Model').selectOption('')
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await send('Explicit Codex default'), {})
+  await button('Minimize chat').click()
+  await button('Settings').click()
+  await button('Default Models').click()
+  await chat.field('Provider').selectOption(local.provider)
+  await chat.field('Model').selectOption(local.model)
+  await button('Close settings').click()
+  await button('Chat for Example').click()
+  assert.deepEqual(await send('Still overridden'), {})
+  await button('Model settings').click()
+  await button('Reset').click()
+  assert.equal(await field('Provider').inputValue(), local.provider)
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await send('Reset'), local)
+
+  await button('Model settings').click()
+  await field('Provider').selectOption('')
+  await page.keyboard.press('Escape')
+  assert.deepEqual(await send('Override again'), {})
+  await button('Close chat').click()
+  await launch.click()
+  assert.deepEqual(await send('Next chat'), local)
+  await checkSaved({ quickChat: local, agentNode: { model: 'basic' } }, lastCanvas)
 })
 
 test('an unavailable Quick Chat provider can be reset without changing the agent default', async t => {

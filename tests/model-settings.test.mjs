@@ -294,6 +294,39 @@ test('a failed provider switch keeps the draft for retry in the same Quick Chat'
   assert.ok(await log.getByText('Received First').isVisible())
 })
 
+test('a failed Quick Chat reconnects with its draft and keeps Codex config until Reset', async t => {
+  const { page, button, field } = await editor(t)
+  const draft = '  Retry this\n  Keep the indentation.  '
+  await page.addInitScript(({ draft, astra }) => {
+    window.graphit.connect = async () => {
+      const session = await window.graphit.load()
+      session.projects[0].modelPreferences = { quickChat: astra }
+      session.live = { runs: [], prompts: [], steers: [], chats: [{
+        id: 'chat', projectId: 'project', submitted: { draft: { text: draft, mentions: [] } },
+        turns: [{ text: draft.trim(), reply: 'Send failed', status: 'error', activity: [] }],
+      }] }
+      return session
+    }
+    window.graphit.sendChat = async (id, project, text, settings) => {
+      window.retry = { id, text, settings }
+      return 'Retry succeeded'
+    }
+  }, { draft, astra })
+  await page.reload()
+  await button('Chat for Example').click()
+  const input = page.getByRole('textbox', { name: 'Message' })
+  assert.equal(await input.inputValue(), draft)
+  await button('Model settings').click()
+  assert.equal(await field('Model').inputValue(), '')
+  await button('Reset').click()
+  assert.equal(await field('Model').inputValue(), astra.model)
+  await page.keyboard.press('Escape')
+  assert.equal(await input.inputValue(), draft)
+  await input.press('Enter')
+  await page.getByRole('log').getByText('Retry succeeded').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.retry), { id: 'chat', text: draft, settings: astra })
+})
+
 test('a reconnect respects the chat’s own changes and Reset after the last send, ignoring node choices', async t => {
   const { page, button, field, configure } = await editor(t)
   await button('Draft').click()

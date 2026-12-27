@@ -194,7 +194,7 @@ function SettingsPanel({ projectId, value, inherited, onChange, disabled, headin
     <div ref={panel} className="model-settings">
       <div className="model-settings-head">
         {heading ? <h4>{heading}</h4> : <strong>Model settings</strong>}
-        <button type="button" disabled={disabled || (!draft && (!value || inherited))} onClick={() => {
+        <button type="button" disabled={disabled || (!draft && (inherited ?? !value))} onClick={() => {
           if (inherited) setDraft(undefined)
           else update()
           if (heading) providerField.current?.focus()

@@ -163,8 +163,9 @@ export function lastModelSettings(projectId: string): ModelSettings | undefined 
 }
 
 // A project has one live chat. Only that same chat can recover its unsent edits.
-export function chatModelSettings(projectId: string, restored?: Pick<LiveChat, 'id' | 'settings'>): ModelSettings | undefined {
-  if (!restored) return
+export function chatModelSettings(projectId: string, restored?: Pick<LiveChat, 'id' | 'settings'>,
+  initial?: ModelSettings): ModelSettings | undefined {
+  if (!restored) return initial
   const chat = storedValue(chatPrefix + projectId)
   // The only legacy record tied to a specific chat marks a removed provider.
   const value = chat ?? storedValue(prefix + projectId)
@@ -173,7 +174,7 @@ export function chatModelSettings(projectId: string, restored?: Pick<LiveChat, '
     if (chat?.settings === null) return
     if (completeSettings(chat?.settings)) return chat.settings
   }
-  return restored.settings
+  return restored.settings ?? initial
 }
 
 export function rememberChatSettings(projectId: string, chatId: string, settings?: ModelSettings) {

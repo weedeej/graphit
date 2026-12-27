@@ -1,0 +1,55 @@
+// Disposable MCP test host. Each process gets a new example project.
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join, relative } from 'node:path'
+import { finished } from 'node:stream/promises'
+import { compileFunction } from 'node:vm'
+import { build } from 'esbuild'
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: "export * from './src/application'; export * from './src/external-mcp'",
+    resolveDir: join(import.meta.dirname, '..'),
+  },
+  bundle: true, platform: 'node', packages: 'external', write: false,
+})
+const service = {}
+const require = createRequire(import.meta.url)
+compileFunction(outputFiles[0].text, ['module', 'require'])(service, require)
+const { createApplication, createExternalMcpServer } = service.exports
+
+export function isolatedHost() {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-mcp-')))
+  const userData = join(root, 'profile'), sourceRoot = join(root, 'project')
+  mkdirSync(userData)
+  mkdirSync(sourceRoot)
+  const application = createApplication({ userData, sourceRoot, safeStorage: { isEncryptionAvailable: () => false } })
+  return {
+    root, desktop: application.desktop,
+    server: connection => createExternalMcpServer(application.external, connection),
+    async close() {
+      application.shutdown()
+      await rm(root, { recursive: true, force: true, maxRetries: 10 })
+    },
+  }
+}
+
+if (process.argv[1] && !relative(process.argv[1], import.meta.filename)) {
+  const { serveStdio } = require('@modelcontextprotocol/server/stdio')
+  const host = isolatedHost()
+  try {
+    const { projects: [{ id }] } = host.desktop.snapshot()
+    const connectionId = randomUUID()
+    serveStdio(() => host.server({
+      connectionId,
+      authorize: ({ tool, projectId }) => (tool === 'graphit_list_targets' || tool === 'graphit_resolve_target') &&
+        (projectId === undefined || projectId === id),
+    }))
+    await finished(process.stdin)
+  } finally {
+    await host.close()
+  }
+}

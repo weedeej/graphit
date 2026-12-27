@@ -18,6 +18,7 @@ const graphit: Graphit = {
   connected: () => invoke('connected'),
   chooseWorkspace: () => invoke('choose-workspace'),
   newCanvas: (projectId, settings) => invoke('new-canvas', projectId, settings),
+  setModelPreference: (...args) => invoke('set-model-preference', ...args),
   gitChanges: target => invoke('git-changes', target),
   gitFile: (target, request) => invoke('git-file', target, request),
   gitReview: (target, file, action) => invoke('git-review', target, file, action),

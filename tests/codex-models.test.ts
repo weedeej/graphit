@@ -5,6 +5,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { codexStatus, createChat, listModels, runNode } from '../src/codex'
+import { resolveModelSettings } from '../src/model-preferences'
 import { runGraph, runTask } from '../src/runner'
 import type { ModelSettings, Progress, UsageSnapshot } from '../src/shared'
 
@@ -301,6 +302,18 @@ test('node settings reach Codex without changing the permission policy or the ne
   assert.deepEqual(turns.map(({ threadId, outputSchema, input, ...settings }) => settings), [
     { model: 'other', effort: 'high', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue' },
     {},
+  ])
+})
+
+test('a node inheriting Ultra from its canvas sends Ultra even when the folder defaults to Low', async t => {
+  const { turns } = appServer(t)
+  const node = { id: 'check', title: 'Review', instruction: 'Inspect notes.', x: 0, y: 0 }
+  const modelSettings = { ...selected, model: 'base', effort: 'ultra' }
+  const graph = { title: 'Checks', nodes: [node], edges: [], modelSettings }
+  const settings = resolveModelSettings({ kind: 'node', graph, node })
+  await runNode(cwd, node.instruction, t.signal, respond, { settings })
+  assert.deepEqual(turns.map(({ threadId, outputSchema, input, ...choice }) => choice), [
+    { model: 'base', effort: 'ultra', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue' },
   ])
 })
 

@@ -14,10 +14,12 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
   const value = graph as Partial<Graph> | null
   if (
     typeof value?.title !== 'string' ||
+    !validModelSettings(value.modelSettings) ||
     !Array.isArray(value.nodes) ||
     !Array.isArray(value.edges) ||
     !value.nodes.every((node) =>
       typeof node?.id === 'string' && typeof node.title === 'string' &&
+      (node.agentCreated === undefined || node.agentCreated === true) &&
       (node.additionOf === undefined || typeof node.additionOf === 'string') &&
       (node.context === undefined || (node.additionOf === undefined && validContext(node.context))) &&
       (node.resultEvidence === undefined || (node.additionOf === undefined && validResultEvidence(node.resultEvidence))) &&

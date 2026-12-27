@@ -28,6 +28,21 @@ export function validModelSettings(value: unknown): value is ModelSettings | und
       (setting === undefined || (typeof setting === 'string' && !!setting.trim()))
   })
 }
+export type ModelPreferences = {
+  lastCanvas?: ModelSettings
+  agentNode?: ModelSettings
+  quickChat?: ModelSettings
+}
+export type ModelPreferenceScope = keyof ModelPreferences
+export function validModelPreferenceScope(value: unknown): value is ModelPreferenceScope {
+  return value === 'lastCanvas' || value === 'agentNode' || value === 'quickChat'
+}
+export function validModelPreferences(value: unknown): value is ModelPreferences | undefined {
+  if (value === undefined) return true
+  if (!value || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false
+  return Object.entries(value).every(([scope, settings]) =>
+    validModelPreferenceScope(scope) && validModelSettings(settings) && (!settings?.provider || !!settings.model))
+}
 export type ModelOption = {
   model: string
   displayName: string
@@ -63,6 +78,7 @@ export type Step = {
   instruction: string
   needs?: ChildNeed[]
   resultEvidence?: ResultEvidence
+  agentCreated?: true
   modelSettings?: ModelSettings
   // Null only in older saves that inherited the Codex default.
   inheritedModelSettings?: ModelSettings | null
@@ -75,7 +91,7 @@ export type Step = {
   rejected?: true
 }
 export type Edge = { source: string; target: string }
-export type Graph = { title: string; nodes: Step[]; edges: Edge[]; startId?: string }
+export type Graph = { title: string; nodes: Step[]; edges: Edge[]; startId?: string; modelSettings?: ModelSettings }
 
 export function hasPending(graph: Graph) {
   return graph.nodes.some(node => node.pending)
@@ -195,7 +211,13 @@ export function sameExperimentGroup(anchor: Experiment, experiment?: Experiment)
   return experiment?.projectId === anchor.projectId && experiment.checkout.root === anchor.checkout.root
 }
 
-export type Project = { id: string; folder: string; pins?: ProjectPin[]; experiment?: Experiment }
+export type Project = {
+  id: string
+  folder: string
+  pins?: ProjectPin[]
+  experiment?: Experiment
+  modelPreferences?: ModelPreferences
+}
 export type CanvasGroupState = { id: string; ids: string[]; collapsed: boolean }
 export type CanvasDoc = {
   id: string
@@ -259,6 +281,7 @@ export interface Graphit {
   connected?(): Promise<void>
   chooseWorkspace(): Promise<{ project: Project; canvas: CanvasDoc } | null>
   newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
+  setModelPreference(projectId: string, scope: ModelPreferenceScope, settings?: ModelSettings): Promise<ModelPreferences>
   gitChanges(target: GitTarget): Promise<GitRepository[]>
   gitFile(target: GitTarget, request: GitFileRequest): Promise<string>
   gitReview(target: GitTarget, file: GitReviewFile, action?: GitReviewAction): Promise<GitReview>

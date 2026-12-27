@@ -17,6 +17,78 @@ function setup(t: TestContext) {
   return { profile, a, b, open: () => new LibraryStore(profile, a) }
 }
 
+test('model preferences persist by project and scope, including explicit Default and Reset', t => {
+  const { b, open } = setup(t)
+  const store = open()
+  const first = store.data.projects[0].id
+  const second = store.openProject(b).project.id
+  const canvas = { model: 'canvas', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'standard' }
+  const agent = { provider: 'local', model: 'agent' }
+  assert.equal(store.project(first).modelPreferences, undefined)
+  store.setModelPreference(first, 'lastCanvas', canvas)
+  store.setModelPreference(first, 'agentNode', agent)
+  const saved = store.setModelPreference(first, 'quickChat', {})
+  assert.deepEqual(saved, { lastCanvas: canvas, agentNode: agent, quickChat: {} })
+  saved.lastCanvas!.model = 'edited result'
+  agent.model = 'edited input'
+  store.setModelPreference(second, 'agentNode', { model: 'second' })
+  const expected = { lastCanvas: canvas, agentNode: { provider: 'local', model: 'agent' }, quickChat: {} }
+  assert.deepEqual(store.project(first).modelPreferences, expected)
+  const restored = open()
+  assert.deepEqual(restored.data.projects.map(project => project.modelPreferences), [expected, { agentNode: { model: 'second' } }])
+  assert.deepEqual(restored.setModelPreference(first, 'agentNode'), { lastCanvas: canvas, quickChat: {} })
+  assert.deepEqual(open().project(first).modelPreferences, { lastCanvas: canvas, quickChat: {} })
+})
+
+test('model preferences ignore unfinished provider choices and reject invalid or sensitive input', t => {
+  const { open } = setup(t)
+  const store = open()
+  const { id } = store.data.projects[0]
+  const expected = store.setModelPreference(id, 'quickChat', { model: 'saved' })
+  assert.deepEqual(store.setModelPreference(id, 'quickChat', { provider: 'pending' }), expected)
+  assert.throws(() => store.setModelPreference('missing', 'quickChat', {}))
+  assert.throws(() => store.setModelPreference(id, 'unknown', {}))
+  for (const settings of [null, { model: ' ' }, { model: 'custom', apiKey: 'private' }, { headers: [] }]) {
+    assert.throws(() => store.setModelPreference(id, 'quickChat', settings))
+  }
+  assert.deepEqual(store.project(id).modelPreferences, expected)
+  assert.deepEqual(open().project(id).modelPreferences, expected)
+})
+
+test('model preferences reject malformed saved scopes or settings without rewriting the library', t => {
+  const { profile, open } = setup(t)
+  open()
+  const path = join(profile, 'library.json')
+  const library = JSON.parse(readFileSync(path, 'utf8'))
+  for (const invalid of [null, [], { other: {} }, { quickChat: { provider: 'pending' } }, { agentNode: { apiKey: 'private' } }]) {
+    library.projects[0].modelPreferences = invalid
+    const contents = JSON.stringify(library)
+    writeFileSync(path, contents)
+    assert.throws(open, /Invalid project library/)
+    assert.equal(readFileSync(path, 'utf8'), contents)
+  }
+})
+
+test('removing a provider clears matching model preferences across projects and preserves saved canvases', t => {
+  const { b, open } = setup(t)
+  const store = open()
+  const first = store.data.projects[0].id
+  const second = store.openProject(b).project.id
+  const removed = { provider: 'removed', model: 'custom' }
+  const kept = { provider: 'other', model: 'custom' }
+  store.newCanvas(first, removed)
+  const canvases = structuredClone(store.data.canvases)
+  store.setModelPreference(first, 'lastCanvas', removed)
+  store.setModelPreference(first, 'agentNode', kept)
+  store.setModelPreference(first, 'quickChat', {})
+  store.setModelPreference(second, 'quickChat', removed)
+  store.forgetProviderModelPreferences(removed.provider)
+  const restored = open()
+  assert.deepEqual(restored.project(first).modelPreferences, { agentNode: kept, quickChat: {} })
+  assert.equal(restored.project(second).modelPreferences, undefined)
+  assert.deepEqual(restored.data.canvases, canvases)
+})
+
 test('migration leaves legacy files and snapshots intact and versions each canvas separately', t => {
   const { profile, b, open } = setup(t)
   const legacy = { ...example, title: 'Previously saved' }

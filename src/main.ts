@@ -256,6 +256,7 @@ function startDesktop() {
     if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
     return store.newCanvas(projectId, settings)
   })
+  handle('set-model-preference', (projectId, scope, settings) => store.setModelPreference(projectId, scope, settings))
   handle('project-rules', projectId => {
     checkProjectId(projectId)
     return projectRules(store.projectFolder(projectId), GRAPHIT_SOURCE_ROOT)
@@ -498,7 +499,11 @@ function startDesktop() {
   }
   handle('list-providers', () => providers.list())
   handle('save-provider', input => providers.save(input))
-  handle('delete-provider', id => providers.delete(id))
+  handle('delete-provider', id => {
+    const remaining = providers.delete(id)
+    if (typeof id === 'string') store.forgetProviderModelPreferences(id)
+    return remaining
+  })
   handle('codex-status', () => codexStatus())
   handle('list-models', (projectId, provider) => {
     checkProjectId(projectId)

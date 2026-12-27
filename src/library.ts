@@ -22,9 +22,9 @@ import {
   type PendingDecision,
 } from './run-state'
 import {
-  example, interruptedUsage, normalizeCanvasGroups, updateUsage, validResultOrigin, type UsageAttempt, type Activity,
-  type CanvasDoc, type Experiment, type Graph, type Library, type ModelSettings,
-  type Progress, type Project, type RunMode, type Step,
+  example, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, validModelPreferenceScope,
+  validModelSettings, validResultOrigin, type Activity, type CanvasDoc, type Experiment, type Graph, type Library,
+  type ModelPreferences, type ModelSettings, type Progress, type Project, type RunMode, type Step, type UsageAttempt,
 } from './shared'
 
 function readOptional(path: string): unknown {
@@ -81,6 +81,13 @@ function validTabs(ids: string[], tabs: unknown, activeId: unknown) {
 
 function validAutoCompleteDays(days: unknown): days is number | undefined {
   return days === undefined || (typeof days === 'number' && Number.isSafeInteger(days) && days > 0)
+}
+
+function withModelPreferences(project: Project, preferences: ModelPreferences) {
+  const updated = { ...project }
+  if (Object.keys(preferences).length) updated.modelPreferences = structuredClone(preferences)
+  else delete updated.modelPreferences
+  return updated
 }
 
 function validProgress(event: Progress, node: Step | undefined, activity: Activity[]) {
@@ -226,6 +233,7 @@ export class LibraryStore {
       manifest as Omit<Library, 'canvases'> & { canvases: string[] }
     if (!Array.isArray(projects) || !projects.every(p =>
       typeof p?.id === 'string' && typeof p.folder === 'string' && isAbsolute(p.folder) &&
+      validModelPreferences(p.modelPreferences) &&
       (p.experiment === undefined || validExperiment(p.experiment))) ||
       new Set(projects.map(p => p.id)).size !== projects.length ||
       !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
@@ -318,6 +326,32 @@ export class LibraryStore {
     const project = this.data.projects.find(item => item.id === id)
     if (!project) throw new Error('Unknown project.')
     return project
+  }
+
+  setModelPreference(projectId: unknown, scope: unknown, settings?: unknown): ModelPreferences {
+    const project = this.project(projectId)
+    if (!validModelPreferenceScope(scope) || !validModelSettings(settings)) throw new Error('Invalid model preference.')
+    const preferences = structuredClone(project.modelPreferences ?? {})
+    // Listing a provider's models does not commit a new default.
+    if (settings?.provider && !settings.model) return preferences
+    if (settings === undefined) delete preferences[scope]
+    else preferences[scope] = { ...settings }
+    if (!isDeepStrictEqual(preferences, project.modelPreferences ?? {})) {
+      const projects = this.data.projects.map(item => item === project ? withModelPreferences(item, preferences) : item)
+      this.saveIndex({ ...this.data, projects })
+    }
+    return preferences
+  }
+
+  forgetProviderModelPreferences(providerId: string) {
+    if (typeof providerId !== 'string' || !providerId.trim()) throw new Error('Invalid provider.')
+    const projects = this.data.projects.map(project => {
+      if (!project.modelPreferences) return project
+      const entries = Object.entries(project.modelPreferences)
+      const kept = entries.filter(([, settings]) => settings.provider !== providerId)
+      return kept.length === entries.length ? project : withModelPreferences(project, Object.fromEntries(kept))
+    })
+    if (projects.some((project, i) => project !== this.data.projects[i])) this.saveIndex({ ...this.data, projects })
   }
 
   private savePins(project: Project, pins: ProjectPin[]) {

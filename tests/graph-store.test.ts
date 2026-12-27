@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { checkGraph, loadGraph, saveGraph } from '../src/graph-store'
 import { checkProposalEdit, proposedGraph } from '../src/proposals'
-import { example } from '../src/shared'
+import { example, validModelPreferences } from '../src/shared'
 
 test('context persists as selections and rejects extra content or permission fields', t => {
   const profile = mkdtempSync('.graphit-test-')
@@ -109,6 +109,39 @@ test('importing a saved graph restores the original model without changing provi
   graph.nodes[3].inheritedModelSettings = chosen.modelSettings
   writeFileSync(join(profile, 'graph.json'), JSON.stringify(graph))
   assert.deepEqual(loadGraph(profile), expected)
+})
+
+test('canvas model and agent origin persist independently of node overrides', t => {
+  const profile = mkdtempSync('.graphit-test-')
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const graph = structuredClone(example)
+  graph.modelSettings = { provider: 'private', model: 'canvas' }
+  graph.nodes[0].agentCreated = true
+  graph.nodes[1].modelSettings = { model: 'override' }
+  saveGraph(profile, graph)
+  assert.deepEqual(loadGraph(profile), graph)
+
+  for (const modelSettings of [null, [], { model: ' ' }, { model: 'canvas', apiKey: 'secret' }]) {
+    assert.throws(() => saveGraph(profile, { ...graph, modelSettings }), /Invalid Graphit graph/)
+  }
+  for (const agentCreated of [null, false, 'true', {}]) {
+    const nodes = [{ ...graph.nodes[0], agentCreated }, ...graph.nodes.slice(1)]
+    assert.throws(() => saveGraph(profile, { ...graph, nodes }), /Invalid Graphit graph/)
+  }
+  assert.deepEqual(loadGraph(profile), graph)
+})
+
+test('project model preferences accept known scopes and reject incomplete providers and credentials', () => {
+  assert.ok(validModelPreferences(undefined))
+  assert.ok(validModelPreferences({}))
+  assert.ok(validModelPreferences({
+    lastCanvas: { model: 'canvas', effort: 'high' }, agentNode: {}, quickChat: { provider: 'private', model: 'chat' },
+  }))
+  for (const invalid of [
+    null, [], new Date(), { unknown: {} }, { lastCanvas: null }, { agentNode: { model: ' ' } },
+    { quickChat: { provider: 'private' } }, { lastCanvas: { model: 'canvas', apiKey: 'secret' } },
+    { agentNode: { headers: [] } },
+  ]) assert.equal(validModelPreferences(invalid), false)
 })
 
 test('model settings persist per node and invalid overrides leave the saved graph intact', t => {

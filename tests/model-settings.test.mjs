@@ -17,9 +17,16 @@ const catalog = {
       model: 'advanced', displayName: 'Advanced', efforts: ['medium', 'high'], defaultEffort: 'medium',
       serviceTiers: [{ id: 'priority', name: 'Fast' }], cyber: ['standard', 'daybreakBlue'],
     },
+    {
+      model: 'astra', displayName: 'Astra', efforts: ['medium', 'high', 'ultra'], defaultEffort: 'medium',
+      serviceTiers: [{ id: 'priority', name: 'Fast' }], cyber: ['standard', 'daybreakBlue'],
+    },
+    { model: 'plain', displayName: 'Plain', efforts: [], serviceTiers: [], cyber: [] },
   ],
 }
 const settings = { model: 'advanced', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'daybreakBlue' }
+const astra = { ...settings, model: 'astra', effort: 'ultra' }
+const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
 
 async function editor(t) {
   const browser = process.env.CDP_URL
@@ -55,12 +62,12 @@ async function editor(t) {
   const popover = page.getByRole('dialog', { name: 'Model settings' })
   const field = name => popover.getByRole('combobox', { name, exact: true })
   const saved = id => page.evaluate(id => window.saved.nodes.find(node => node.id === id).modelSettings, id)
-  async function configure() {
+  async function configure(choice = settings) {
     await button('Model settings').click()
-    await field('Model').selectOption(settings.model)
-    await field('Reasoning').selectOption(settings.effort)
-    await field('Speed mode').selectOption(settings.serviceTier)
-    await field('Cyber access').selectOption(settings.cyberAccessProgram)
+    await field('Model').selectOption(choice.model)
+    await field('Reasoning').selectOption(choice.effort)
+    await field('Speed mode').selectOption(choice.serviceTier)
+    await field('Cyber access').selectOption(choice.cyberAccessProgram)
     await page.keyboard.press('Escape')
     await popover.waitFor({ state: 'hidden' })
   }
@@ -104,7 +111,6 @@ test('provider edits keep keys private, support clearing a key and confirm delet
 
 test('saved providers work in nodes and Quick Chat alongside named Codex providers', async t => {
   const { page, button, field, saved } = await editor(t)
-  const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
   await page.evaluate(provider => {
     window.graphit.listProviders = async () => [
       { id: provider, name: 'Local', baseUrl: 'http://localhost/v1', headerNames: [], model: 'test-model', hasApiKey: true },
@@ -115,7 +121,7 @@ test('saved providers work in nodes and Quick Chat alongside named Codex provide
       const local = id === provider
       const choices = local ? ['test-model', 'override'] : id === 'configured' ? ['codex-model'] : []
       return { defaults: local ? { model: 'test-model' } : {},
-        models: choices.map(model => ({ model, displayName: model })) }
+        models: choices.map(model => ({ model, displayName: model, efforts: [], serviceTiers: [], cyber: [] })) }
     }
   }, provider)
   await button('Draft').click()
@@ -123,12 +129,15 @@ test('saved providers work in nodes and Quick Chat alongside named Codex provide
   await field('Provider').selectOption({ label: 'Local' })
   const model = field('Model')
   assert.equal(await model.inputValue(), 'test-model')
-  assert.deepEqual(await saved('draft'), { provider })
+  assert.deepEqual(await saved('draft'), { provider, model: 'test-model' })
+  for (const name of ['Reasoning', 'Speed mode', 'Cyber access']) assert.equal(await field(name).count(), 0)
   await model.selectOption('override')
   assert.deepEqual(await saved('draft'), { provider, model: 'override' })
   await field('Provider').selectOption({ label: 'Named Codex provider' })
   await page.getByLabel('Responses provider ID').fill('configured')
   await button('List models').click()
+  assert.equal(await model.inputValue(), '')
+  assert.deepEqual(await saved('draft'), { provider, model: 'override' })
   await model.selectOption('codex-model')
   assert.deepEqual(await saved('draft'), { provider: 'configured', model: 'codex-model' })
   await button('Reset').click()
@@ -148,25 +157,33 @@ test('saved providers work in nodes and Quick Chat alongside named Codex provide
   assert.deepEqual(await page.evaluate(() => window.sent), { provider, model: 'override' })
   await button('Close chat').click()
   await button('Add node').click()
-  assert.deepEqual(await page.evaluate(() => window.saved.nodes.at(-1).modelSettings), { provider, model: 'override' })
+  assert.equal(await page.evaluate(() => window.saved.nodes.at(-1).modelSettings), undefined)
   assert.equal(await saved('draft'), undefined)
 })
 
-test('a legacy provider with one model carries its selection into new chats without changing the original node', async t => {
-  const { page, button, field, saved } = await editor(t)
-  const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
+test('a legacy provider commits its default on the node only after a fresh catalog confirms it', async t => {
+  const { page, button, field, configure, saved } = await editor(t)
   await page.evaluate(provider => {
     const model = 'legacy-model'
     window.graphit.listProviders = async () => [{ id: provider, name: 'Legacy', model }]
     const defaults = window.graphit.listModels
-    window.graphit.listModels = async (project, id) => id === provider
-      ? { defaults: { model }, models: [{ model, displayName: model }] }
+    window.graphit.listModels = (project, id) => id === provider
+      ? new Promise(resolve => {
+          window.confirmModel = () => resolve({
+            defaults: { model }, models: [{ model, displayName: model, efforts: [], serviceTiers: [], cyber: [] }],
+          })
+        })
       : defaults(project)
   }, provider)
   await button('Draft').click()
+  await configure()
   await button('Model settings').click()
   await field('Provider').selectOption({ label: 'Legacy' })
+  await page.waitForFunction(() => !!window.confirmModel)
+  assert.deepEqual(await saved('draft'), settings)
+  await page.evaluate(() => window.confirmModel())
   assert.equal(await field('Model').inputValue(), 'legacy-model')
+  assert.deepEqual(await saved('draft'), { provider, model: 'legacy-model' })
   await page.keyboard.press('Escape')
   await button('Close').click()
   await button('Quick Chat for Example').click()
@@ -174,11 +191,11 @@ test('a legacy provider with one model carries its selection into new chats with
   await input.fill('Hello')
   await input.press('Enter')
   await page.getByRole('log').getByText('Received Hello').waitFor()
-  assert.deepEqual(await page.evaluate(() => window.sent), { provider, model: 'legacy-model' })
-  assert.deepEqual(await saved('draft'), { provider })
+  assert.equal(await page.evaluate(() => window.sent), undefined)
+  assert.deepEqual(await saved('draft'), { provider, model: 'legacy-model' })
 })
 
-test('Quick Chat keeps settings after minimizing and reuses them in the next chat', async t => {
+test('Quick Chat keeps its selection after minimizing and leaves the next chat independent', async t => {
   const { page, button, configure } = await editor(t)
   await page.evaluate(() => localStorage.setItem('graphit.taskPreferences.project', JSON.stringify([
     { text: 'Fresh', settings: { model: 'basic', effort: 'low' } },
@@ -199,16 +216,16 @@ test('Quick Chat keeps settings after minimizing and reuses them in the next cha
   await input.fill('Fresh')
   await input.press('Enter')
   await page.getByRole('log').getByText('Received Fresh').waitFor()
-  assert.deepEqual(await page.evaluate(() => window.sent), settings)
+  assert.equal(await page.evaluate(() => window.sent), undefined)
 })
 
-test('an open Quick Chat follows project choices without replacing drafts, history or explicit node settings', async t => {
+test('an open Quick Chat keeps its own settings, draft and history while a node changes', async t => {
   const { page, button, field, configure, saved } = await editor(t)
-  const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
   await page.evaluate(provider => {
     window.graphit.listProviders = async () => [{ id: provider, name: 'Local' }]
   }, provider)
   await button('Quick Chat for Example').click()
+  await configure(astra)
   const input = page.getByRole('textbox', { name: 'Message' })
   const log = page.getByRole('log')
   await input.fill('First')
@@ -224,29 +241,25 @@ test('an open Quick Chat follows project choices without replacing drafts, histo
   await button('Close').click()
   await button('Chat for Example').click()
   await button('Model settings').click()
-  assert.equal(await field('Provider').inputValue(), provider)
-  assert.equal(await field('Model').inputValue(), 'advanced')
+  assert.equal(await field('Provider').inputValue(), '')
+  assert.equal(await field('Model').inputValue(), astra.model)
   await page.keyboard.press('Escape')
   assert.equal(await input.inputValue(), 'Follow-up')
   await input.press('Enter')
   await log.getByText('Received Follow-up').waitFor()
-  assert.deepEqual(await page.evaluate(() => window.sent), { provider, model: 'advanced' })
+  assert.deepEqual(await page.evaluate(() => window.sent), astra)
   await input.fill('Back')
-  await button('Model settings').click()
-  await field('Provider').selectOption('')
-  await page.keyboard.press('Escape')
   await configure()
   assert.equal(await input.inputValue(), 'Back')
   await input.press('Enter')
   await log.getByText('Received Back').waitFor()
   assert.deepEqual(await page.evaluate(() => window.sent), settings)
-  assert.deepEqual(await saved('draft'), { provider, model: 'advanced' })
+  assert.deepEqual(await saved('draft'), { provider, model: 'advanced', effort: 'medium' })
   assert.ok(await log.getByText('Received First').isVisible())
 })
 
 test('a failed provider switch keeps the draft for retry in the same Quick Chat', async t => {
   const { page, button, field } = await editor(t)
-  const provider = 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22'
   const reason = 'Provider unavailable. Choose another provider in Model settings.'
   await page.evaluate(({ provider, reason }) => {
     window.graphit.listProviders = async () => [{ id: provider, name: 'Local' }]
@@ -281,10 +294,10 @@ test('a failed provider switch keeps the draft for retry in the same Quick Chat'
   assert.ok(await log.getByText('Received First').isVisible())
 })
 
-test('reconnecting a chat uses later project selections and respects Reset after the last send', async t => {
-  const { page, button, configure } = await editor(t)
+test('a reconnect respects the chat’s own changes and Reset after the last send, ignoring node choices', async t => {
+  const { page, button, field, configure } = await editor(t)
   await button('Draft').click()
-  await configure()
+  await configure(astra)
   await page.addInitScript(() => {
     window.graphit.connect = async () => ({
       ...await window.graphit.load(),
@@ -304,19 +317,22 @@ test('reconnecting a chat uses later project selections and respects Reset after
     await page.getByRole('log').getByText('Received Follow-up').waitFor()
     return page.evaluate(() => window.sent)
   }
+  assert.deepEqual(await reconnectAndSend(), { provider: 'previous', model: 'old' })
+  await button('Model settings').click()
+  await field('Provider').selectOption('')
+  await page.keyboard.press('Escape')
+  await configure()
   assert.deepEqual(await reconnectAndSend(), settings)
   await button('Model settings').click()
   await button('Reset').click()
   assert.equal(await reconnectAndSend(), undefined)
 })
 
-test('new chats inherit the last complete node selection even if another model list fails', async t => {
-  const { page, button, field, configure } = await editor(t)
-  await page.evaluate(() => {
-    window.graphit.listProviders = async () => [
-      { id: 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22', name: 'Offline' },
-    ]
-  })
+test('failed, empty and unconfirmed provider catalogs preserve the last complete node selection', async t => {
+  const { page, button, field, configure, saved } = await editor(t)
+  await page.evaluate(provider => {
+    window.graphit.listProviders = async () => [{ id: provider, name: 'Offline', model: 'missing' }]
+  }, provider)
   await button('Draft').click()
   await configure()
   await button('Model settings').click()
@@ -324,6 +340,22 @@ test('new chats inherit the last complete node selection even if another model l
   await field('Provider').selectOption({ label: 'Offline' })
   await page.getByRole('alert').filter({ hasText: 'Model service offline' }).waitFor()
   assert.equal(await field('Model').count(), 0)
+  assert.deepEqual(await saved('draft'), settings)
+  await page.evaluate(() => {
+    window.graphit.listModels = async () => ({ defaults: { model: 'missing' }, models: [] })
+  })
+  await button('Retry').click()
+  await page.getByRole('alert').filter({ hasText: 'No models available' }).waitFor()
+  assert.deepEqual(await saved('draft'), settings)
+  await page.evaluate(() => {
+    window.graphit.listModels = async () => ({
+      defaults: { model: 'missing' },
+      models: [{ model: 'other', displayName: 'Other', efforts: [], serviceTiers: [], cyber: [] }],
+    })
+  })
+  await button('Retry').click()
+  assert.equal(await field('Model').inputValue(), '')
+  assert.deepEqual(await saved('draft'), settings)
   await page.keyboard.press('Escape')
   await button('Close').click()
   await button('Quick Chat for Example').click()
@@ -331,7 +363,35 @@ test('new chats inherit the last complete node selection even if another model l
   await input.fill('Hello')
   await input.press('Enter')
   await page.getByRole('log').getByText('Received Hello').waitFor()
-  assert.deepEqual(await page.evaluate(() => window.sent), settings)
+  assert.equal(await page.evaluate(() => window.sent), undefined)
+})
+
+test('a stale provider response cannot replace the complete selection in Quick Chat', async t => {
+  const { page, button, field, configure } = await editor(t)
+  await page.evaluate(provider => {
+    window.graphit.listProviders = async () => [{ id: provider, name: 'Slow', model: 'basic' }]
+    const list = window.graphit.listModels
+    window.graphit.listModels = async (project, id) => {
+      if (id === provider) await new Promise(resolve => { window.finishLookup = resolve })
+      return list(project)
+    }
+  }, provider)
+  await button('Quick Chat for Example').click()
+  await configure(astra)
+  await button('Model settings').click()
+  await field('Provider').selectOption(provider)
+  await page.waitForFunction(() => !!window.finishLookup)
+  await field('Provider').selectOption('manual')
+  await page.getByLabel('Responses provider ID').fill('other')
+  await button('List models').click()
+  assert.equal(await field('Model').inputValue(), '')
+  await page.evaluate(() => window.finishLookup())
+  await page.keyboard.press('Escape')
+  const input = page.getByRole('textbox', { name: 'Message' })
+  await input.fill('Hello')
+  await input.press('Enter')
+  await page.getByRole('log').getByText('Received Hello').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent), astra)
 })
 
 test('nodes save independent model settings and drop unsupported choices when switching models', async t => {
@@ -362,6 +422,84 @@ test('nodes save independent model settings and drop unsupported choices when sw
   assert.notEqual(updated.serviceTier, 'priority')
   assert.notEqual(updated.cyberAccessProgram, 'daybreakBlue')
   assert.equal((await saved('review')).serviceTier, 'default')
+
+  await field('Model').selectOption('plain')
+  assert.equal(await field('Reasoning').isDisabled(), true)
+  assert.equal(await field('Reasoning').locator('option:checked').innerText(), 'Default')
+  assert.equal(await field('Reasoning').getAttribute('title'), 'Default')
+  assert.deepEqual(await saved('draft'), { model: 'plain' })
+})
+
+test('switching back to Astra restores Ultra, speed and cyber access after reopening and reloading', async t => {
+  const { page, button, field, configure, saved } = await editor(t)
+  await button('Draft').click()
+  await configure(astra)
+  assert.deepEqual(await saved('draft'), astra)
+  await button('Model settings').click()
+  await field('Model').selectOption('basic')
+  assert.deepEqual(await saved('draft'), { model: 'basic', effort: 'low' })
+  await page.keyboard.press('Escape')
+  await button('Close').click()
+
+  // Reload the saved graph just as the desktop host would.
+  await page.addInitScript(graph => {
+    const load = window.graphit.load
+    window.graphit.load = async () => {
+      const library = await load()
+      library.canvases[0].graph = graph
+      return library
+    }
+  }, await page.evaluate(() => window.saved))
+  await page.reload()
+  await button('Draft').click()
+  await button('Model settings').click()
+  assert.equal(await field('Model').inputValue(), 'basic')
+  assert.equal(await field('Reasoning').inputValue(), 'low')
+  await field('Model').selectOption('astra')
+  assert.equal(await field('Reasoning').inputValue(), 'ultra')
+  assert.equal(await field('Speed mode').inputValue(), 'priority')
+  assert.equal(await field('Cyber access').inputValue(), 'daybreakBlue')
+  assert.deepEqual(await saved('draft'), astra)
+})
+
+test('Quick Chat remembers distinct Astra options for the default and named Codex providers', async t => {
+  const { page, button, field, configure } = await editor(t)
+  await button('Quick Chat for Example').click()
+  await configure(astra)
+  async function selectNamedAstra() {
+    await field('Provider').selectOption('manual')
+    await page.getByLabel('Responses provider ID').fill('configured')
+    await button('List models').click()
+    await field('Model').selectOption('astra')
+  }
+  await button('Model settings').click()
+  await selectNamedAstra()
+  assert.equal(await field('Reasoning').inputValue(), 'medium')
+  assert.equal(await field('Speed mode').inputValue(), '')
+  assert.equal(await field('Cyber access').inputValue(), '')
+  await field('Reasoning').selectOption('high')
+  await field('Speed mode').selectOption('default')
+  await field('Cyber access').selectOption('standard')
+  await field('Provider').selectOption('')
+  await field('Model').selectOption('astra')
+  await page.keyboard.press('Escape')
+  const input = page.getByRole('textbox', { name: 'Message' })
+  await input.fill('Default')
+  await input.press('Enter')
+  await page.getByRole('log').getByText('Received Default').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent), astra)
+  await button('Model settings').click()
+  await selectNamedAstra()
+  assert.equal(await field('Reasoning').inputValue(), 'high')
+  assert.equal(await field('Speed mode').inputValue(), 'default')
+  assert.equal(await field('Cyber access').inputValue(), 'standard')
+  await page.keyboard.press('Escape')
+  await input.fill('Named')
+  await input.press('Enter')
+  await page.getByRole('log').getByText('Received Named').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent), {
+    provider: 'configured', model: 'astra', effort: 'high', serviceTier: 'default', cyberAccessProgram: 'standard',
+  })
 })
 
 test('model discovery can be retried without losing overrides, then Reset clears them', async t => {
@@ -401,7 +539,7 @@ test('node and Quick Chat model settings omit the task preference editor, includ
   await button('Close').click()
   await button('Quick Chat for Example').click()
   await button('Model settings').click()
-  assert.equal(await field('Model').inputValue(), settings.model)
+  assert.equal(await field('Model').inputValue(), '')
   await checkEditorAbsent()
   await page.keyboard.press('Escape')
   await page.evaluate(() => { window.offline = true })

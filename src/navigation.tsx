@@ -15,7 +15,7 @@ import { ComparisonButton } from './comparison-view'
 import { ContextEditor, contextForMentions } from './context-editor'
 import { GitButton } from './git-inspector'
 import { interactionTime, minute } from './interaction-time'
-import { followModelSettings, lastModelSettings } from './model-preferences'
+import { chatModelSettings, rememberChatSettings } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { ProjectPinsButton } from './pin-editor'
 import { ProviderSettings } from './provider-settings'
@@ -129,8 +129,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   const [turns, setTurns] = useState<ChatTurn[]>(restored?.turns ?? [])
   const [closing, setClosing] = useState(false)
   const [composer, setComposer] = useState<ComposerState>({ text: '', mentions: [] })
-  const [settings, setSettings] = useState(() => lastModelSettings(project.id, restored))
-  useLayoutEffect(() => followModelSettings(project.id, { id, update: setSettings }), [project.id, id])
+  const [settings, setSettings] = useState(() => chatModelSettings(project.id, restored))
   const [submitted, setSubmitted] = useState(restored?.submitted)
   const retryOnFailure = useRef(restored?.turns.at(-1)?.status === 'waiting')
   const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
@@ -264,7 +263,10 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
         {visible && <ContextEditor source={{ workspace, projectId: project.id, canvasName }}
           draft={waiting ? submitted?.draft : composer} value={waiting ? submitted?.context : context}
           onChange={setContext} disabled={waiting} />}
-        {visible && <ModelSettingsButton projectId={project.id} value={settings} onChange={setSettings} disabled={waiting} />}
+        {visible && <ModelSettingsButton projectId={project.id} value={settings} disabled={waiting} onChange={next => {
+          rememberChatSettings(project.id, id, next)
+          setSettings(next)
+        }} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
         <button title="Close chat" aria-label="Close chat" disabled={closing} onClick={close}><X /></button>
       </div>

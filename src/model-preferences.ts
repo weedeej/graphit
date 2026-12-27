@@ -1,11 +1,12 @@
 import type { LiveChat } from './background'
 import {
-  isManagedProvider, validModelPreferences, validModelSettings, type Graph, type ModelPreferenceScope,
-  type ModelPreferences, type ModelSettings, type Step,
+  isManagedProvider, validModelPreferences, validModelSettings, type Graph, type ModelCatalog, type ModelOption,
+  type ModelPreferenceScope, type ModelPreferences, type ModelSettings, type Step,
 } from './shared'
 
 // A project's provider can receive private workspace context. Never inherit it in a different project.
 const prefix = 'graphit.modelSettings.'
+const chatPrefix = 'graphit.chatSettings.'
 
 type ModelSelection = Pick<Step, 'modelSettings' | 'inheritedModelSettings'>
 
@@ -70,46 +71,118 @@ export function resolveModelSettings(target: ModelTarget): ModelSettings | undef
   }
 }
 
-// One live Quick Chat per project. Existing nodes retain their own saved choices.
-type SelectionListener = { id: string; update: (settings?: ModelSettings) => void }
-const chats = new Map<string, SelectionListener>()
-
-export function followModelSettings(projectId: string, chat: SelectionListener) {
-  chats.set(projectId, chat)
-  return () => { chats.delete(projectId) }
+export function initialEffort(catalog: ModelCatalog, model?: ModelOption): string | undefined {
+  if (!model) return
+  const { defaults } = catalog
+  if (model.model === defaults.model && defaults.effort && model.efforts?.includes(defaults.effort)) return defaults.effort
+  if (model.defaultEffort && model.efforts?.includes(model.defaultEffort)) return model.defaultEffort
 }
 
-export function lastModelSettings(projectId: string, restored?: Pick<LiveChat, 'id' | 'settings'>): ModelSettings | undefined {
+function supportedOptions(settings: ModelSettings, model?: ModelOption) {
+  const { provider, effort, serviceTier, cyberAccessProgram } = settings
+  const options: ModelSettings = {}
+  if (effort && model?.efforts?.includes(effort)) options.effort = effort
+  const standard = serviceTier === 'default' && model && (!provider || model.serviceTiers?.length)
+  if (serviceTier && (standard || model?.serviceTiers?.some(t => t.id === serviceTier))) options.serviceTier = serviceTier
+  if (cyberAccessProgram && model?.cyber?.includes(cyberAccessProgram)) options.cyberAccessProgram = cyberAccessProgram
+  return options
+}
+
+export function supportedModelSettings(settings: ModelSettings, catalog: ModelCatalog): ModelSettings {
+  const selected = catalog.models.find(item => item.model === (settings.model ?? catalog.defaults.model))
+  const next = supportedOptions(settings, selected)
+  if (settings.provider) next.provider = settings.provider
+  if (settings.model) {
+    next.model = settings.model
+    // A continuing thread needs an explicit effort when selecting a model.
+    const effort = next.effort ?? initialEffort(catalog, selected)
+    if (effort) next.effort = effort
+  }
+  return next
+}
+
+function storedValue(key: string) {
   try {
-    const stored = localStorage.getItem(prefix + projectId)
-    if (stored === null) return restored?.settings
-    const value = JSON.parse(stored)
-    if (restored && value?.chatId === restored.id && typeof value.removed === 'string' && isManagedProvider(value.removed)) {
-      return { provider: value.removed }
-    }
-    if (validModelSettings(value) && value && (restored || Object.keys(value).length)) return value
-  } catch { return restored?.settings }
+    const stored = localStorage.getItem(key)
+    if (stored !== null) return JSON.parse(stored)
+  } catch { /* Missing, unreadable or invalid local preferences. */ }
 }
 
-export function rememberModelSettings(projectId: string, settings?: ModelSettings) {
-  // A provider choice is incomplete until the user picks one of its models.
-  if (!validModelSettings(settings) || (settings?.provider && !settings.model)) return
+function optionsPrefix(provider?: string) {
+  return 'graphit.modelOptions.' + JSON.stringify(provider ?? null) + '.'
+}
+
+function optionsKey(projectId: string, provider: string | undefined, model: string) {
+  return optionsPrefix(provider) + JSON.stringify([projectId, model])
+}
+
+// A provider choice is incomplete until the user picks one of its models.
+function completeSettings(value: unknown): value is ModelSettings {
+  return !!value && validModelSettings(value) && (!value.provider || !!value.model)
+}
+
+// Options belong to a model, never to the currently displayed node, canvas or chat.
+export function rememberModelOptions(projectId: string, settings: ModelSettings | undefined, catalog?: ModelCatalog) {
+  if (!completeSettings(settings)) return
+  const { provider, model = catalog?.defaults.model, ...options } = settings
+  if (!model || (!settings.model && !options.effort && !options.serviceTier && !options.cyberAccessProgram)) return
+  const selected = catalog?.models.find(item => item.model === model)
+  if (catalog && !selected) return
+  const key = optionsKey(projectId, provider, model)
+  const next = selected ? supportedOptions(settings, selected) : options
+  try {
+    if (next.effort || next.serviceTier || next.cyberAccessProgram) localStorage.setItem(key, JSON.stringify(next))
+    else localStorage.removeItem(key)
+  } catch { /* The current picker still works without persistent storage. */ }
+}
+
+export function selectModel(projectId: string, provider: string | undefined, catalog: ModelCatalog, model: string): ModelSettings {
+  const options = storedValue(optionsKey(projectId, provider, model))
+  const next: ModelSettings = provider ? { provider, model } : { model }
+  if (validModelSettings(options) && options && !options.provider && !options.model) Object.assign(next, options)
+  return supportedModelSettings(next, catalog)
+}
+
+export function lastModelSettings(projectId: string): ModelSettings | undefined {
+  const value = storedValue(prefix + projectId)
+  if (completeSettings(value) && Object.keys(value).length) return value
+}
+
+// A project has one live chat. Only that same chat can recover its unsent edits.
+export function chatModelSettings(projectId: string, restored?: Pick<LiveChat, 'id' | 'settings'>): ModelSettings | undefined {
+  if (!restored) return
+  const chat = storedValue(chatPrefix + projectId)
+  // The only legacy record tied to a specific chat marks a removed provider.
+  const value = chat ?? storedValue(prefix + projectId)
+  if (value?.chatId === restored.id) {
+    if (typeof value.removed === 'string' && isManagedProvider(value.removed)) return { provider: value.removed }
+    if (chat?.settings === null) return
+    if (completeSettings(chat?.settings)) return chat.settings
+  }
+  return restored.settings
+}
+
+export function rememberChatSettings(projectId: string, chatId: string, settings?: ModelSettings) {
+  if (settings !== undefined && !completeSettings(settings)) return
   try {
     // A deliberate Reset must win over the previous turn's settings on reconnect.
-    localStorage.setItem(prefix + projectId, JSON.stringify(settings ?? null))
-  } catch { /* Still apply the selection to the current node or chat. */ }
-  chats.get(projectId)?.update(settings)
+    localStorage.setItem(chatPrefix + projectId, JSON.stringify({ chatId, settings: settings ?? null }))
+  } catch { /* Still apply the selection to the current chat. */ }
 }
 
 export function forgetProvider(id: string) {
-  for (const key of Object.keys(localStorage)) {
-    if (!key.startsWith(prefix)) continue
-    const project = key.slice(prefix.length)
-    if (lastModelSettings(project)?.provider !== id) continue
-    // Deletion isn't Reset. A reconnect must not route to the old provider
-    // if this one was chosen and deleted between sends.
-    const chat = chats.get(project)
-    if (chat) localStorage.setItem(key, JSON.stringify({ chatId: chat.id, removed: id }))
-    else localStorage.removeItem(key)
+  let keys: string[]
+  try { keys = Object.keys(localStorage) } catch { return }
+  const options = optionsPrefix(id)
+  for (const key of keys) {
+    try {
+      if (key.startsWith(options) || (key.startsWith(prefix) && storedValue(key)?.provider === id)) {
+        localStorage.removeItem(key)
+      } else if (key.startsWith(chatPrefix)) {
+        const chat = storedValue(key)
+        // Deletion isn't Reset. Reconnecting must not revive the previous route.
+        if (chat?.settings?.provider === id) localStorage.setItem(key, JSON.stringify({ chatId: chat.chatId, removed: id }))
+      }
+    } catch { /* A locked entry must not prevent cleanup in other projects. */ }
   }
 }

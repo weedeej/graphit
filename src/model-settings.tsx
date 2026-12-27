@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronDown, Settings } from 'lucide-react'
 import { InspectorPopover } from './inspector-popover'
-import { rememberModelSettings } from './model-preferences'
+import { initialEffort, rememberModelOptions, selectModel, supportedModelSettings } from './model-preferences'
 import { isManagedProvider, type ModelCatalog, type ModelSettings, type Provider } from './shared'
 import { message } from './workspace'
 import './model-settings.css'
 
-type SettingsProps = {
+export type ModelSettingsProps = {
   projectId: string
   value?: ModelSettings
   onChange: (value: ModelSettings | undefined) => void
@@ -25,42 +25,44 @@ function inherited(name?: string) {
 
 type Choice = { id: string; name: string }
 
-function SettingsFields({ value, onChange, catalog }: Pick<SettingsProps, 'value' | 'onChange'> & { catalog: ModelCatalog }) {
+function SettingsFields({ projectId, value, onChange, disabled, catalog }: ModelSettingsProps & { catalog: ModelCatalog }) {
   const { models, defaults } = catalog
+  const provider = value?.provider
   const defaultModel = models.find(item => item.model === defaults.model)
-  const model = value?.model ? models.find(item => item.model === value.model) : defaultModel
-  const modelEffort = value?.model ? initialEffort(model) : undefined
-  const tier = defaults.serviceTier ?? model?.defaultServiceTier
-  const speeds = model ? [{ id: 'default', name: 'Standard' }, ...model.serviceTiers.filter(t => t.id !== 'default')] : []
-
-  function initialEffort(selected: typeof model) {
-    return selected && selected.model === defaults.model ? defaults.effort ?? selected.defaultEffort : selected?.defaultEffort
-  }
+  const currentModel = value?.model ?? (provider && isManagedProvider(provider) ? defaultModel?.model : undefined)
+  const model = currentModel ? models.find(item => item.model === currentModel) : provider ? undefined : defaultModel
+  const effort = initialEffort(catalog, model)
+  const modelEffort = currentModel ? effort : undefined
+  const tier = model === defaultModel ? defaults.serviceTier ?? model?.defaultServiceTier : model?.defaultServiceTier
+  const tiers = model?.serviceTiers ?? []
+  const speeds = model && (!provider || tiers.length)
+    ? [{ id: 'default', name: 'Standard' }, ...tiers.filter(t => t.id !== 'default')] : []
 
   function change(field: keyof ModelSettings, id: string) {
+    if (field === 'model') {
+      rememberModelOptions(projectId, value, catalog)
+      onChange(id ? selectModel(projectId, provider, catalog, id) : {})
+      return
+    }
     const next = { ...value, [field]: id }
     if (!id) delete next[field]
-    const selected = models.find(item => item.model === (next.model ?? defaults.model))
-    // An explicit model needs its own effort, including on a continuing chat thread.
-    if (field === 'model' && value?.model && next.effort === modelEffort) delete next.effort
-    if (!next.effort || !selected?.efforts.includes(next.effort)) {
-      const effort = next.model && initialEffort(selected)
-      if (effort) next.effort = effort
-      else delete next.effort
-    }
-    if (next.serviceTier !== 'default' && !selected?.serviceTiers.some(t => t.id === next.serviceTier)) delete next.serviceTier
-    if (!next.cyberAccessProgram || !selected?.cyber.includes(next.cyberAccessProgram)) delete next.cyberAccessProgram
-    onChange(next)
+    if (provider) next.model = currentModel
+    const settings = supportedModelSettings(next, catalog)
+    // Even clearing the last option for the implicit model updates that model's memory.
+    rememberModelOptions(projectId, { model: defaults.model, ...settings }, catalog)
+    onChange(settings)
   }
 
   function field(key: keyof ModelSettings, label: string, fallback: string | undefined, choices: Choice[]) {
-    const current = value?.[key] ?? (key === 'effort' ? modelEffort : undefined)
+    if (provider && !choices.length) return null
+    const current = key === 'model' ? currentModel : value?.[key] ?? (key === 'effort' ? modelEffort : undefined)
     const selected = choices.find(item => item.id === current)
     return (
       <label>
         {label}
-        <select value={current ?? ''} disabled={!current && !choices.length}
+        <select value={current ?? ''} disabled={disabled || (!current && !choices.length)}
           title={selected?.name ?? current ?? fallback} onChange={event => change(key, event.target.value)}>
+          {key === 'model' && provider && !current && <option value="" disabled>Select model</option>}
           {fallback && <option value="">{fallback}</option>}
           {current && !selected && <option disabled value={current}>{current}</option>}
           {choices.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
@@ -72,90 +74,90 @@ function SettingsFields({ value, onChange, catalog }: Pick<SettingsProps, 'value
 
   return (
     <>
-      {field('model', 'Model', inherited(defaultModel?.displayName ?? defaults.model),
+      {field('model', 'Model', provider ? undefined : inherited(defaultModel?.displayName ?? defaults.model),
         models.map(({ model, displayName }) => ({ id: model, name: displayName })))}
-      {field('effort', 'Reasoning', modelEffort ? undefined : inherited(defaults.effort && effortName(defaults.effort)),
-        model?.efforts.map(id => ({ id, name: effortName(id) })) ?? [])}
+      {field('effort', 'Reasoning', modelEffort ? undefined : inherited(effort && effortName(effort)),
+        model?.efforts?.map(id => ({ id, name: effortName(id) })) ?? [])}
       {field('serviceTier', 'Speed mode', inherited(speeds.find(item => item.id === tier)?.name), speeds)}
       {field('cyberAccessProgram', 'Cyber access', 'Automatic',
-        model?.cyber.map(id => ({ id, name: cyberNames[id] })) ?? [])}
+        model?.cyber?.map(id => ({ id, name: cyberNames[id] })) ?? [])}
     </>
   )
 }
 
-function ModelList({ projectId, value, onChange, rememberDefault }: SettingsProps & { rememberDefault: boolean }) {
-  const provider = value?.provider
+function useModelCatalog(projectId: string, provider: string | undefined, list: boolean,
+  onLegacyDefault?: (settings: ModelSettings) => void) {
   const [catalog, setCatalog] = useState<ModelCatalog>()
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
-  useEffect(() => {
+  const acceptDefault = useEffectEvent((result: ModelCatalog) => {
+    const model = result.defaults.model
+    if (onLegacyDefault && provider && model && result.models.some(item => item.model === model)) {
+      onLegacyDefault(selectModel(projectId, provider, result, model))
+    }
+  })
+  useLayoutEffect(() => {
+    setCatalog(undefined)
+    setError('')
+    if (!list) return
     let active = true
     window.graphit.listModels(projectId, provider).then(result => {
       if (!active) return
       if (!result.models.length) return setError('No models available.')
-      // Legacy providers can already have a valid selection without a Model change event.
-      const model = result.defaults.model
-      if (rememberDefault && provider && model && result.models.some(item => item.model === model)) {
-        rememberModelSettings(projectId, { provider, model })
-      }
       setCatalog(result)
+      acceptDefault(result)
     }).catch(e => { if (active) setError(message(e)) })
     return () => { active = false }
-  }, [projectId, provider, attempt, rememberDefault])
-
-  if (error) return <>
-    <div role="alert">{error}</div>
-    <button type="button" onClick={() => { setError(''); setAttempt(n => n + 1) }}>Retry</button>
-  </>
-  if (!catalog) return <div role="status">Loading models…</div>
-  if (!provider) return <SettingsFields catalog={catalog} value={value} onChange={onChange} />
-  const current = value?.model ?? (isManagedProvider(provider) ? catalog.defaults.model : undefined)
-  return (
-    <label>Model
-      <select value={current ?? ''} onChange={event => onChange({ provider, model: event.target.value })}>
-        {!current && <option value="" disabled>Select model</option>}
-        {current && !catalog.models.some(item => item.model === current) &&
-          <option value={current} disabled>{current}</option>}
-        {catalog.models.map(({ model, displayName }) => <option key={model} value={model}>{displayName}</option>)}
-      </select>
-      <ChevronDown />
-    </label>
-  )
+  }, [projectId, provider, list, attempt])
+  return { catalog, error, retry: () => setAttempt(n => n + 1) }
 }
 
-function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
+function SettingsPanel({ projectId, value, onChange, disabled }: ModelSettingsProps) {
+  const panel = useRef<HTMLDivElement>(null)
   const [providers, setProviders] = useState<Provider[]>()
   const [providerError, setProviderError] = useState('')
-  const managed = value?.provider && isManagedProvider(value.provider)
-  const selected = providers?.find(provider => provider.id === value?.provider)
-  const [named, setNamed] = useState(managed ? undefined : value?.provider)
-  const [picked, setPicked] = useState<string>()
+  const [draft, setDraft] = useState<{ provider?: string; named?: string }>()
+  const provider = draft ? draft.provider : value?.provider
+  const managed = provider && isManagedProvider(provider)
+  const named = draft ? draft.named : managed ? undefined : provider
   const manual = named !== undefined
+  const selected = providers?.find(item => item.id === provider)
+  const current = provider === value?.provider ? value : { provider }
+  const list = !manual || named.trim() === provider
+  const acceptLegacy = draft && managed && selected && !manual && !disabled && !current?.model
+  const { catalog, error, retry } = useModelCatalog(projectId, provider, list, acceptLegacy ? update : undefined)
   useEffect(() => {
     window.graphit.listProviders().then(setProviders).catch(e => setProviderError(message(e)))
   }, [])
+  // A controlled value can change elsewhere while a model list is pending.
+  useLayoutEffect(() => {
+    setDraft(undefined)
+  }, [disabled, !!value, value?.provider, value?.model, value?.effort, value?.serviceTier, value?.cyberAccessProgram])
 
   function update(next?: ModelSettings) {
-    rememberModelSettings(projectId, next)
+    // Native popovers close before their toggle event unmounts this panel.
+    const popover = panel.current?.closest('[popover]')
+    if (disabled || (popover && !popover.matches(':popover-open'))) return
+    setDraft(undefined)
     onChange(next)
   }
 
   return (
-    <>
+    <div ref={panel} className="model-settings">
       <div className="model-settings-head">
         <strong>Model settings</strong>
-        <button type="button" disabled={!value && !manual} onClick={() => { setNamed(undefined); update() }}>Reset</button>
+        <button type="button" disabled={disabled || (!value && !draft)} onClick={() => update()}>Reset</button>
       </div>
       <label>Provider
-        <select value={manual ? 'manual' : value?.provider ?? ''} onChange={event => {
+        <select disabled={disabled} value={manual ? 'manual' : provider ?? ''} onChange={event => {
           const id = event.target.value
-          setPicked(id)
-          setNamed(id === 'manual' ? '' : undefined)
-          if (id !== 'manual') update(id ? { provider: id } : {})
+          if (!managed || !providers || selected) rememberModelOptions(projectId, current, catalog)
+          if (!id) update({})
+          else setDraft(id === 'manual' ? { named: '' } : { provider: id })
         }}>
           <option value="">Default (Codex config)</option>
-          {managed && !selected && <option value={value?.provider} disabled>
-            {providers ? 'Unavailable provider' : value?.provider}
+          {managed && !selected && <option value={provider} disabled>
+            {providers ? 'Unavailable provider' : provider}
           </option>}
           {providers?.map(provider => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
           <option value="manual">Named Codex provider</option>
@@ -164,20 +166,31 @@ function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
       </label>
       {providerError && <div role="alert">{providerError}</div>}
       {manual && <label>Responses provider ID
-        <input value={named} onChange={event => setNamed(event.target.value)} />
+        <input disabled={disabled} value={named} onChange={event => setDraft({ provider, named: event.target.value })} />
       </label>}
-      {manual && named.trim() !== value?.provider
-        ? <button type="button" disabled={!named.trim()} onClick={() => update({ provider: named.trim() })}>List models</button>
-        : <ModelList key={value?.provider ?? ''} projectId={projectId} value={value} onChange={update}
-          rememberDefault={!!managed && picked === value?.provider} />}
-    </>
+      {!list && <button type="button" disabled={disabled || !named.trim()} onClick={() => {
+        rememberModelOptions(projectId, current)
+        setDraft({ provider: named.trim(), named })
+      }}>List models</button>}
+      {list && error && <>
+        <div role="alert">{error}</div>
+        <button type="button" disabled={disabled} onClick={retry}>Retry</button>
+      </>}
+      {list && !error && !catalog && <div role="status">Loading models…</div>}
+      {list && catalog && <SettingsFields projectId={projectId} value={current} onChange={update}
+        catalog={catalog} disabled={disabled} />}
+    </div>
   )
 }
 
-export function ModelSettingsButton(props: SettingsProps) {
+export function ModelSettingsPicker(props: ModelSettingsProps) {
+  return <SettingsPanel key={props.projectId} {...props} />
+}
+
+export function ModelSettingsButton(props: ModelSettingsProps) {
   return (
     <InspectorPopover label="Model settings" icon={<Settings />} className="model-settings" disabled={props.disabled}>
-      <SettingsPanel key={props.projectId} {...props} />
+      <ModelSettingsPicker {...props} />
     </InspectorPopover>
   )
 }

@@ -112,23 +112,31 @@ function useModelCatalog(projectId: string, provider: string | undefined, list: 
   return { catalog, error, retry: () => setAttempt(n => n + 1) }
 }
 
-function SettingsPanel({ projectId, value, onChange, disabled }: ModelSettingsProps) {
+type PickerProps = ModelSettingsProps & { heading?: string; inheritCanvas?: boolean; providers?: Provider[] }
+
+function SettingsPanel({ projectId, value, onChange, disabled, heading, inheritCanvas, providers: saved }: PickerProps) {
   const panel = useRef<HTMLDivElement>(null)
-  const [providers, setProviders] = useState<Provider[]>()
+  const providerField = useRef<HTMLSelectElement>(null)
+  const namedField = useRef<HTMLInputElement>(null)
+  const [loaded, setLoaded] = useState<Provider[]>()
+  const providers = saved ?? loaded
   const [providerError, setProviderError] = useState('')
   const [draft, setDraft] = useState<{ provider?: string; named?: string }>()
+  const canvas = inheritCanvas && !draft && !value
   const provider = draft ? draft.provider : value?.provider
   const managed = provider && isManagedProvider(provider)
   const named = draft ? draft.named : managed ? undefined : provider
   const manual = named !== undefined
+  const choice = canvas ? 'canvas' : manual ? 'manual' : provider ?? ''
   const selected = providers?.find(item => item.id === provider)
   const current = provider === value?.provider ? value : { provider }
-  const list = !manual || named.trim() === provider
+  const list = !canvas && (!manual || named.trim() === provider)
   const acceptLegacy = draft && managed && selected && !manual && !disabled && !current?.model
   const { catalog, error, retry } = useModelCatalog(projectId, provider, list, acceptLegacy ? update : undefined)
   useEffect(() => {
-    window.graphit.listProviders().then(setProviders).catch(e => setProviderError(message(e)))
-  }, [])
+    if (saved) return
+    window.graphit.listProviders().then(setLoaded).catch(e => setProviderError(message(e)))
+  }, [saved])
   // A controlled value can change elsewhere while a model list is pending.
   useLayoutEffect(() => {
     setDraft(undefined)
@@ -142,19 +150,28 @@ function SettingsPanel({ projectId, value, onChange, disabled }: ModelSettingsPr
     onChange(next)
   }
 
+  function focusProvider() {
+    if (heading) (namedField.current ?? providerField.current)?.focus()
+  }
+
   return (
     <div ref={panel} className="model-settings">
       <div className="model-settings-head">
-        <strong>Model settings</strong>
-        <button type="button" disabled={disabled || (!value && !draft)} onClick={() => update()}>Reset</button>
+        {heading ? <h4>{heading}</h4> : <strong>Model settings</strong>}
+        <button type="button" disabled={disabled || (!value && !draft)} onClick={() => {
+          update()
+          if (heading) providerField.current?.focus()
+        }}>Reset</button>
       </div>
       <label>Provider
-        <select disabled={disabled} value={manual ? 'manual' : provider ?? ''} onChange={event => {
+        <select ref={providerField} disabled={disabled} value={choice} onChange={event => {
           const id = event.target.value
           if (!managed || !providers || selected) rememberModelOptions(projectId, current, catalog)
-          if (!id) update({})
+          if (inheritCanvas && id === 'canvas') update()
+          else if (!id) update({})
           else setDraft(id === 'manual' ? { named: '' } : { provider: id })
         }}>
+          {inheritCanvas && <option value="canvas">Canvas</option>}
           <option value="">Default (Codex config)</option>
           {managed && !selected && <option value={provider} disabled>
             {providers ? 'Unavailable provider' : provider}
@@ -164,17 +181,19 @@ function SettingsPanel({ projectId, value, onChange, disabled }: ModelSettingsPr
         </select>
         <ChevronDown />
       </label>
-      {providerError && <div role="alert">{providerError}</div>}
+      {!saved && providerError && <div role="alert">{providerError}</div>}
       {manual && <label>Responses provider ID
-        <input disabled={disabled} value={named} onChange={event => setDraft({ provider, named: event.target.value })} />
+        <input ref={namedField} disabled={disabled} value={named}
+          onChange={event => setDraft({ provider, named: event.target.value })} />
       </label>}
-      {!list && <button type="button" disabled={disabled || !named.trim()} onClick={() => {
+      {manual && !list && <button type="button" disabled={disabled || !named.trim()} onClick={() => {
         rememberModelOptions(projectId, current)
         setDraft({ provider: named.trim(), named })
+        focusProvider()
       }}>List models</button>}
       {list && error && <>
         <div role="alert">{error}</div>
-        <button type="button" disabled={disabled} onClick={retry}>Retry</button>
+        <button type="button" disabled={disabled} onClick={() => { retry(); focusProvider() }}>Retry</button>
       </>}
       {list && !error && !catalog && <div role="status">Loading models…</div>}
       {list && catalog && <SettingsFields projectId={projectId} value={current} onChange={update}
@@ -183,7 +202,7 @@ function SettingsPanel({ projectId, value, onChange, disabled }: ModelSettingsPr
   )
 }
 
-export function ModelSettingsPicker(props: ModelSettingsProps) {
+export function ModelSettingsPicker(props: PickerProps) {
   return <SettingsPanel key={props.projectId} {...props} />
 }
 

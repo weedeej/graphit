@@ -56,11 +56,17 @@ function SidebarToggle({ visible, toggle, waiting }: Pick<NavigationProps, 'visi
   </button>
 }
 
-function useSettings({ autoCompleteDays, setAutoCompleteDays }: Workspace) {
-  const [open, setOpen] = useState(false)
-  const dialog = open && <ProviderSettings close={() => setOpen(false)}
+function useSettings({ activeId, documents, projects, autoCompleteDays, setAutoCompleteDays,
+  setModelPreference, forgetProviderPreferences }: Workspace) {
+  const [target, setTarget] = useState<{ projectId?: string }>()
+  function openSettings() {
+    setTarget({ projectId: documents.find(doc => doc.id === activeId)?.projectId })
+  }
+  const dialog = target && <ProviderSettings close={() => setTarget(undefined)}
+    project={projects.find(project => project.id === target.projectId)}
+    setModelPreference={setModelPreference} forgetProviderPreferences={forgetProviderPreferences}
     autoCompleteDays={autoCompleteDays} setAutoCompleteDays={setAutoCompleteDays} />
-  return { openSettings: () => setOpen(true), dialog }
+  return { openSettings, dialog }
 }
 
 type Chat = { id: string; project: Project; restored?: LiveChat; needsInput?: boolean }

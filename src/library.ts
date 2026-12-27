@@ -10,7 +10,7 @@ import type { GitReviewState } from './git-review'
 import { gitReviewKey, type GitReviewFile } from './git-types'
 import { validateHandoff } from './handoff'
 import { interactionDays } from './interaction-time'
-import { chooseModel, newCanvasSelection } from './model-preferences'
+import { chooseModel, newCanvasSelection, withModelPreferences, withoutProviderPreferences } from './model-preferences'
 import { referenceTargets } from './node-context'
 import { activityAfterEdit, interruptProgress, runOrder, sameModelSettings, settledActivity } from './plan'
 import { checkPinDraft, checkProjectPins, validNodePinSource, type NodePinSource, type ProjectPin } from './project-pins'
@@ -92,13 +92,6 @@ function validTabs(ids: string[], tabs: unknown, activeId: unknown) {
 
 function validAutoCompleteDays(days: unknown): days is number | undefined {
   return days === undefined || (typeof days === 'number' && Number.isSafeInteger(days) && days > 0)
-}
-
-function withModelPreferences(project: Project, preferences: ModelPreferences) {
-  const updated = { ...project }
-  if (Object.keys(preferences).length) updated.modelPreferences = structuredClone(preferences)
-  else delete updated.modelPreferences
-  return updated
 }
 
 function withPreference(data: Library, project: Project, scope: ModelPreferenceScope, settings?: ModelSettings, canvasEdit = false) {
@@ -382,12 +375,7 @@ export class LibraryStore {
 
   forgetProviderModelPreferences(providerId: string) {
     if (typeof providerId !== 'string' || !providerId.trim()) throw new Error('Invalid provider.')
-    const projects = this.data.projects.map(project => {
-      if (!project.modelPreferences) return project
-      const entries = Object.entries(project.modelPreferences)
-      const kept = entries.filter(([, settings]) => settings.provider !== providerId)
-      return kept.length === entries.length ? project : withModelPreferences(project, Object.fromEntries(kept))
-    })
+    const projects = this.data.projects.map(project => withoutProviderPreferences(project, providerId))
     if (projects.some((project, i) => project !== this.data.projects[i])) {
       const source = projects.find(project => project.id === this.data.lastCanvasProjectId)
       this.saveIndex({ ...this.data, projects, lastCanvasProjectId: source?.modelPreferences?.lastCanvas && source.id })

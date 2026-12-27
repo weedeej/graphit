@@ -1,10 +1,12 @@
-// After npm run build, run node tests/provider-settings.test.mjs with Playwright Chromium installed.
+// Run node tests/provider-settings.test.mjs against dist or GRAPHIT_TEST_DIST.
 import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
 import test from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { chromium } from 'playwright-core'
 import { installCanvas } from './canvas-bridge.mjs'
 
-async function settings(t) {
+async function settings(t, prepare) {
   const browser = process.env.CDP_URL
     ? await chromium.connectOverCDP(process.env.CDP_URL)
     : await chromium.launch()
@@ -15,10 +17,11 @@ async function settings(t) {
     nodes: [{ id: 'draft', title: 'Draft', instruction: 'Draft notes.', x: 0, y: 0 }],
     edges: [],
   })
-  await page.goto(new URL('../dist/index.html', import.meta.url).href)
+  await prepare?.(page)
+  await page.goto(pathToFileURL(resolve(process.env.GRAPHIT_TEST_DIST || 'dist', 'index.html')).href)
   await page.evaluate(() => {
     window.graphit.codexStatus = async () => ({ installed: true, version: '0.177.3', signedIn: true })
-    window.graphit.listProviders = async () => []
+    window.graphit.listProviders ??= async () => []
     window.graphit.saveProvider = async input => {
       window.savedProvider = input
       return [{ id: 'local', name: input.name, baseUrl: input.baseUrl,
@@ -76,4 +79,145 @@ test('providers can use custom headers alone and edit them without revealing sav
   await button('Save').click()
   await button('Edit Local').waitFor()
   assert.deepEqual(await page.evaluate(() => window.savedProvider.headers), [{ name: 'x-api-key', value: 'replacement' }])
+})
+
+const local = { provider: 'graphit_615d21cb-918d-4938-aee1-4a5fa7374a22', model: 'local-model' }
+const advanced = { model: 'advanced', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'daybreakBlue' }
+const lastCanvas = { model: 'advanced', effort: 'medium' }
+const canvas = { model: 'basic' }
+
+async function defaultModels(t, initial = {}) {
+  const { page, button, dialog } = await settings(t, page => page.addInitScript(({ local, canvas, preferences }) => {
+    const load = window.graphit.load
+    window.graphit.load = async () => {
+      const library = structuredClone(await load())
+      library.projects[0].modelPreferences = structuredClone(preferences)
+      library.canvases[0].graph.modelSettings = structuredClone(canvas)
+      return library
+    }
+    window.graphit.setModelPreference = async (projectId, scope, choice) => {
+      if (projectId !== 'project') throw new Error('Unknown project')
+      if (choice === undefined) delete preferences[scope]
+      else preferences[scope] = structuredClone(choice)
+      return structuredClone(preferences)
+    }
+    let providers = [{
+      id: local.provider, name: 'Local', baseUrl: 'http://localhost/v1', hasApiKey: true, headerNames: ['x-api-key'],
+    }]
+    window.graphit.listProviders = async () => providers
+    window.graphit.deleteProvider = async id => {
+      providers = providers.filter(provider => provider.id !== id)
+      for (const [scope, choice] of Object.entries(preferences)) {
+        if (choice.provider === id) delete preferences[scope]
+      }
+      return providers
+    }
+    window.graphit.listModels = async (projectId, provider) => {
+      if (projectId !== 'project') throw new Error('Unknown project')
+      if (provider && !providers.some(item => item.id === provider)) throw new Error('Provider unavailable.')
+      return {
+        defaults: provider ? {} : canvas,
+        models: provider
+          ? [{ model: local.model, displayName: 'Local model', efforts: [], serviceTiers: [], cyber: [] }]
+          : [
+              { model: 'basic', displayName: 'Basic', efforts: [], serviceTiers: [], cyber: [] },
+              { model: 'advanced', displayName: 'Advanced', efforts: ['medium', 'high'], defaultEffort: 'medium',
+                serviceTiers: [{ id: 'priority', name: 'Fast' }], cyber: ['standard', 'daybreakBlue'] },
+            ],
+      }
+    }
+  }, { local, canvas, preferences: { lastCanvas, ...initial } }))
+  const entry = name => {
+    const group = dialog.getByRole('group', { name, exact: true })
+    return {
+      field: name => group.getByRole('combobox', { name, exact: true }),
+      reset: group.getByRole('button', { name: 'Reset' }),
+    }
+  }
+  async function checkSaved(expected) {
+    const saved = await page.evaluate(async () => {
+      const { projects, canvases } = await window.graphit.load()
+      return { preferences: projects[0].modelPreferences, canvas: (window.saved ?? canvases[0].graph).modelSettings }
+    })
+    assert.deepEqual(saved, { preferences: { lastCanvas, ...expected }, canvas })
+  }
+  async function reopen() {
+    await button('Close settings').click()
+    await button('Settings').click()
+    await button('Default Models').click()
+  }
+  await button('Default Models').click()
+  return { page, button, dialog, checkSaved, reopen, chat: entry('Quick Chat'), agent: entry('Agent-Created Nodes') }
+}
+
+test('Default Models keeps Quick Chat and Agent-Created Nodes independent across edits, Reset and reopening', async t => {
+  const { chat, agent, checkSaved, reopen } = await defaultModels(t)
+  const agentProvider = agent.field('Provider')
+  assert.equal(await agentProvider.locator('option:checked').innerText(), 'Canvas')
+  await chat.field('Model').selectOption(advanced.model)
+  await chat.field('Reasoning').selectOption(advanced.effort)
+  await chat.field('Speed mode').selectOption(advanced.serviceTier)
+  const cyber = chat.field('Cyber access')
+  await cyber.focus()
+  await cyber.selectOption(advanced.cyberAccessProgram)
+  await checkSaved({ quickChat: advanced })
+  assert.ok(await cyber.evaluate(field => field === document.activeElement))
+
+  await agentProvider.selectOption({ label: 'Default (Codex config)' })
+  await checkSaved({ quickChat: advanced, agentNode: {} })
+  await agentProvider.selectOption({ label: 'Local' })
+  assert.equal(await agent.field('Model').inputValue(), '')
+  await checkSaved({ quickChat: advanced, agentNode: {} })
+  await agent.field('Model').selectOption(local.model)
+  await checkSaved({ quickChat: advanced, agentNode: local })
+  await reopen()
+  assert.equal(await chat.field('Model').inputValue(), advanced.model)
+  assert.equal(await chat.field('Reasoning').inputValue(), advanced.effort)
+  assert.equal(await chat.field('Speed mode').inputValue(), advanced.serviceTier)
+  assert.equal(await chat.field('Cyber access').inputValue(), advanced.cyberAccessProgram)
+  assert.equal(await agentProvider.inputValue(), local.provider)
+  assert.equal(await agent.field('Model').inputValue(), local.model)
+  for (const label of ['Reasoning', 'Speed mode', 'Cyber access']) assert.equal(await agent.field(label).count(), 0)
+
+  await chat.reset.click()
+  await reopen()
+  await checkSaved({ agentNode: local })
+  assert.equal(await chat.field('Model').inputValue(), '')
+  assert.equal(await agent.field('Model').inputValue(), local.model)
+  await chat.field('Model').selectOption('basic')
+  await agent.reset.click()
+  await reopen()
+  await checkSaved({ quickChat: { model: 'basic' } })
+  assert.equal(await chat.field('Model').inputValue(), 'basic')
+  assert.equal(await agentProvider.locator('option:checked').innerText(), 'Canvas')
+})
+
+test('an unavailable Quick Chat provider can be reset without changing the agent default', async t => {
+  const missing = { ...local, provider: 'graphit_3f24fab1-b4e3-4c67-8184-fb25ff63d1b5' }
+  const initial = { quickChat: missing, agentNode: advanced }
+  const { page, dialog, chat, agent, checkSaved, reopen } = await defaultModels(t, initial)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.setViewportSize({ width: 740, height: 480 })
+  await dialog.getByRole('alert').filter({ hasText: 'Provider unavailable' }).waitFor()
+  assert.equal(await chat.field('Provider').inputValue(), missing.provider)
+  await checkSaved(initial)
+  await chat.reset.focus()
+  await page.keyboard.press('Enter')
+  await reopen()
+  assert.equal(await chat.field('Provider').inputValue(), '')
+  assert.equal(await agent.field('Model').inputValue(), advanced.model)
+  await checkSaved({ agentNode: advanced })
+})
+
+test('deleting a provider in Settings clears only the matching Default Models entry', async t => {
+  const { page, button, chat, agent, checkSaved } = await defaultModels(t, { quickChat: advanced, agentNode: local })
+  assert.equal(await agent.field('Model').inputValue(), local.model)
+  await button('Providers').click()
+  await button('Edit Local').click()
+  page.once('dialog', confirmation => confirmation.accept())
+  await button('Delete provider').click()
+  await button('Default Models').click()
+  assert.equal(await agent.field('Provider').locator('option:checked').innerText(), 'Canvas')
+  assert.equal(await chat.field('Model').inputValue(), advanced.model)
+  await checkSaved({ quickChat: advanced })
 })

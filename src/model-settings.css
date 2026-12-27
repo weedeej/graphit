@@ -17,7 +17,7 @@
   overflow-y: auto;
   user-select: text;
 }
-.model-settings label {
+.model-settings label, .provider-settings .model-settings label {
   display: grid;
   align-items: center;
   grid-template-columns: 94px minmax(0, 1fr);
@@ -25,7 +25,7 @@
   font-size: 12px;
   font-weight: 550;
 }
-.model-settings :is(select, input) {
+.model-settings :is(select, input), .provider-settings .model-settings :is(select, input) {
   grid-area: 1 / 2;
   appearance: none;
   min-width: 0;
@@ -41,7 +41,7 @@
   border: 1px solid var(--outline);
   border-radius: 7px;
 }
-.model-settings input { padding-right: 9px; }
+.model-settings input, .provider-settings .model-settings input { padding-right: 9px; }
 .model-settings input::placeholder { color: var(--soft); }
 .model-settings select { cursor: pointer; }
 .model-settings select:enabled:hover { background: var(--hover); border-color: var(--soft); }

@@ -1,7 +1,8 @@
-import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { Pencil, Plug, Plus, SquareTerminal, Trash2, Workflow, X } from 'lucide-react'
+import { startTransition, useActionState, useLayoutEffect, useOptimistic, useRef, useState, type FormEvent } from 'react'
+import { Boxes, Pencil, Plug, Plus, SquareTerminal, Trash2, Workflow, X } from 'lucide-react'
 import { forgetProvider } from './model-preferences'
-import type { CodexStatus, Provider } from './shared'
+import { ModelSettingsPicker } from './model-settings'
+import type { CodexStatus, ModelSettings, Project, Provider } from './shared'
 import { message, type Workspace } from './workspace'
 import './provider-settings.css'
 
@@ -18,20 +19,46 @@ function CliStatus({ status }: { status?: CodexStatus | null }) {
 }
 
 type Header = { id: string; savedName?: string }
-type SettingsProps = Pick<Workspace, 'autoCompleteDays' | 'setAutoCompleteDays'> & { close: () => void }
+type SettingsProps = Pick<Workspace, 'autoCompleteDays' | 'setAutoCompleteDays' | 'setModelPreference' |
+  'forgetProviderPreferences'> & { project?: Project; close: () => void }
+const defaults = [
+  { scope: 'quickChat', heading: 'Quick Chat' },
+  { scope: 'agentNode', heading: 'Agent-Created Nodes' },
+] as const
+type ModelEdit = { projectId: string; scope: typeof defaults[number]['scope']; settings?: ModelSettings }
+type ModelErrors = Partial<Record<ModelEdit['scope'], string>>
 
-export function ProviderSettings({ close, autoCompleteDays, setAutoCompleteDays }: SettingsProps) {
+function showModelError(alert: HTMLDivElement | null) {
+  alert?.scrollIntoView({ block: 'nearest' })
+}
+
+export function ProviderSettings({ close, project, autoCompleteDays, setAutoCompleteDays,
+  setModelPreference, forgetProviderPreferences }: SettingsProps) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const [category, setCategory] = useState<'providers' | 'canvases'>('providers')
+  const [category, setCategory] = useState<'providers' | 'canvases' | 'models'>('providers')
   const [status, setStatus] = useState<CodexStatus | null>()
   const [providers, setProviders] = useState<Provider[]>()
   const [editing, setEditing] = useState<Provider | 'new'>()
   const [headers, setHeaders] = useState<Header[]>([])
   const [clearKey, setClearKey] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
   const current = editing === 'new' ? undefined : editing
+
+  // Queue writes in selection order without disabling the focused picker. Failed edits
+  // fall back to the last saved project value when the optimistic selection clears.
+  const [models, select] = useOptimistic(project?.modelPreferences, (saved, edit: ModelEdit) =>
+    ({ ...saved, [edit.scope]: edit.settings }))
+  const [modelErrors, saveModel, savingModel] = useActionState(async (errors: ModelErrors, edit: ModelEdit) => {
+    try {
+      await setModelPreference(edit.projectId, edit.scope, edit.settings)
+      return { ...errors, [edit.scope]: '' }
+    } catch (e) {
+      return { ...errors, [edit.scope]: message(e) }
+    }
+  }, {})
+  const busy = saving || savingModel
 
   useLayoutEffect(() => {
     const element = dialog.current!
@@ -53,16 +80,19 @@ export function ProviderSettings({ close, autoCompleteDays, setAutoCompleteDays 
   }
 
   async function change(operation: Promise<Provider[]>, removed?: string) {
-    setBusy(true)
+    setSaving(true)
     setError('')
     try {
       setProviders(await operation)
-      if (removed) forgetProvider(removed)
+      if (removed) {
+        forgetProvider(removed)
+        forgetProviderPreferences(removed)
+      }
       edit()
     } catch (e) {
       setError(message(e))
     } finally {
-      setBusy(false)
+      setSaving(false)
     }
   }
 
@@ -82,7 +112,7 @@ export function ProviderSettings({ close, autoCompleteDays, setAutoCompleteDays 
     event.preventDefault()
     if (busy) return
     const days = new FormData(event.currentTarget).get('days')
-    setBusy(true)
+    setSaving(true)
     setCanvasError('')
     try {
       await setAutoCompleteDays(days ? Number(days) : undefined)
@@ -90,7 +120,7 @@ export function ProviderSettings({ close, autoCompleteDays, setAutoCompleteDays 
     } catch (e) {
       setCanvasError(message(e))
     } finally {
-      setBusy(false)
+      setSaving(false)
     }
   }
 
@@ -111,6 +141,10 @@ export function ProviderSettings({ close, autoCompleteDays, setAutoCompleteDays 
           <button aria-current={category === 'canvases' ? 'page' : undefined} aria-controls="canvases"
             disabled={busy} onClick={() => setCategory('canvases')}>
             <Workflow />Canvases
+          </button>
+          <button aria-current={category === 'models' ? 'page' : undefined} aria-controls="default-models"
+            disabled={busy || !project} onClick={() => setCategory('models')}>
+            <Boxes />Default Models
           </button>
         </nav>
         <section id="providers" aria-labelledby="providers-title" hidden={category !== 'providers'}>
@@ -178,6 +212,23 @@ export function ProviderSettings({ close, autoCompleteDays, setAutoCompleteDays 
             <button disabled={busy} onClick={close}>Cancel</button>
             <button className="run" form="canvas-settings-form" disabled={busy}>Save</button>
           </footer>
+        </section>
+        <section id="default-models" aria-labelledby="default-models-title" hidden={category !== 'models'}>
+          <div className="default-models">
+            <h3 id="default-models-title">Default Models</h3>
+            {category === 'models' && project && defaults.map(({ scope, heading }) => (
+              <div role="group" aria-label={heading} key={scope}>
+                <ModelSettingsPicker projectId={project.id} heading={heading} providers={providers}
+                  inheritCanvas={scope === 'agentNode'} value={models?.[scope]}
+                  onChange={settings => startTransition(() => {
+                    const edit = { projectId: project.id, scope, settings }
+                    select(edit)
+                    saveModel(edit)
+                  })} />
+                {modelErrors[scope] && <div ref={showModelError} role="alert">{modelErrors[scope]}</div>}
+              </div>
+            ))}
+          </div>
         </section>
       </div>
     </dialog>

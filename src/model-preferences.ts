@@ -1,7 +1,7 @@
 import type { LiveChat } from './background'
 import {
   isManagedProvider, validModelPreferences, validModelSettings, type Graph, type ModelCatalog, type ModelOption,
-  type ModelPreferenceScope, type ModelPreferences, type ModelSettings, type Step,
+  type ModelPreferenceScope, type ModelPreferences, type ModelSettings, type Project, type Step,
 } from './shared'
 
 // A project's provider can receive private workspace context. Never inherit it in a different project.
@@ -14,6 +14,20 @@ function copySettings(settings?: ModelSettings, scope?: ModelPreferenceScope) {
   const valid = scope ? validModelPreferences({ [scope]: settings }) : validModelSettings(settings)
   if (!valid) throw new Error('Invalid model settings.')
   return settings && { ...settings }
+}
+
+export function withModelPreferences(project: Project, preferences: ModelPreferences) {
+  const updated = { ...project }
+  if (Object.keys(preferences).length) updated.modelPreferences = structuredClone(preferences)
+  else delete updated.modelPreferences
+  return updated
+}
+
+export function withoutProviderPreferences(project: Project, providerId: string) {
+  if (!project.modelPreferences) return project
+  const entries = Object.entries(project.modelPreferences)
+  const kept = entries.filter(([, settings]) => settings.provider !== providerId)
+  return kept.length === entries.length ? project : withModelPreferences(project, Object.fromEntries(kept))
 }
 
 // Only creation consults lastCanvas. A saved canvas with no selection uses Codex config.

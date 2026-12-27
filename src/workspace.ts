@@ -3,7 +3,7 @@ import type { DesktopSession } from './background'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
 import type { CodexAnswer } from './codex-request'
-import { chooseCanvasModel, lastModelSettings } from './model-preferences'
+import { chooseCanvasModel, lastModelSettings, withModelPreferences, withoutProviderPreferences } from './model-preferences'
 import { activityAfterEdit, interruptProgress, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
   hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, type CanvasDoc, type CanvasGroupState,
@@ -125,6 +125,21 @@ export function useWorkspace(initial: DesktopSession) {
   async function setAutoCompleteDays(days?: number) {
     await window.graphit.setAutoCompleteDays(days)
     setSavedDays(days)
+  }
+
+  async function setModelPreference(projectId: string, scope: 'quickChat' | 'agentNode', settings?: ModelSettings) {
+    const saved = await window.graphit.setModelPreference(projectId, scope, settings)
+    setProjects(prev => prev.map(project => {
+      if (project.id !== projectId) return project
+      const preferences = { ...project.modelPreferences }
+      if (saved[scope] === undefined) delete preferences[scope]
+      else preferences[scope] = saved[scope]
+      return withModelPreferences(project, preferences)
+    }))
+  }
+
+  function forgetProviderPreferences(id: string) {
+    setProjects(prev => prev.map(project => withoutProviderPreferences(project, id)))
   }
 
   async function setCanvasCompleted(id: string, completed: boolean) {
@@ -468,7 +483,7 @@ export function useWorkspace(initial: DesktopSession) {
 
   return {
     projects, documents, tabs, activeId, open, close, choose, choosing,
-    autoCompleteDays, setAutoCompleteDays, setCanvasCompleted,
+    autoCompleteDays, setAutoCompleteDays, setModelPreference, forgetProviderPreferences, setCanvasCompleted,
     prompts: livePrompts, answerPrompt, error, warn, update, interact, editGraph, setCanvasModel, travel,
     changeGroups, changeComposer, review, run, stop,
   }

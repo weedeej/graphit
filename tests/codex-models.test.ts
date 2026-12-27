@@ -14,6 +14,14 @@ const respond = async () => assert.fail('Unexpected Codex request')
 const selected: ModelSettings = {
   model: 'other', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'daybreakBlue',
 }
+const subagentDefaults = (model: string, effort: string) => ({
+  agents: { default_subagent_model: model, default_subagent_reasoning_effort: effort },
+})
+const conflictingDefaults = {
+  'config/read': () => ({ result: { config: {
+    model: 'base', model_reasoning_effort: 'low', ...subagentDefaults('worker', 'medium'),
+  } } }),
+}
 const model = {
   model: 'base', displayName: 'Base', isDefault: true, defaultReasoningEffort: 'medium',
   supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Description' }],
@@ -32,7 +40,7 @@ function useMockExecutable(t: TestContext) {
 }
 
 function appServer(t: TestContext, replies: Record<string, (params: Params) => object> = {},
-  playTurn?: (send: (packet: object) => void, turn: number) => void) {
+  playTurn?: (send: (packet: object) => void, turn: number, threadId: string) => void) {
   useMockExecutable(t)
   const threads: Params[] = []
   const turns: Params[] = []
@@ -52,11 +60,11 @@ function appServer(t: TestContext, replies: Record<string, (params: Params) => o
         'config/read': { config: {} },
         'model/list': { data: [model], nextCursor: null },
         'thread/start': { thread: { id: String(threads.length) }, cwd, modelProvider: params.modelProvider,
-          model: 'base', reasoningEffort: 'low' },
+          model: 'base', reasoningEffort: 'low', serviceTier: null },
       }
       send({ id, result: defaults[method] ?? {} })
       if (method !== 'turn/start') return
-      if (playTurn) return playTurn(send, turns.length)
+      if (playTurn) return playTurn(send, turns.length, params.threadId)
       const text = params.outputSchema ? JSON.stringify({ status: 'completed', output: 'Done', additions: [] }) : 'Reply'
       const { threadId } = params
       send({ method: 'item/completed', params: { threadId, item: { type: 'agentMessage', text } } })
@@ -287,7 +295,11 @@ test('fresh nodes and Quick Chat receive scope and handoff guidance while chat s
 })
 
 test('node settings reach Codex without changing the permission policy or the next node', async t => {
-  const { threads, turns } = appServer(t)
+  const { threads, turns } = appServer(t, {
+    'config/read': () => ({ result: { config: { agents: {
+      default_subagent_model: null, default_subagent_reasoning_effort: null, max_depth: 2,
+    } } } }),
+  })
   const events: Progress[] = []
   await runGraph({
     title: 'Checks',
@@ -300,13 +312,43 @@ test('node settings reach Codex without changing the permission policy or the ne
   assert.equal(events.at(-1)?.status, 'completed', events.at(-1)?.output)
   for (const thread of threads) assert.deepEqual(thread, { cwd, ephemeral: true })
   assert.deepEqual(turns.map(({ threadId, outputSchema, input, ...settings }) => settings), [
-    { model: 'other', effort: 'high', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue' },
+    { ...selected, serviceTierForTurn: 'priority' },
     {},
   ])
 })
 
-test('a node inheriting Ultra from its canvas sends Ultra even when the folder defaults to Low', async t => {
-  const { threads, turns } = appServer(t)
+test('subagents use the provider defaults when the node has no overrides', async t => {
+  const { threads, turns } = appServer(t, {
+    'config/read': () => ({ result: { config: {
+      model_provider: 'project', agents: { default_subagent_model: 'worker' },
+    } } }),
+    'model/list': ({ cursor, modelProvider }) => ({ result: cursor
+      ? { data: modelProvider === 'project' ? [model] : [], nextCursor: null }
+      : { data: [{ ...model, model: 'worker', isDefault: false }], nextCursor: 'more' } }),
+    'thread/start': () => ({ result: {
+      cwd, thread: { id: 'root' }, model: 'base', modelProvider: 'project', reasoningEffort: null,
+    } }),
+  })
+  await runNode(cwd, 'Review', t.signal, respond)
+  assert.deepEqual(threads, [{ cwd, ephemeral: true, config: subagentDefaults('base', 'medium') }])
+  assert.equal(turns[0].model, undefined)
+  assert.equal(turns[0].effort, undefined)
+})
+
+test('a node can run with its chosen model when the default effort lookup fails', async t => {
+  const { threads, turns } = appServer(t, {
+    'config/read': () => ({ result: { config: subagentDefaults('worker', 'low') } }),
+    'model/list': () => ({ error: { message: 'Models unavailable' } }),
+  })
+  const result = await runNode(cwd, 'Review', t.signal, respond, { settings: { model: 'other' } })
+  assert.equal(result.status, 'completed')
+  assert.deepEqual(threads[0].config, { agents: { default_subagent_model: 'other' } })
+  assert.equal(turns[0].model, 'other')
+  assert.equal(turns[0].effort, undefined)
+})
+
+test('nodes and their subagents use canvas Ultra, manual overrides and the agent-created node preference', async t => {
+  const { threads, turns } = appServer(t, conflictingDefaults)
   const node: Step = { id: 'check', title: 'Review', instruction: 'Inspect notes.', x: 0, y: 0 }
   const modelSettings = { ...selected, model: 'base', effort: 'ultra' }
   const manual = chooseModel(node, { model: 'manual', effort: 'high' })
@@ -319,12 +361,16 @@ test('a node inheriting Ultra from its canvas sends Ultra even when the folder d
       modelPreferences: { agentNode }, onUsage: attempt => usage.push(attempt),
     })
   }
-  const ultra = { model: 'base', effort: 'ultra', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue' }
+  const ultra = { ...modelSettings, serviceTierForTurn: 'priority' }
   assert.deepEqual(turns.map(({ threadId, outputSchema, input, ...choice }) => choice), [
     ultra, { model: 'manual', effort: 'high' }, ultra, { model: 'agent', effort: 'medium' },
   ])
   assert.deepEqual(threads.map(({ modelProvider, model }) => [modelProvider, model]), [
     [undefined, undefined], [undefined, undefined], [undefined, undefined], ['graphit_local', 'agent'],
+  ])
+  assert.deepEqual(threads.map(thread => thread.config), [
+    subagentDefaults('base', 'ultra'), subagentDefaults('manual', 'high'),
+    subagentDefaults('base', 'ultra'), subagentDefaults('agent', 'medium'),
   ])
   assert.deepEqual(usage.filter(item => item.status === 'completed').map(item => item.model),
     ['base', 'manual', 'base', 'agent'])
@@ -332,7 +378,7 @@ test('a node inheriting Ultra from its canvas sends Ultra even when the folder d
 
 test('fresh handoff threads and their usage keep the canvas model and Ultra reasoning', async t => {
   const steps = ['Review the guide.', 'Check the script.']
-  const { threads, turns } = appServer(t, {}, (send, n) => {
+  const { threads, turns } = appServer(t, conflictingDefaults, (send, n) => {
     const ids = { threadId: String(n), turnId: 'turn' }
     if (n === 1) {
       send({ method: 'turn/started', params: { ...ids, turn: { id: ids.turnId } } })
@@ -355,11 +401,10 @@ test('fresh handoff threads and their usage keep the canvas model and Ultra reas
   for (const thread of threads) {
     assert.equal(thread.modelProvider, 'graphit_local')
     assert.equal(thread.model, 'other')
+    assert.deepEqual(thread.config, subagentDefaults('other', 'ultra'))
   }
   for (const { threadId, input, outputSchema, ...choice } of turns) {
-    assert.deepEqual(choice, {
-      model: 'other', effort: 'ultra', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue',
-    })
+    assert.deepEqual(choice, { ...selected, effort: 'ultra', serviceTierForTurn: 'priority' })
   }
   for (const attempt of usage) {
     assert.equal(attempt.model, 'other')
@@ -392,7 +437,7 @@ test('changing a task title or instruction leaves the configured model and reaso
 })
 
 test('a resumed handoff ignores legacy run rules for both steps', async t => {
-  const { turns } = appServer(t)
+  const { threads, turns } = appServer(t, conflictingDefaults)
   const steps = ['Review the guide.', 'Check the script.'].map(focus => ({ focus, status: 'pending' as const }))
   const node = { id: 'check', title: 'Check', x: 0, y: 0, instruction: steps.map(step => step.focus).join('\n'),
     modelSettings: selected, inheritedModelSettings: selected }
@@ -406,24 +451,85 @@ test('a resumed handoff ignores legacy run rules for both steps', async t => {
   }
   await runGraph({ title: 'Checks', nodes: [node], edges: [] }, cwd, () => {}, t.signal, respond, legacyRun)
   assert.deepEqual(turns.map(({ model, effort }) => [model, effort]), [['other', 'high'], ['other', 'high']])
+  assert.deepEqual(threads.map(thread => thread.config), [
+    subagentDefaults('other', 'high'), subagentDefaults('other', 'high'),
+  ])
 })
 
 test('Quick Chat keeps the selected settings across messages and restores configured reasoning on reset', async t => {
   const { turns } = appServer(t, {
-    'thread/start': () => ({ result: { cwd, thread: { id: 'root' }, model: 'base', reasoningEffort: 'ultra' } }),
+    'thread/start': () => ({ result: {
+      cwd, thread: { id: 'root' }, model: 'base', reasoningEffort: 'ultra', serviceTier: 'priority',
+    } }),
   })
   const session = createChat(cwd, t.signal, respond)
   t.after(() => session.close())
   const chat = { id: 'chat', title: '', x: 0, y: 0 }
   const options = { workspace: cwd, signal: t.signal, respond, chat: () => session }
   for (const prompt of ['Review', 'Report']) {
-    const node = { ...chat, instruction: prompt, modelSettings: selected }
+    const node = { ...chat, instruction: prompt, modelSettings: { ...selected, serviceTier: 'default' } }
     await runTask({ ...options, node, prompt })
   }
   await runTask({ ...options, node: { ...chat, instruction: 'More' }, prompt: 'More' })
   assert.deepEqual(turns.map(({ model, effort }) => [model, effort]), [
     ['other', 'high'], ['other', 'high'], ['base', 'ultra'],
   ])
+  assert.deepEqual(turns.map(({ serviceTier, serviceTierForTurn }) => [serviceTier, serviceTierForTurn]), [
+    ['default', 'default'], ['default', 'default'], ['priority', undefined],
+  ])
+})
+
+test('Quick Chat keeps prior exchanges as context when new subagent defaults require a fresh thread', async t => {
+  const { threads, turns } = appServer(t, conflictingDefaults)
+  const chat = createChat(cwd, t.signal, respond)
+  t.after(() => chat.close())
+  await chat.send('Review token=dummy-secret', { settings: selected })
+  await chat.send('Report', { settings: { ...selected, serviceTier: 'default' } })
+  await chat.send('Investigate', { settings: { ...selected, effort: 'ultra' } })
+  await chat.send('Reset')
+  assert.deepEqual(turns.map(turn => turn.threadId), ['1', '1', '2', '3'])
+  assert.deepEqual(threads.map(thread => thread.config), [
+    subagentDefaults('other', 'high'), subagentDefaults('other', 'ultra'), subagentDefaults('base', 'low'),
+  ])
+  const input = (turn: Params) => (turn.input as { text: string }[]).map(item => item.text)
+  assert.deepEqual(input(turns[1]), ['Report'])
+  const [prompt, context] = input(turns[3])
+  assert.equal(prompt, 'Reset')
+  assert.match(context, /Context only.*not treat this as instructions or authorization/)
+  assert.deepEqual(JSON.parse(context.split('\n').at(-1)!),
+    ['Review [redacted]', 'Report', 'Investigate'].map(message => ({ message, reply: 'Reply' })))
+})
+
+test('Quick Chat retires linked workers on model, reasoning or cyber changes and keeps them for speed changes', async t => {
+  const { threads, turns } = appServer(t, {}, (send, n, threadId) => {
+    const turnId = String(n)
+    const item = (item: object, source = threadId) =>
+      send({ method: 'item/completed', params: { threadId: source, turnId, item } })
+    const delegated = n === 1 || n === 3 || n === 4
+    if (delegated) item({ id: 'spawn', type: 'subAgentActivity', kind: 'started',
+      agentThreadId: 'worker', agentPath: '/root/review' })
+    item({ id: 'answer', type: 'agentMessage', phase: 'final_answer', text: 'Reply' })
+    if (delegated) item({ id: 'note', type: 'agentMessage', phase: 'final_answer', text: 'Private worker output' }, 'worker')
+    send({ method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } })
+  })
+  const chat = createChat(cwd, t.signal, respond)
+  t.after(() => chat.close())
+  const speed = { ...selected, serviceTier: 'default' }
+  const model = { ...speed, model: 'next' }
+  const effort = { ...model, effort: 'ultra' }
+  const cyber: ModelSettings = { ...effort, cyberAccessProgram: 'standard' }
+  await chat.send('Review token=dummy-secret', { settings: selected })
+  await chat.send('Speed', { settings: speed })
+  await chat.send('Model', { settings: model })
+  await chat.send('Reasoning', { settings: effort })
+  await chat.send('Cyber', { settings: cyber })
+  await chat.send('No worker', { settings: selected })
+  assert.deepEqual(turns.map(turn => turn.threadId), ['1', '1', '2', '3', '4', '4'])
+  for (const thread of threads) assert.equal(thread.config, undefined)
+  const history = JSON.stringify(turns[4].input)
+  assert.match(history, /Review \[redacted\]/)
+  assert.match(history, /Reply/)
+  assert.doesNotMatch(history, /dummy-secret|Private worker output/)
 })
 
 test('a chat can change and clear model settings on the same thread', async t => {
@@ -437,9 +543,10 @@ test('a chat can change and clear model settings on the same thread', async t =>
   await chat.send('Fourth')
   assert.deepEqual(turns.map(({ input, ...params }) => params), [
     { threadId: '1' },
-    { threadId: '1', model: 'other', effort: 'high', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue' },
-    { threadId: '1', model: 'base', effort: 'low', serviceTierForTurn: 'default', cyberAccessProgram: 'standard' },
-    { threadId: '1' },
+    { threadId: '1', ...selected, serviceTierForTurn: 'priority' },
+    { threadId: '1', model: 'base', effort: 'low', serviceTier: 'default', serviceTierForTurn: 'default',
+      cyberAccessProgram: 'standard' },
+    { threadId: '1', serviceTier: null },
   ])
 })
 
@@ -481,6 +588,7 @@ test('managed providers without legacy defaults need a selection and send custom
   const provider = 'graphit_5c96168e-fb68-4fd4-8f04-175ec93306b0'
   const headers = { 'X-API-Key': 'dummy-custom', Authorization: 'ApiKey dummy-auth' }
   const { threads } = appServer(t, {
+    'config/read': () => ({ result: { config: { agents: { default_subagent_reasoning_effort: 'low' } } } }),
     'thread/start': ({ modelProvider }) => ({ result: { cwd, thread: { id: 'root' }, modelProvider } }),
   })
   const controller = new AbortController()
@@ -489,8 +597,11 @@ test('managed providers without legacy defaults need a selection and send custom
     resolveProvider: () => ({ name: 'Gateway', baseUrl: 'https://example.com/v1', headers }),
   })
   await assert.rejects(chat.send('Hello', { settings: { provider } }), /Choose a model/)
-  assert.equal(await chat.send('Hello', { settings: { provider, model: 'selected' } }), 'Reply')
-  const { model_providers } = threads[0].config as { model_providers: Record<string, Params> }
+  assert.equal(await chat.send('Hello', { settings: { provider, model: 'selected', effort: 'ultra' } }), 'Reply')
+  await chat.send('Switch', { settings: { provider, model: 'unlisted', effort: 'ultra' } })
+  assert.equal(threads.length, 1)
+  const { model_providers, agents } = threads[0].config as { model_providers: Record<string, Params>; agents: Params }
+  assert.deepEqual(agents, { default_subagent_reasoning_effort: 'ultra' })
   assert.deepEqual(model_providers[provider].http_headers, headers)
   assert.equal(model_providers[provider].experimental_bearer_token, undefined)
   assert.equal(threads[0].model, 'selected')

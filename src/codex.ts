@@ -161,7 +161,9 @@ type Session = {
   model: string
   modelProvider: string
   reasoningEffort: string | null
+  serviceTier: string | null
 }
+type AgentDefaults = { default_subagent_model?: string; default_subagent_reasoning_effort?: string }
 type Result = { status: 'completed' | 'failed'; output: string; additions: Addition[] }
 
 function parseAdditions(value: unknown): Addition[] {
@@ -251,7 +253,7 @@ function openServer(cwd: string) {
       capabilities: { experimentalApi: true, requiredHumanApproval: true },
     })
   }
-  async function* messages() {
+  async function* messages(optionalCatalog?: () => boolean) {
     for await (const line of input) {
       const packet = JSON.parse(line)
       // Only steering uses numeric client IDs. A response can arrive after its turn ended.
@@ -264,7 +266,9 @@ function openServer(cwd: string) {
         else pending.reject(new Error('Codex did not confirm the active turn.'))
         continue
       }
-      if (!packet.method && packet.error) throw new Error(packet.error.message)
+      if (!packet.method && packet.error && !(packet.id === 'model/list' && optionalCatalog?.())) {
+        throw new Error(packet.error.message)
+      }
       if (!packet.method && packet.id === 'initialize') send({ method: 'initialized' })
       yield packet
     }
@@ -428,7 +432,7 @@ export async function runNode(
 }
 
 // Raised only before dispatch. A failed turn must never be submitted twice.
-class ProviderChanged extends Error {}
+class ThreadSettingsChanged extends Error {}
 
 export function createChat(
   cwd: string, signal: AbortSignal, respond: CodexResponder,
@@ -436,7 +440,7 @@ export function createChat(
 ) {
   const exchanges: ChatExchange[] = []
   const agentNames: AgentNames = new Map()
-  const open = () => openSession({ cwd, signal, respond, kind: 'chat', history: history ?? (() => exchanges) })
+  const open = () => openSession({ cwd, signal, respond, kind: 'chat', agentNames, history: history ?? (() => exchanges) })
   let session = open()
   const withoutCredentials = (text: string) => session.withoutCredentials(text)
   const progress = (event: ChatProgress) => {
@@ -447,12 +451,12 @@ export function createChat(
     close: () => session.close(),
     async send(message: string, turn: TurnOptions = {}) {
       const options = { ...turn, resolveProvider: turn.resolveProvider ?? resolveProvider,
-        notify: chatFeed(onProgress && progress, agentNames) }
+        notify: chatFeed(progress, agentNames) }
       let reply: string
       try {
         reply = await session.send(message, options)
       } catch (error) {
-        if (!(error instanceof ProviderChanged)) throw error
+        if (!(error instanceof ThreadSettingsChanged)) throw error
         session.close()
         agentNames.clear()
         session = open()
@@ -468,12 +472,13 @@ export function createChat(
 type Feed = ReturnType<typeof activityFeed> | ReturnType<typeof chatFeed>
 
 // Each ephemeral thread and its subagents own a dedicated app server.
-function openSession({ cwd, signal, respond, kind, history }: {
+function openSession({ cwd, signal, respond, kind, history, agentNames }: {
   cwd: string
   signal: AbortSignal
   respond: CodexResponder
   kind: 'node' | 'chat'
   history?: () => ChatExchange[]
+  agentNames?: AgentNames
 }) {
   signal.throwIfAborted()
   const guidance = prototypeGuidance(cwd)
@@ -498,6 +503,8 @@ function openSession({ cwd, signal, respond, kind, history }: {
   let previousPins = false
   let threadId: string | undefined
   let initial: Session
+  let agents: AgentDefaults | undefined
+  let agentPage: ((page?: ModelPage) => void) | undefined
   let effortPage: ReturnType<typeof modelPages> | undefined
   let previous: ModelSettings = {}
   // New ephemeral threads start at zero. Later turns need a reported baseline for each count.
@@ -635,10 +642,33 @@ function openSession({ cwd, signal, respond, kind, history }: {
     })
   }
 
+  function startThread() {
+    // Proposals are project-scoped. Reading or steering still requires a reference on this turn.
+    const live = turn?.live
+    // Quick Chat registers tools once, but each message authorizes its own calls.
+    const tools = [
+      ...(kind === 'chat' || live?.call ? canvasTools : []),
+      ...(kind === 'node' && live?.ancestorOutput ? [ancestorTool] : []),
+      ...(kind === 'node' && live?.parallelTasks ? [parallelTasksTool] : []),
+      ...(kind === 'node' && live?.buildDecisions ? [buildDecisionsTool] : []),
+      ...(live && !live.step && (kind === 'chat' || live.handoff) ? [handoffTool] : []),
+    ]
+    const dynamicTools = tools.length ? tools : undefined
+    const modelProvider = turn?.settings.provider
+    // Thread-scoped overrides travel over stdin. No global config, process arguments or shell environment.
+    const model_providers = provider && modelProvider ? {
+      [modelProvider]: { name: provider.name, base_url: provider.baseUrl, wire_api: 'responses',
+        experimental_bearer_token: provider.apiKey, http_headers: provider.headers },
+    } : undefined
+    const config = agents || model_providers ? { agents, model_providers } : undefined
+    request('thread/start', { cwd, ephemeral: true, dynamicTools, config, modelProvider,
+      model: modelProvider ? turn?.settings.model : undefined })
+  }
+
   function startTurn() {
     if (!turn) return
     const { settings, input } = turn
-    // Model and effort persist on the thread. Restore them when an override is removed.
+    // Model, effort and tier persist on the thread. Restore them when an override is removed.
     const effort = settings.effort ?? (previous.effort ? initial.reasoningEffort : undefined)
     if (effort === null && !effortPage) {
       // A null initial effort inherits the model default. Sending null won't clear a sticky effort.
@@ -669,6 +699,8 @@ function openSession({ cwd, signal, respond, kind, history }: {
       threadId,
       model: settings.model ?? (previous.model ? initial.model : undefined),
       effort,
+      // Codex uses the persistent tier for native subagents, even during a turn with its own tier.
+      serviceTier: settings.serviceTier ?? (previous.serviceTier ? initial.serviceTier ?? null : undefined),
       serviceTierForTurn: settings.serviceTier,
       cyberAccessProgram: settings.cyberAccessProgram,
       input: input.map(text => ({ type: 'text', text, text_elements: [] })),
@@ -679,14 +711,14 @@ function openSession({ cwd, signal, respond, kind, history }: {
 
   // Keep reading between chat messages so withdrawals and server exits are handled while idle.
   async function receive() {
-    for await (const { id, method, params, result } of server.messages()) {
+    for await (const { id, method, params, result } of server.messages(() => !!agentPage)) {
       if (closed) return
       if (!method) {
-        if (id === 'initialize' && kind === 'chat' && !provider) {
+        if (id === 'initialize') {
           request('config/read', { cwd })
           continue
         }
-        if (id === 'config/read' && turn) {
+        if (id === 'config/read' && turn && kind === 'chat' && !provider) {
           // Named and default providers are owned by Codex. Keep only the
           // selected route in memory and check it before reusing its thread.
           const config = result.config
@@ -695,32 +727,43 @@ function openSession({ cwd, signal, respond, kind, history }: {
           const next = { id: providerId, model: selected ? undefined : config?.model,
             options: config?.model_providers?.[providerId] }
           if (threadId) {
-            if (!isDeepStrictEqual(configured, next)) throw new ProviderChanged()
+            if (!isDeepStrictEqual(configured, next)) throw new ThreadSettingsChanged()
             startTurn()
             continue
           }
           configured = next
         }
-        if (id === 'initialize' || id === 'config/read') {
-          // Proposals are project-scoped. Reading or steering still requires a reference on this turn.
-          const live = turn?.live
-          // Quick Chat registers tools once, but each message authorizes its own calls.
-          const tools = [
-            ...(kind === 'chat' || live?.call ? canvasTools : []),
-            ...(kind === 'node' && live?.ancestorOutput ? [ancestorTool] : []),
-            ...(kind === 'node' && live?.parallelTasks ? [parallelTasksTool] : []),
-            ...(kind === 'node' && live?.buildDecisions ? [buildDecisionsTool] : []),
-            ...(live && !live.step && (kind === 'chat' || live.handoff) ? [handoffTool] : []),
-          ]
-          const dynamicTools = tools.length ? tools : undefined
-          const modelProvider = turn?.settings.provider
-          // Thread-scoped overrides travel over stdin. No global config, process arguments or shell environment.
-          const config = provider && modelProvider ? { model_providers: {
-            [modelProvider]: { name: provider.name, base_url: provider.baseUrl, wire_api: 'responses',
-              experimental_bearer_token: provider.apiKey, http_headers: provider.headers },
-          } } : undefined
-          request('thread/start', { cwd, ephemeral: true, dynamicTools, config, modelProvider,
-            model: modelProvider ? turn?.settings.model : undefined })
+        if (id === 'config/read' && turn) {
+          // Native subagents follow the live parent unless Codex has explicit [agents] defaults.
+          const config = result.config
+          const defaults: AgentDefaults | undefined = config?.agents
+          if (!defaults?.default_subagent_model && !defaults?.default_subagent_reasoning_effort) {
+            startThread()
+            continue
+          }
+          const model = turn.settings.model ?? config.model
+          const effort = turn.settings.effort ?? config.model_reasoning_effort
+          const inherit = (item?: CatalogModel) => {
+            // A subagent model override also resets reasoning to that model's default.
+            agents = {
+              default_subagent_model: defaults.default_subagent_model ? model ?? item?.model : undefined,
+              default_subagent_reasoning_effort: effort ?? item?.defaultReasoningEffort,
+            }
+            startThread()
+          }
+          // Managed routes only exist inside thread/start.
+          if (!provider && ((!model && defaults.default_subagent_model) ||
+              (!effort && defaults.default_subagent_reasoning_effort))) {
+            const more = modelPages(server, turn.settings.provider ?? config.model_provider ?? undefined, true)
+            agentPage = page => {
+              const item = page?.data.find(entry => model ? entry.model === model : entry.isDefault)
+              if (!item && page?.nextCursor) return more(page.nextCursor)
+              agentPage = undefined
+              inherit(item)
+            }
+          } else inherit()
+        } else if (id === 'model/list' && agentPage) {
+          agentPage(result)
         } else if (id === 'thread/start') {
           const session: Session = result
           const expected = turn?.settings.provider ?? configured?.id
@@ -857,15 +900,27 @@ function openSession({ cwd, signal, respond, kind, history }: {
     return new Promise<string>((resolve, reject) => {
       if (closed) throw closed
       if (turn) throw new Error('A Codex turn is already running.')
-      if (threadId && settings.provider !== previous.provider) throw new ProviderChanged()
+      if (threadId && settings.provider !== previous.provider) throw new ThreadSettingsChanged()
       if (settings.provider && isManagedProvider(settings.provider)) {
         if (!resolveProvider) throw new Error('Provider unavailable.')
         const selected = resolveProvider(settings.provider)
-        if (threadId && !isDeepStrictEqual(provider, selected)) throw new ProviderChanged()
+        if (threadId && !isDeepStrictEqual(provider, selected)) throw new ThreadSettingsChanged()
         provider = structuredClone(selected)
         settings = { ...settings, model: settings.model ?? provider.model }
       }
       if (settings.provider && !settings.model?.trim()) throw new Error('Choose a model in Model settings.')
+      // Explicit subagent defaults are thread-scoped. Follow-ups to existing workers
+      // also retain their original settings, except for the live service tier.
+      const delegated = agentNames && Array.from(agentNames.values()).some(name => name !== null)
+      if (threadId && (agents || delegated)) {
+        const modelChanged = (settings.model ?? initial.model) !== (previous.model ?? initial.model)
+        const effort = settings.effort ?? initial.reasoningEffort
+        if (effort !== (previous.effort ?? initial.reasoningEffort) ||
+            (modelChanged && (delegated || agents?.default_subagent_model || !effort)) ||
+            (delegated && settings.cyberAccessProgram !== previous.cyberAccessProgram)) {
+          throw new ThreadSettingsChanged()
+        }
+      }
       const input = [message]
       if (kind === 'node' || !threadId) {
         const previous = history?.()

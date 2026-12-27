@@ -11,10 +11,10 @@ const { outputFiles } = await build({
   bundle: true, write: false, outdir: '.', loader: { '.woff2': 'dataurl' },
 })
 
-async function openQuestions(t, { compact, restartApp }) {
+async function openQuestions(t, { compact, narrow = compact, restartApp }) {
   const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
   t.after(() => browser.close())
-  const page = await browser.newPage(compact
+  const page = await browser.newPage(narrow
     ? { viewport: { width: 1024, height: 600 }, colorScheme: 'dark' }
     : { viewport: { width: 1680, height: 960 }, colorScheme: 'light' })
   await installCanvas(page, {
@@ -92,6 +92,16 @@ async function openQuestions(t, { compact, restartApp }) {
   await fit()
   return { page, button, review, check, log, zoom, fit, focused }
 }
+
+test('zooming to a full-height answer from Fit keeps the restart badge clear of the minimap', async t => {
+  const { page, review, zoom, focused } = await openQuestions(t, { compact: false, narrow: true, restartApp: true })
+  await zoom('Title?').press('Enter')
+  await focused(review.getByRole('textbox', { name: 'Custom answer' }))
+  const badge = await review.getByRole('img', { name: 'Graphit restart requested' }).boundingBox()
+  const map = await page.getByTestId('rf__minimap').boundingBox()
+  assert.ok(badge.x + badge.width <= map.x || map.x + map.width <= badge.x ||
+    badge.y + badge.height <= map.y || map.y + map.height <= badge.y, 'The minimap obscures the restart badge')
+})
 
 test('a compact card with a restart badge shows the later field, its label and focus ring together', async t => {
   const { page, review, zoom, focused } = await openQuestions(t, { compact: true, restartApp: true })

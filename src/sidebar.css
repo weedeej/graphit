@@ -1,8 +1,10 @@
 .sidebar {
+  --inset: 14px;
   flex: none;
   width: var(--sidebar-width);
   overflow: clip;
-  padding-inline: 18px;
+  padding-inline: var(--inset);
+  border-right: 1px solid color-mix(in srgb, var(--midnight), white 14%);
   background: var(--midnight, #191a30);
 }
 .sidebar:not([hidden]) { display: flex; flex-direction: column; }
@@ -32,30 +34,29 @@
   display: flex;
   flex: none;
   align-items: center;
-  height: 76px;
-  padding-left: 3px;
-  gap: 12px;
+  height: var(--header-height);
+  gap: 10px;
   font-size: 19px;
   font-weight: 680;
   letter-spacing: -.05em;
 }
-.sidebar .brand-mark { border-radius: 8px; }
+.sidebar .brand-mark { width: 30px; height: 30px; border-radius: 7px; }
 .sidebar .brand button { color: var(--soft); }
-.workbench .sidebar .brand .lucide { width: 20px; height: 20px; }
+.workbench .sidebar .brand .lucide { width: 18px; height: 18px; }
 .workbench .sidebar button.new-project {
   flex: none;
   justify-content: flex-start;
-  height: 44px;
-  padding-inline: 15px;
-  margin: 14px 0 16px;
-  gap: 11px;
-  font-size: 15px;
+  height: 36px;
+  padding-inline: 10px;
+  margin-bottom: 8px;
+  gap: 10px;
+  font-size: var(--compact-heading-size);
   font-weight: 575;
   border: 1px solid var(--outline);
-  border-radius: 11px;
+  border-radius: 8px;
   background: var(--hover);
 }
-.workbench .sidebar .new-project .lucide { width: 19px; height: 19px; color: var(--accent); }
+.workbench .sidebar .new-project .lucide { width: 18px; height: 18px; color: var(--accent); }
 .sidebar button.new-project:hover:not(:disabled) { border-color: var(--focus); }
 
 .sidebar .project-list {
@@ -63,18 +64,17 @@
   min-height: 0;
   overflow: hidden auto;
   overscroll-behavior-y: contain;
-  margin-inline: -18px;
-  padding: 0 18px 16px;
+  margin-inline: calc(-1 * var(--inset));
+  padding: 0 var(--inset) 12px;
 }
 .sidebar .project-list:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
-.sidebar .project-group + .project-group { margin-top: 11px; }
-.sidebar .project-group.completed { border-top: 1px solid var(--line); margin-top: 13px; padding-top: 12px; }
+.sidebar .project-group + .project-group { margin-top: 8px; }
+.sidebar .project-group.completed { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; }
 .sidebar .project-row {
   display: flex;
   align-items: center;
-  height: 38px;
-  gap: 5px;
-  padding-right: 2px;
+  height: 34px;
+  gap: 2px;
   color: var(--soft);
 }
 .sidebar .project-row button.project-folder {
@@ -83,15 +83,17 @@
   height: 100%;
   padding-left: 2px;
   justify-content: flex-start;
-  font-size: var(--section-heading-size);
+  gap: 6px;
+  font-size: var(--compact-heading-size);
   font-weight: 625;
   letter-spacing: -.026em;
   color: var(--ink);
 }
 .sidebar .project-folder[aria-expanded=true]:not(:hover) { background: transparent; }
-.workbench .sidebar .project-folder > .lucide { width: 19px; height: 19px; color: var(--text); }
+.workbench .sidebar .project-folder > .lucide { width: 18px; height: 18px; color: var(--text); }
 .workbench .sidebar .project-folder > .lucide:first-child { width: 15px; height: 15px; color: var(--soft); }
-.sidebar .project-row > button:not(.project-folder) { width: 28px; height: 28px; padding: 0; border-radius: 8px; }
+.sidebar .project-row > button:not(.project-folder) { width: 28px; height: 28px; padding: 0; }
+.sidebar .project-row > button:hover { color: var(--ink); }
 .sidebar .project-row button[aria-pressed=true], .sidebar .chat-entry button[aria-expanded=true] {
   color: var(--accent);
   background: var(--wash);
@@ -103,12 +105,13 @@
   white-space: nowrap;
 }
 .sidebar .project-canvases:not(:empty) {
+  --indent: 10px;
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  margin: 4px 0 0 9px;
-  padding-left: 15px;
+  gap: 2px;
+  margin: 2px 0 0 9px;
+  padding-left: var(--indent);
 }
 .sidebar .project-canvases:not(:empty)::before {
   content: "";
@@ -119,46 +122,43 @@
 }
 .sidebar .canvas-entry {
   position: relative;
-  padding: 9px 11px;
-  border-radius: 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
   font-size: var(--compact-heading-size);
   color: var(--ink);
 }
 .sidebar .canvas-entry.completed { color: var(--text); }
 .sidebar .canvas-entry:hover { background: var(--hover); }
-.sidebar .canvas-entry.active {
-  background: var(--wash);
-  padding-block: 11px;
-  margin-bottom: 3px;
-}
+.sidebar .canvas-entry.active { background: var(--wash); }
 .sidebar .canvas-entry.active::before {
   content: "";
   position: absolute;
-  inset: 13px auto 13px -16px;
+  inset: 6px auto 6px calc(-1px - var(--indent));
   width: 3px;
   border-radius: 4px;
   background: var(--accent);
 }
 .sidebar .canvas-entry button.canvas-link {
   display: grid;
-  grid-template-columns: 17px minmax(0, 1fr) auto;
-  gap: 10px;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 8px;
   width: 100%;
   height: auto;
   padding: 0;
-  line-height: 21px;
+  line-height: 20px;
   text-align: left;
-  font-weight: 560;
+  font-weight: 510;
   letter-spacing: -.021em;
   background: transparent;
 }
-.sidebar button.canvas-link[aria-current] { font-weight: 600; }
+.sidebar .canvas-entry button.canvas-link[aria-current] { font-weight: 620; }
 /* Extend the canvas hit area underneath the independently focusable task buttons. */
-.sidebar .canvas-link::after { content: ""; position: absolute; inset: 0; border-radius: 10px; }
+.sidebar .canvas-link::after { content: ""; position: absolute; inset: 0; border-radius: 8px; }
 .sidebar .canvas-link:focus-visible { outline: none; }
 .sidebar .canvas-link:focus-visible::after { outline: 2px solid var(--focus); outline-offset: -2px; }
-.workbench .sidebar .canvas-link :is(.status, .lucide) { width: 17px; height: 17px; }
+.workbench .sidebar .canvas-link :is(.status, .lucide) { width: 16px; height: 16px; justify-self: center; }
 .sidebar .canvas-link > .lucide { color: var(--soft); }
+.sidebar .canvas-link[aria-current] > .lucide-workflow { color: var(--accent); }
 .workbench .sidebar .completed .lucide-circle-check, .sidebar .canvas-entry.completed .canvas-count { color: var(--green); }
 .sidebar .canvas-link time {
   color: var(--soft);
@@ -172,9 +172,9 @@
 .sidebar .canvas-link[aria-current] .pending-badge { background: var(--hover); }
 .sidebar .canvas-progress {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 3px 8px;
-  margin: 3px 0 0 27px;
+  grid-template-columns: minmax(20px, max-content) minmax(0, 1fr);
+  gap: 2px 8px;
+  margin-top: 2px;
   color: var(--text);
   font-size: 12.5px;
   font-weight: 455;
@@ -182,21 +182,12 @@
   letter-spacing: -.01em;
 }
 .sidebar .canvas-count {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  text-align: center;
   font-size: 12px;
   font-weight: 540;
   font-variant-numeric: tabular-nums;
   letter-spacing: .005em;
-  color: var(--ink);
-}
-.sidebar .canvas-count:has(+ .canvas-task)::after {
-  content: "";
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--soft);
+  color: var(--text);
 }
 .sidebar .canvas-progress .canvas-task {
   display: flex;
@@ -214,7 +205,7 @@
 .sidebar .canvas-task.waiting { color: var(--amber); }
 .sidebar .canvas-task.failed { color: var(--red); }
 .sidebar .canvas-task.running { color: var(--accent); }
-.workbench .sidebar .canvas-task .lucide { width: 14px; height: 14px; margin-right: 7px; }
+.workbench .sidebar .canvas-task .lucide { width: 14px; height: 14px; margin-inline: 3px 11px; }
 .sidebar .canvas-task .lucide-loader-circle { animation: spin 1s linear infinite; }
 .sidebar button.canvas-task { position: relative; }
 .sidebar button.canvas-task[aria-pressed=true] { font-weight: 610; }
@@ -226,18 +217,18 @@
   flex-direction: column;
   flex: none;
   border-top: 1px solid var(--line);
-  padding: 10px 0 13px;
+  padding: 8px 0;
 }
 .workbench .sidebar .sidebar-footer button {
   flex: none;
   width: 100%;
   justify-content: flex-start;
-  height: 45px;
-  padding-inline: 9px;
-  gap: 12px;
-  font-size: 15px;
+  height: 36px;
+  padding-inline: 10px;
+  gap: 10px;
+  font-size: var(--compact-heading-size);
   font-weight: 510;
 }
-.workbench .sidebar .sidebar-footer button > .lucide { width: 19px; height: 19px; color: var(--text); }
+.workbench .sidebar .sidebar-footer button > .lucide { width: 18px; height: 18px; color: var(--text); }
 .workbench .sidebar .chat-entry button > .lucide:first-child { color: var(--accent); }
 .workbench .sidebar .chat-entry button > .lucide:last-child { width: 15px; height: 15px; margin-left: auto; }

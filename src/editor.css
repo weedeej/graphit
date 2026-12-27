@@ -178,12 +178,12 @@ button.run svg { width: 15px; }
   min-width: 0;
   position: relative;
   container-type: inline-size;
-  --wire: color-mix(in srgb, var(--soft) 59%, var(--outline));
+  --wire: color-mix(in srgb, var(--soft) 72%, var(--outline));
   --halo: color-mix(in srgb, var(--focus) 14%, transparent);
 }
 .react-flow {
   background-color: var(--canvas);
-  --xy-node-border-radius: 18px;
+  --xy-node-border-radius: 14px;
   --xy-selection-background-color: color-mix(in srgb, var(--focus) 10%, transparent);
   --xy-selection-border: 1px solid var(--focus);
 }
@@ -200,8 +200,8 @@ button.run svg { width: 15px; }
 
 .task {
   --card-inset: 17px;
-  --icon-size: 38px;
-  --title-gap: 12px;
+  --icon-size: 32px;
+  --title-gap: 10px;
   --title-inset: calc(var(--icon-size) + var(--title-gap));
   position: relative;
   display: flex;
@@ -216,14 +216,19 @@ button.run svg { width: 15px; }
   cursor: pointer;
   transition: border-color 150ms, box-shadow 150ms, background-color 150ms, border-radius 150ms;
 }
+.task:is(.running, .waiting, .failed) {
+  border-color: color-mix(in srgb, var(--state) 40%, var(--outline));
+}
 .task.start {
   --port: var(--focus);
+  --icon-color: var(--accent);
+  --icon-fill: var(--wash);
   border-color: color-mix(in srgb, var(--focus) 75%, var(--panel));
   box-shadow: 0 0 0 1px var(--halo), var(--shadow);
 }
 .task .start-label {
   position: absolute;
-  left: 16px;
+  left: var(--card-inset);
   top: -16px;
   display: inline-flex;
   align-items: center;
@@ -257,7 +262,7 @@ button.run svg { width: 15px; }
   to { outline-offset: 10px; outline-color: transparent; }
 }
 .task:hover { border-color: var(--focus); box-shadow: 0 0 0 3px var(--halo), var(--shadow); }
-.react-flow__node.dragging .task { cursor: grabbing; box-shadow: 0 10px 26px #28234f1c; }
+.react-flow__node.dragging .task { cursor: grabbing; box-shadow: 0 0 0 3px var(--halo), var(--shadow); }
 .task-title {
   display: flex;
   flex: none;
@@ -274,9 +279,9 @@ button.run svg { width: 15px; }
   overflow-wrap: anywhere;
   overflow: hidden;
   font-size: inherit;
-  line-height: 1.2;
-  font-weight: 670;
-  letter-spacing: -.035em;
+  line-height: 1.25;
+  font-weight: 660;
+  letter-spacing: -.025em;
 }
 .task-icon {
   flex: none;
@@ -284,16 +289,15 @@ button.run svg { width: 15px; }
   place-items: center;
   width: var(--icon-size);
   height: var(--icon-size);
-  background: var(--hover);
-  color: var(--soft);
-  border-radius: 10px;
+  background: var(--state-fill, var(--icon-fill, var(--hover)));
+  color: var(--state, var(--icon-color, var(--text)));
+  border-radius: 8px;
 }
-.task-icon svg.lucide { width: 55%; height: 55%; }
-.task:is(.start, .running, .completed, .waiting) .task-icon { background: var(--wash); color: var(--accent); }
+.task-icon svg.lucide { width: 18px; height: 18px; }
 .react-flow__node.selected .task-icon { background: var(--accent); color: var(--panel); }
 /* The icon spans the heading and instructions, but never indents the log or preview. */
 .task:has(> p) .task-title { position: relative; padding-inline-start: var(--title-inset); }
-.task:has(> p) .task-icon { position: absolute; left: 0; top: 0; }
+.task:has(> p) .task-icon { position: absolute; left: 0; top: 4px; }
 .task:has(> p) .task-title .status { align-self: flex-start; }
 .task > p {
   flex: none;
@@ -303,7 +307,7 @@ button.run svg { width: 15px; }
   margin: 4px 0 0 var(--title-inset);
   overflow: hidden;
   color: var(--text);
-  font-size: 15px;
+  font-size: var(--section-heading-size);
   line-height: 20px;
   overflow-wrap: anywhere;
   white-space: pre-line;
@@ -321,17 +325,17 @@ button.run svg { width: 15px; }
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: var(--outline) transparent;
+  scrollbar-color: var(--wire) transparent;
   touch-action: pan-y;
   cursor: auto;
 }
-.task-activity:focus-visible, .task-questions:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.task-activity:focus-visible, .task-questions:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 /* Keep the rule outside the scroller so the side gutters still drag the card. */
 .task:is(.running, .waiting, [data-detail=full]):has(> .task-activity)::after {
   content: '';
   flex: none;
-  margin: var(--feed-gap, 12px) calc(-1 * var(--card-inset));
-  border-top: 1px solid var(--line);
+  margin-block: var(--feed-gap, 11px);
+  border-top: 1px solid var(--outline);
 }
 .task > :is(.task-activity, .task-questions, .node-result-preview) { order: 1; }
 .task-activity {
@@ -355,12 +359,16 @@ button.run svg { width: 15px; }
 .task-questions {
   margin-top: var(--feed-gap, 8px);
   background: var(--attention);
-  border-radius: 10px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 25%, transparent);
   scroll-padding-block: 4px;
 }
 .task-questions .codex-prompt { gap: 4px; padding: 4px 8px; border: 0; border-radius: 0; background: transparent; }
 .task-questions .codex-prompt h3 { color: var(--amber); line-height: 1.25; }
-.task-questions .codex-prompt + .codex-prompt { margin-top: 0; border-top: 1px solid var(--amber); }
+.task-questions .codex-prompt + .codex-prompt {
+  margin-top: 0;
+  border-top: 1px solid color-mix(in srgb, var(--amber) 40%, transparent);
+}
 .task-questions .codex-prompt footer { padding-top: 4px; }
 /* Keep the send action beside the draft as it grows. Longer replies scroll inside the field. */
 .task-questions .answer-prompt .message-field:has(> textarea) {
@@ -381,20 +389,21 @@ button.run svg { width: 15px; }
 .status.rejected, .status.waiting { color: var(--amber); }
 .status.stopped { color: var(--soft); }
 @keyframes spin { to { transform: rotate(360deg); } }
-.task.running { --state: var(--focus); }
-.task.completed { --state: var(--green); }
-.task.failed { --state: var(--red); }
-.task.rejected, .task.waiting { --state: var(--amber); }
+.task.running { --state: var(--focus); --state-fill: var(--wash); }
+.task.completed { --state: var(--green); --state-fill: var(--success); }
+.task.failed { --state: var(--red); --state-fill: var(--fail); }
+.task.rejected, .task.waiting { --state: var(--amber); --state-fill: var(--attention); }
 .task.stopped { --state: var(--soft); }
 .task-title .status { width: 20px; height: 20px; color: var(--state, var(--wire)); }
 .task-title .status svg { width: 100%; height: 100%; }
-.task-title .status.completed { background: var(--success); }
-.task-title .status.completed svg { width: 70%; }
-.task-title .status.waiting { background: var(--attention); border-radius: 50%; }
+.task-title .status .lucide-circle { width: 80%; height: 80%; }
+.task-title .status.completed { color: var(--panel); }
+.task-title .status.completed svg { width: 70%; height: 70%; }
+.task-title .status:is(.running, .waiting, .failed, .rejected) svg { stroke-width: 2.4; }
 .react-flow__node.selected .task {
   --port: var(--focus);
   border-color: var(--focus);
-  box-shadow: 0 0 0 1px var(--focus), 0 0 0 6px var(--halo), var(--shadow);
+  box-shadow: 0 0 0 1px var(--focus), 0 0 0 5px var(--halo), var(--shadow);
 }
 .task .react-flow__handle {
   height: 12px;

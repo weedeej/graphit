@@ -1,6 +1,6 @@
 .canvas > :is(.zoom, .toolbar), .canvas .canvas-minimap {
   background: var(--panel);
-  border-radius: 13px;
+  border-radius: 12px;
   box-shadow: 0 0 0 1px var(--outline), var(--shadow);
 }
 
@@ -10,8 +10,8 @@
   bottom: 25px;
   display: flex;
   align-items: center;
-  height: 46px;
-  padding-inline: 9px;
+  height: 44px;
+  padding-inline: 6px;
   color: var(--text);
 }
 .canvas > .zoom { left: 24px; gap: 2px; }
@@ -21,30 +21,39 @@
   height: 32px;
   padding: 0;
 }
+.canvas > :is(.zoom, .toolbar) button:is(:hover, :focus-visible):enabled {
+  color: var(--ink);
+  background: var(--hover);
+}
+.canvas > :is(.zoom, .toolbar) button:focus-visible { outline-offset: 0; }
 .canvas > :is(.zoom, .toolbar) button:active:not(:disabled) {
   background: var(--wash);
   color: var(--accent);
 }
-.canvas > :is(.zoom, .toolbar) i { height: 17px; margin-inline: 5px; }
+.canvas > :is(.zoom, .toolbar) i { height: 18px; margin-inline: 5px; background: var(--outline); }
 .canvas > .zoom .percentage {
   width: 46px;
   color: var(--ink);
   font-size: 13px;
-  font-weight: 595;
+  font-weight: 620;
   font-variant-numeric: tabular-nums;
 }
-.canvas > .toolbar i { margin-inline: 8px; }
+.canvas > .toolbar i:last-of-type { width: 0; margin-inline: 2px; }
 .canvas > .toolbar .lucide { width: 18px; height: 18px; }
 .canvas > .toolbar .lucide-network { width: 19px; height: 19px; }
 .canvas > .toolbar .add {
   width: auto;
-  padding-inline: 8px;
+  padding-inline: 10px;
   gap: 6px;
   color: var(--accent);
-  font-size: 13.5px;
-  font-weight: 605;
+  background: var(--wash);
+  font-size: 13px;
+  font-weight: 620;
 }
-.canvas > .toolbar .add:hover:not(:disabled) { background: var(--wash); }
+.canvas > .toolbar .add:is(:hover, :focus-visible):enabled {
+  background: color-mix(in srgb, var(--accent) 10%, var(--wash));
+  color: var(--accent);
+}
 .canvas > .toolbar .add .lucide { width: 16px; height: 16px; stroke-width: 2.2; }
 .canvas[data-side-map] > :is(.zoom, .toolbar) { bottom: 12px; }
 
@@ -70,14 +79,14 @@
 @container (width < 544px) {
   .canvas > .zoom { left: 12px; }
   .canvas > .toolbar { right: 12px; }
+  .canvas > .toolbar .add { width: 32px; padding: 0; }
   .canvas > .toolbar .add span { display: none; }
-  .canvas > .toolbar i { margin-inline: 4px; }
 }
 @container (max-width: 435px) {
   .canvas > :is(.zoom, .toolbar) { gap: 0; padding-inline: 6px; }
   .canvas > :is(.zoom, .toolbar) button { width: 28px; }
   .canvas > .zoom .percentage { width: 42px; }
-  .canvas > .toolbar .add { width: 28px; padding: 0; }
+  .canvas > .toolbar .add { width: 28px; }
 }
 @container (max-width: 350px) {
   .canvas > :is(.zoom, .toolbar) i { display: none; }

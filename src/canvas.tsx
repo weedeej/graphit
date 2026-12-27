@@ -252,24 +252,29 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, r
   }, (a, b) => a.size === b.size && [...a].every(([id, value]) => b.has(id) && b.get(id) === value))
   const fullDetail = useStore(state => selectCardDetail(state) === 'full')
   const fullHeights = useRef(cardHeights)
-  // At minimum height there's room for the form above the toolbar, but
-  // not for a map above the form. Keep the map beside it instead.
-  const mapSize = miniMapSize(panelWidth, panelHeight)
-  const short = panelHeight < rowSpacing - cardGap + toolbarClearance + mapSize.margin + mapSize.height
+  // Leave room for the badge above the answer when the map reaches the
+  // centered card. Only move the map beside it if the full form won't fit.
+  const map = miniMapSize(panelWidth, panelHeight, mapPlacement?.maxWidth)
+  const mapCorner = mapPosition(panelWidth, mapPlacement)
+  const aboveAnswer = mapCorner !== 'bottom-right' && (panelWidth - width) / 2 < map.width + map.margin
+  const spaceBelowMap = panelHeight - toolbarClearance - map.margin - map.height
+  const short = aboveAnswer && spaceBelowMap < rowSpacing + cardGap
   const sideMap = short && questions && dynamicCards.some(step => waiting(step.id)) ? {
     position: 'top-right' as const,
-    maxWidth: Math.max(0, panelWidth - width - 2 * mapSize.margin - cardGap),
+    maxWidth: Math.max(0, Math.min(map.width, panelWidth - width - 2 * map.margin - cardGap)),
   } : undefined
-  const answerWidth = sideMap ? panelWidth - Math.min(mapSize.width, sideMap.maxWidth) - mapSize.margin : panelWidth
+  const answerWidth = sideMap ? panelWidth - sideMap.maxWidth - map.margin : panelWidth
   const clearance = sideMap ? compactClearance : toolbarClearance
   function revealQuestions(step: Step, maxHeight: number) {
     adjust()
     // Keep an open inspector on the requested sibling. Otherwise the selected
     // card's new height would pan back to it when full detail returns.
     if (selectedId && selectedId !== step.id) select(step.id)
+    const centeredTop = (panelHeight - clearance - maxHeight) / 2
+    const answerTop = aboveAnswer && !sideMap ? map.height + 2 * map.margin : 0
     void flow.setViewport({
       x: Math.round((answerWidth - width) / 2 - step.x),
-      y: Math.round((panelHeight - clearance - maxHeight) / 2 - step.y),
+      y: Math.round(Math.max(centeredTop, answerTop) - step.y),
       zoom: 1,
     })
   }
@@ -413,8 +418,6 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, r
     // selected one is still running and the question is partly offscreen.
     const besideMap = sideMap && fullDetail
     const x = nudge(left, width * view.zoom, besideMap ? answerWidth : panelWidth)
-    const map = miniMapSize(panelWidth, panelHeight, mapPlacement?.maxWidth)
-    const mapCorner = mapPosition(panelWidth, mapPlacement)
     const nearMap = mapCorner === 'top-left' ? left + x < map.width + map.margin
       : left + x + width * view.zoom > panelWidth - map.width - map.margin
     const top = !besideMap && nearMap && mapCorner !== 'bottom-right' ? map.height + map.margin : 0

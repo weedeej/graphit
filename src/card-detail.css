@@ -54,6 +54,9 @@
   width: 1em;
   height: 1em;
 }
+.task:is([data-detail=overview], [data-detail=title]) .task-icon {
+  top: 0;
+}
 
 /* Keep a one-line question and its input together in tightly stacked cards. */
 .task.compact .task-questions { scroll-padding-block: 2px; }
@@ -84,6 +87,7 @@
   height: var(--question-row);
   scroll-snap-align: start;
   justify-content: space-between;
+  border-radius: 6px;
   font-size: 18px;
   line-height: 1.25;
   font-weight: 620;
@@ -91,5 +95,7 @@
 }
 .task-questions .reveal-question span { overflow: hidden; text-overflow: ellipsis; }
 .task-questions .reveal-question .lucide { width: 1em; height: 1em; }
-.task-questions .reveal-question:hover:not(:disabled) { background: var(--halo); }
-.task-questions .reveal-question:focus-visible { outline-offset: -2px; }
+.task-questions .reveal-question:is(:hover, :focus-visible):enabled {
+  background: color-mix(in srgb, var(--amber) 12%, transparent);
+}
+.task-questions .reveal-question:focus-visible { outline-color: var(--amber); outline-offset: -2px; }

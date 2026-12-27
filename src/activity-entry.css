@@ -1,7 +1,7 @@
 .node-inspector [role=log], .activity-feed {
-  --activity-gap: 20px;
-  --activity-action-size: 16px;
-  --activity-text-size: 15.5px;
+  --activity-gap: 12px;
+  --activity-action-size: var(--section-heading-size);
+  --activity-text-size: var(--compact-heading-size);
 }
 
 /* Keep the first and last rows flush with the card's scrolling viewport. */
@@ -14,6 +14,19 @@
   margin-top: var(--activity-gap, 9px);
 }
 .activity-node + :is(.tool-entry, .commentary, .steer) { margin-top: 6px; }
+
+/* Keep the text column aligned with the node link as tool status changes. */
+:is(.activity-feed, .node-inspector [role=log]) .tool-entry[data-status] {
+  grid-template-columns: 18px minmax(0, 1fr);
+  column-gap: 8px;
+  padding-left: 0;
+}
+:is(.activity-feed, .node-inspector [role=log]) .output.commentary {
+  margin-left: 8px;
+  padding-left: 16px;
+  border-left: 2px solid var(--outline);
+  color: color-mix(in srgb, var(--ink) 55%, var(--text));
+}
 
 /* Comparison checks also use .tool-entry, without an activity status. */
 .tool-entry[data-status] {
@@ -30,6 +43,7 @@
 }
 .tool-entry[data-status] > .output { font-family: var(--mono); line-height: inherit; }
 .tool-dot {
+  justify-self: center;
   width: 8px;
   height: 8px;
   margin-top: calc(.5lh - 4px);
@@ -100,3 +114,4 @@
 }
 .output.steer.user { border-radius: 13px 13px 4px; }
 .output.steer > strong { margin-bottom: 5px; font-size: .9em; }
+:is(.activity-feed, .node-inspector [role=log]) .output.steer > strong:only-child { margin-bottom: 0; }

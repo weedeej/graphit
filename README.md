@@ -10,7 +10,16 @@ Switch canvases by clicking a tab or a canvas in the sidebar. Closing a tab leav
 
 Type `@` in a node title, its instructions or Quick Chat and select a canvas. The agent can check live progress on that canvas and steer its running nodes. In Quick Chat, select the canvas in each message that needs this access.
 
-Click the gear in Quick Chat or a runnable node to choose a **Provider** and **Model**. Codex also offers **Reasoning**, **Speed mode** and **Cyber access** where supported. In the same project, Quick Chat uses your latest selection for the next message, even in an open chat. New nodes inherit it too, including the Start Node on a new canvas. Existing nodes keep their own settings. Choose **Reset** to restore the project defaults and clear the remembered selection.
+Click the gear beside **Add node** in the canvas toolbar to choose a **Provider** and **Model**. When you switch back to a model, Graphit restores the supported **Reasoning**, **Speed mode** and **Cyber access** options you last used with that provider and model in this project.
+
+Each canvas keeps its own selection. New canvases reuse your last canvas choice, even across projects, if the provider matches and the model and options are available. Otherwise Graphit tries the destination project's last canvas choice, then its Codex configuration. **Reset** in the toolbar restores the project’s Codex configuration for this canvas and clears the remembered choice for new canvases.
+
+The **Start Node** on a blank canvas and tasks you add follow changes to the canvas model. Use the gear in a runnable node to override its settings. **Reset** on the node restores its inherited settings.
+
+In **Settings → Default Models**, choose independent defaults for the current project.
+
+- **Agent-Created Nodes** applies to tasks an agent proposes, even after you accept them. They follow the canvas by default. Choose **Canvas** or **Reset** to restore that behavior. A node override takes precedence until you reset that node.
+- **Quick Chat** applies when you open a new chat or click **Reset** in an existing chat. An open chat keeps its own selection. Use its gear to change the model for subsequent messages in that chat. Resetting the Quick Chat default in **Settings** restores the project’s Codex configuration.
 
 ## Review an AI canvas
 
@@ -37,6 +46,8 @@ Within a node, simple tasks and closely related work stay in one thread. When a 
 
 Quick Chat uses the same handoff process in a temporary chat. After a handoff, your next message starts a fresh thread with the previous request, confirmed guidance and combined reply for context. Select any needed canvas references again.
 
+Codex subagents inherit the model settings of the node or Quick Chat that launched them. The **Agent-Created Nodes** default applies only to canvas tasks.
+
 ### Build on demand
 
 In **Needs**, choose **Source** when a child only needs its parents’ edits. For **Built artifact**, the Graphit project and its sibling `graphit-prototype` support the exact names `main.cjs`, `preload.cjs`, `renderer.js`, `Graphit` (desktop bundle) and `Graphit.exe` (Windows package). Only `Graphit.exe` requests packaging. Graphit waits for the listed producers and shares verified outputs under `intermediate-builds` in its profile. It rechecks inputs and outputs before dispatch. These builds leave `dist`, `release` and the release version unchanged.
@@ -56,6 +67,8 @@ If a task fails, independent branches keep running and start their next tasks as
 - **Run** starts a fresh execution from Start.
 
 Renaming a node preserves its saved output, progress, retry state and downstream checkpoints. Moving cards or renaming the canvas also preserves checkpoints. Changing a task's instructions, model settings or inputs, including the targets of @mentions in its title, clears its checkpoint and affected downstream results. Each node keeps its activity log when you edit or rerun it.
+
+On a stopped run, changing the canvas or **Agent-Created Nodes** default clears checkpoints only for tasks whose inherited settings change and tasks that depend on them. **Resume** and **Retry node** use the updated settings. **Undo** restores the previous canvas choice without restoring cleared results.
 
 ## Starting folder and permissions
 
@@ -87,11 +100,11 @@ If Windows has locked the running app, packaging leaves that build untouched and
 
 Graphit uses the installed Codex CLI. Choose a provider that supports OpenAI model listing (`GET /models`) and the Responses API (`POST /responses`) with streaming, tool calls and structured results for runnable nodes. The selected provider receives task context. Codex continues to handle tools and approvals.
 
-1. Open **Settings** from the gear at the right end of the tab bar. **Providers** shows the Codex CLI status and saved providers.
+1. Open **Settings** in the sidebar or use the gear in the tab bar when the sidebar is hidden. **Providers** shows the Codex CLI status and saved providers.
 2. Choose **Add provider**. Enter a name and the API base URL (for example, `http://127.0.0.1:1234/v1`, without `/responses`).
 3. For Bearer authentication, enter the key in **API key**. If your provider expects the key in a header such as `X-API-Key`, leave **API key** blank and use **Add header** to enter the header name and its full value. Graphit sends these credentials for model discovery and model requests. Click **Save**.
-4. Open **Model settings** in a node or Quick Chat, choose the saved **Provider**, then select a **Model** from its list. Switching providers or editing the selected provider keeps your Quick Chat draft and conversation. When you next send a message, the selected provider receives previous messages, confirmed guidance and replies for context.
+4. Choose the saved **Provider** and a **Model** from its list in the canvas toolbar, a node, Quick Chat or **Settings → Default Models**. Switching providers or editing the selected provider keeps your Quick Chat draft and conversation. When you next send a message, the selected provider receives previous messages, confirmed guidance and replies for context.
 
 Click a provider in **Settings** to edit or delete it. Graphit encrypts saved keys and header values locally and keeps them separate from canvases. Leave a saved value blank to keep it. Use **Clear saved API key** or **Remove header** to remove credentials. If the URL’s origin changes, re-enter or remove saved credentials.
 
-To use a provider defined in `~/.codex/config.toml`, choose **Named Codex provider**, enter its provider ID, click **List models** and select a model. Codex’s catalog can show built-in models for providers configured only in Codex. To fetch the provider’s live `/models` list, add it under **Settings → Providers** and select the saved provider in **Model settings**. **Default (Codex config)** restores the project’s usual provider.
+To use a provider defined in `~/.codex/config.toml`, choose **Named Codex provider**, enter its provider ID, click **List models** and select a model. Codex’s catalog can show built-in models for providers configured only in Codex. To fetch the provider’s live `/models` list, add it under **Settings → Providers** and select the saved provider in **Model settings**. Choosing **Default (Codex config)** in a node or chat explicitly selects the project’s Codex configuration. Use **Reset** to return to the applicable canvas or project default.

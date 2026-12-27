@@ -55,7 +55,7 @@ You can close the window while a canvas or Quick Chat is working. Graphit's main
 
 To end work before closing the window, click **Stop** on each running canvas and **Close chat** for any active Quick Chat. Ending the Graphit process interrupts unfinished work. Completed canvas results stay saved, and stopping work doesn't undo file changes.
 
-If a worktree boundary check fails, dependent tasks stay blocked while independent branches can continue. For other task failures, Graphit stops starting new tasks while branches already in progress can finish.
+If a task fails, independent branches keep running and start their next tasks as they become ready. Tasks that depend on the failed task stay blocked, including joins where every other parent succeeded.
 
 - **Resume** reuses completed tasks and completed steps within a handoff. Unfinished steps restart from the beginning, as do interrupted tasks without a handoff. Check partial edits before resuming.
 - **Retry node** reruns the entire selected task using its upstream results. Graphit clears results that depended on the previous attempt. Use **Resume** to continue downstream.

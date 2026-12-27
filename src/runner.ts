@@ -45,13 +45,13 @@ export async function runGraph(
     resultRevisions, verifyExperiment, buildBackend, onBuildDecisions, appRestart, continuingRetry,
   }: Options = {},
 ): Promise<void> {
-  // A failed task cancels build work too. A desktop restart only closes
+  // A run-level error cancels build work too. A desktop restart only closes
   // admission so a replacement runtime already starting can finish verification.
-  const failed = new AbortController()
+  const fatal = new AbortController()
   const drain = new AbortController()
   const dispatch = {
-    signal: AbortSignal.any([failed.signal, drain.signal]),
-    abort: () => failed.abort(),
+    signal: AbortSignal.any([fatal.signal, drain.signal]),
+    abort: () => fatal.abort(),
   }
   const restart = bindAppRestart(appRestart)
   // Resume retries a failed desktop replacement before any more workers
@@ -93,7 +93,7 @@ export async function runGraph(
     onBuildDecisions?.(next)
   }
   const needs = pending.some(node => node.needs?.length)
-    ? new BuildNeeds(graph, pending, completed, AbortSignal.any([signal, failed.signal]), buildBackend, publishBuildDecisions)
+    ? new BuildNeeds(graph, pending, completed, AbortSignal.any([signal, fatal.signal]), buildBackend, publishBuildDecisions)
     : undefined
   const ancestors = upstreamOf(order, parents)
 
@@ -203,8 +203,8 @@ export async function runGraph(
     })
   }
 
-  // Worktree boundary and build checks block dependent paths only. Other failures stop new dispatch
-  // without abandoning any in-flight sibling or its checkpoint.
+  // A failed task settles its job without joining the completed set. Each
+  // child checks all its parents, so only dependent paths stay blocked.
   try {
     if (needs) await needs.start()
     const jobs = new Map<string, Promise<void>>()

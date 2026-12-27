@@ -51,7 +51,6 @@ export function worktreeBoundary(workspace: string) {
   const root = realpathSync.native(workspace)
   let violation: unknown
   return {
-    get failed() { return !!violation },
     check(path?: string) {
       if (violation) throw violation
       try {

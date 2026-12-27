@@ -43,7 +43,7 @@ type Task = TaskCheckout & {
   workspace: string
   prompt: string | (() => string)
   signal: AbortSignal
-  // Stop queued work on a run failure without cancelling active siblings.
+  // Close admission on a run-level error or desktop restart.
   dispatch?: AbortController
   appRestart?: AppRestartHost | RestartDispatch
   admitRuntime?: () => NodeRuntime | undefined | false
@@ -137,7 +137,6 @@ async function executeTask({
   let reportedReady = false
   const steering = () => [...(resume?.developerSteering ?? []), ...(live.developerSteering ?? [])]
   function publish(event: Progress, attempt?: UsageAttempt) {
-    if (event.status === 'failed' && !worktree?.failed) dispatch?.abort()
     checkpoint?.(event, attempt)
     return event
   }
@@ -197,7 +196,6 @@ async function executeTask({
       invokingWorker = false
       // Record the revision of the final result, including a failed handoff step.
       if (resultRevisions && event.output && !signal.aborted && (event.status === 'failed' || !hasMore())) {
-        if (event.status === 'failed' && !worktree?.failed) dispatch?.abort()
         const revisions = await captureRevisions(resultRevisions, nodeId, signal)
         if (revisions?.length) event.resultRevisions = revisions
       }

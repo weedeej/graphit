@@ -17,6 +17,7 @@ import type { ResolveProvider } from '../src/providers'
 import type { ResultEvidence } from '../src/result-evidence'
 import { runGraph } from '../src/runner'
 import type { Activity, Graph, ModelSettings, Progress, RunMode, UsageAttempt } from '../src/shared'
+import type { TaskCheckout } from '../src/task-runner'
 
 // Both branches feed the join, but the left branch has an extra step.
 const graph: Graph = {
@@ -71,6 +72,7 @@ type Turn = Prompt & {
 // concurrent work and joins without wall-clock thresholds or a real CLI.
 function harness(t: TestContext, canvas = graph, options: {
   buildBackend?: BuildBackend
+  resultRevisions?: TaskCheckout['resultRevisions']
   checkpoint?: (event: Progress, attempt?: UsageAttempt) => void
   resolveProvider?: ResolveProvider
   live?: (nodeId: string) => Live
@@ -179,7 +181,7 @@ function harness(t: TestContext, canvas = graph, options: {
     runGraph(canvas, process.cwd(), options.checkpoint ?? (event => events.push(event)), signal,
       options.respond ?? (async () => assert.fail('Unexpected Codex request')), {
         mode, progress, atomicCheckpoints: !!options.checkpoint, buildBackend: options.buildBackend,
-        resolveProvider: options.resolveProvider,
+        resolveProvider: options.resolveProvider, resultRevisions: options.resultRevisions,
         onUsage: event => usage.push(event), onActivity: event => activity.push(event),
         mentionContext: {
           projectId: 'project', live: options.live ?? (() => ({})),
@@ -967,17 +969,88 @@ test('a retry identifies same-titled siblings from either parent exactly once', 
   await done
 })
 
-test('failure blocks new work and preserves a still-running sibling when it completes', async t => {
+test('a failed branch blocks the join while its sibling advances and keeps its work through Retry and Resume', async t => {
+  const revisions = [{ root: process.cwd(), head: 'a'.repeat(40) }]
+  const { run, turns, events } = harness(t, graph, { resultRevisions: async () => revisions })
+  const done = run('resume', [checkpoints[0]])
+  await drain()
+  turns.get('right')!.finish('failed')
+  await drain()
+  assert.deepEqual(events.find(e => e.status === 'failed')?.resultRevisions, revisions)
+  turns.get('left')!.finish()
+  await drain()
+  const deeper = turns.get('deeper')
+  assert.ok(deeper)
+  deeper.finish()
+  await drain()
+  assert.equal(turns.has('join'), false)
+  await done
+  assert.deepEqual(events.filter(e => e.status !== 'running').map(e => [e.nodeId, e.status]),
+    [['right', 'failed'], ['left', 'completed'], ['deeper', 'completed']])
+
+  turns.clear()
+  const saved = [checkpoints[0], ...events]
+  const retry = { retry: 'right' }
+  const retried = run(retry, saved)
+  await drain()
+  assert.deepEqual([...turns.keys()], ['right'])
+  turns.get('right')!.finish('completed', 'Recovered right')
+  await retried
+
+  turns.clear()
+  const resumed = run('resume', [...progressForRun(graph, saved, retry), events.at(-1)!])
+  await drain()
+  assert.deepEqual([...turns.keys()], ['join'])
+  const join = turns.get('join')!
+  assert.deepEqual(join.upstream.map(e => e.output), ['Recovered right', 'Result deeper'])
+  join.finish()
+  await resumed
+})
+
+test('Resume reopens the failed path and its descendants without repeating the completed sibling', async t => {
   const { run, turns, events } = harness(t)
-  const done = run('resume', checkpoints.slice(0, 1))
+  const done = run('resume', [checkpoints[0]])
+  await drain()
+  turns.get('left')!.finish('failed')
+  await drain()
+  turns.get('right')!.finish()
+  await done
+  assert.deepEqual(new Set(turns.keys()), new Set(['left', 'right']))
+
+  turns.clear()
+  const resumed = run('resume', [checkpoints[0], ...events])
+  await drain()
+  assert.deepEqual([...turns.keys()], ['left'])
+  turns.get('left')!.finish()
+  await drain()
+  turns.get('deeper')!.finish()
+  await drain()
+  assert.deepEqual([...turns.keys()], ['left', 'deeper', 'join'])
+  turns.get('join')!.finish()
+  await resumed
+})
+
+test('Stop after a branch fails interrupts the next handoff step on its sibling', async t => {
+  const canvas = structuredClone(graph)
+  canvas.nodes.find(node => node.id === 'left')!.instruction = handoff.steps.join(' ')
+  const { run, turns, controller, events } = harness(t, canvas)
+  const done = run('resume', [checkpoints[0]])
+  await drain()
+  const source = turns.get('left')!
+  assert.ok((await source.handoff(handoff)).success)
+  source.finish()
   await drain()
   turns.get('right')!.finish('failed')
   await drain()
   turns.get('left')!.finish()
+  await drain()
+  assert.equal(turns.get('left')!.step?.focus, handoff.steps[1])
+  controller.abort()
   await done
+  assert.deepEqual(events.at(-1)?.handoff?.steps.map(step => step.status), ['completed', 'stopped'])
   assert.deepEqual(events.filter(e => e.status !== 'running').map(e => [e.nodeId, e.status]),
-    [['right', 'failed'], ['left', 'completed']])
-  assert.equal(turns.has('deeper'), false)
+    [['right', 'failed'], ['left', 'stopped']])
+  assert.deepEqual(new Set(turns.keys()), new Set(['left', 'right']))
 })
 
 test('Stop interrupts every in-flight sibling and prevents descendants starting', async t => {

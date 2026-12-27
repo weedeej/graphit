@@ -440,6 +440,36 @@ test('a provider error on a healthy worker remains a failed task', async t => {
   assert.equal(final.usageAttempts?.find(a => a.nodeId === 'check')?.status, 'failed')
 })
 
+test('a provider error lets an independent runtime task finish and Resume reuses its result at the join', async t => {
+  const plan = graph()
+  plan.nodes.push(task('read'), task('review', { ...preview, producerIds: ['read'] }), task('report'), task('publish'))
+  plan.edges.push({ source: 'edit', target: 'read' }, { source: 'read', target: 'review' },
+    { source: 'check', target: 'report' }, { source: 'report', target: 'publish' }, { source: 'review', target: 'publish' })
+  const { runtime, run, saved, original, reopen } = setup(t, plan, ['read'])
+  const worker = runtime.runNode
+  runtime.runNode = async () => { throw new Error('Provider unavailable.') }
+  const running = run()
+  await drain()
+  assert.equal(saved().progress.find(p => p.nodeId === 'check')?.status, 'failed')
+  runtime.runNode = worker
+  original.finish('read')
+  await running
+
+  const failed = reopen()
+  assert.equal(failed.run?.status, 'failed')
+  assert.equal(failed.progress.find(p => p.nodeId === 'review')?.output, 'Replacement review')
+  assert.equal(buildDecisionsFor(failed, 'review')[0].state, 'satisfied')
+  assert.deepEqual(failed.run?.nodes.filter(n => n.status === 'waiting').map(n => n.nodeId), ['report', 'publish'])
+  assert.ok(!failed.usageAttempts?.some(a => a.nodeId === 'report' || a.nodeId === 'publish'))
+
+  await run('resume')
+  const resumed = reopen()
+  assert.equal(resumed.run?.status, 'completed')
+  const independent = (doc: CanvasDoc) => doc.usageAttempts?.filter(a => a.nodeId === 'read' || a.nodeId === 'review')
+  assert.deepEqual(independent(resumed), independent(failed))
+  assert.equal(resumed.progress.find(p => p.nodeId === 'publish')?.status, 'completed')
+})
+
 test('loss between handoff steps preserves completed output and resume runs only the pending step', async t => {
   const first = 'Inspect the preview.', next = 'Check the controls.'
   const child = { ...task('check', preview), instruction: first + '\n' + next }

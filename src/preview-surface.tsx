@@ -135,6 +135,12 @@ function locateTarget(doc: Document | null | undefined, target: PreviewTarget) {
   }
 }
 
+function fitScale(content: PreviewContent, space: PreviewSize, viewport: PreviewSize) {
+  // Keep long HTML documents readable at full width. Images should fit on both axes.
+  const widthScale = space.width / viewport.width
+  return content.kind === 'image' ? Math.min(widthScale, space.height / viewport.height) : widthScale
+}
+
 export function PreviewSurface({ content, mode, zoom, target, mark, onMark, onElementPress, onSelect }: Props) {
   const surface = useRef<HTMLDivElement>(null)
   const frame = useRef<HTMLIFrameElement>(null)
@@ -185,7 +191,7 @@ export function PreviewSurface({ content, mode, zoom, target, mark, onMark, onEl
     setOutline(undefined)
   }
 
-  const scale = space && viewport ? space.width * zoom / viewport.width : 1
+  const scale = space && viewport ? fitScale(content, space, viewport) * zoom : 1
   const rect = target ? (mark?.target === target && mark.rect) : outline
   return (
     <div className="preview-surface" role="region" aria-label="UI preview" ref={surface} tabIndex={0}

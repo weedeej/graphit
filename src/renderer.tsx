@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type SyntheticEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type SyntheticEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ReactFlowProvider, type Viewport } from '@xyflow/react'
 import {
@@ -65,7 +65,10 @@ function HeaderProgress({ event, waiting, completed, total }: {
   event: Progress; waiting: boolean; completed: number; total: number
 }) {
   if (event.status === 'failed' || event.status === 'stopped') {
-    return <><Status event={event} waiting={waiting} />{event.status === 'failed' ? 'Failed' : 'Stopped'}</>
+    return <>
+      <Status event={event} waiting={waiting} decorative />
+      {event.status === 'failed' ? 'Failed' : 'Stopped'}
+    </>
   }
   const label = waiting ? waitingLabel : event.status === 'completed' ? 'Completed' : 'In progress'
   return <>
@@ -79,6 +82,12 @@ function HeaderProgress({ event, waiting, completed, total }: {
     </span>
     <span className="progress-count">{completed}<span> / </span><span>{total}</span></span>
   </>
+}
+
+function focusInspector() {
+  const heading = document.querySelector<HTMLElement>('.node-inspector .inspector-head > h2')
+  heading?.focus()
+  return !!heading && document.activeElement === heading
 }
 
 function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
@@ -119,11 +128,30 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
     ?? progress.find(p => p.status === 'stopped') ?? handoffProgress(doc, results) ?? progress.at(-1)
   const title = canvasName(doc, workspace.documents)
   const activityOpen = doc.showActivity && !selected
+  const activityToggle = useRef<HTMLButtonElement>(null)
+  const fromActivity = useRef(false)
   const select = useCallback((next: Selection) => {
     // Keep the graph under the pointer throughout a marquee, including gaps between cards.
     const marquee = next instanceof Set
     update(id, prev => ({ ...prev, selection: marquee && !next.size ? null : next, showActivity: marquee && prev.showActivity }))
   }, [id, update])
+
+  function closeActivity() {
+    select(null)
+    activityToggle.current?.focus()
+  }
+
+  function openActivityNode(nodeId: string) {
+    fromActivity.current = true
+    select(nodeId)
+  }
+
+  useLayoutEffect(() => {
+    if (fromActivity.current) {
+      fromActivity.current = false
+      if (!focusInspector()) activityToggle.current?.focus()
+    }
+  }, [activityOpen])
 
   function fit() {
     viewports.delete(id)
@@ -202,6 +230,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
       if (event.key === 'Escape') {
         if (menu) setMenu(false)
         else if (error) warn('')
+        else if (activityOpen) closeActivity()
         else select(null)
         return
       }
@@ -296,7 +325,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
           </button>
         )}
         {!pending && <>
-          <button title="Activity" aria-label="Activity" aria-pressed={activityOpen} className="activity-toggle"
+          <button ref={activityToggle} title="Activity" aria-label="Activity" aria-pressed={activityOpen} className="activity-toggle"
             disabled={!busy && !progress.length && !doc.activity.length}
             onClick={() => update(id, prev => ({ ...prev, selection: null, showActivity: !activityOpen }))}>
             <Activity /><span>Activity</span>
@@ -345,7 +374,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
           />
         )}
         {activityOpen && <ActivityPanel doc={doc} title={title} results={results} waiting={waiting}
-          select={select} close={() => select(null)} />}
+          select={openActivityNode} close={closeActivity} />}
       </div>
     </div>
   )
@@ -353,14 +382,42 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
 
 const compact = matchMedia('(max-width: 1000px)')
 
+function focusCurrentCanvas() {
+  document.querySelector<HTMLElement>('.tabs [aria-selected=true], .no-tabs button')?.focus()
+}
+
+// Chromium can send Tab out of the document at either boundary. Include an expanded chat
+// and any visible dismissal button in the overlay's normal tab order.
+function wrapSidebarFocus(event: React.KeyboardEvent<HTMLElement>) {
+  const first = document.getElementById('hide-sidebar')
+  const controls = event.currentTarget.querySelectorAll<HTMLElement>(
+    '.sidebar-settings, .quick-chat:not([hidden]) :is(button, input, textarea, select, a[href], [tabindex]), .alert button',
+  )
+  const last = [...controls].findLast(el =>
+    el.tabIndex >= 0 && !el.matches(':disabled') && !el.closest('[inert]') && el.checkVisibility())
+  if (event.target !== (event.shiftKey ? first : last)) return
+  event.preventDefault()
+  const target = event.shiftKey ? last : first
+  target?.focus()
+}
+
 function App({ initial }: { initial: DesktopSession }) {
   const workspace = useWorkspace(initial)
   const { projects, documents, activeId, error, warn } = workspace
   const doc = documents.find(d => d.id === activeId)
   const project = projects.find(p => p.id === doc?.projectId)
   const viewports = useRef(new Map<string, Viewport>())
-  const [visible, setVisible] = useState(!compact.matches)
+  const [sidebar, setSidebar] = useState<'hidden' | 'docked' | 'overlay'>(compact.matches ? 'hidden' : 'docked')
+  const visible = sidebar !== 'hidden'
+  const overlay = sidebar === 'overlay'
   const chats = useChats(initial)
+  // Navigation can replace the focused button or temporarily disable it while choosing a folder.
+  const afterNavigation = useRef<() => void>(null)
+  useLayoutEffect(() => {
+    const focus = afterNavigation.current
+    afterNavigation.current = null
+    focus?.()
+  })
 
   // Release events queued since the snapshot only after both sets of listeners mount.
   useEffect(() => {
@@ -368,33 +425,61 @@ function App({ initial }: { initial: DesktopSession }) {
   }, [warn])
 
   useEffect(() => {
-    const adapt = () => setVisible(!compact.matches)
+    function adapt() {
+      if (compact.matches && document.activeElement?.closest('.sidebar, .quick-chat')) {
+        afterNavigation.current = () => document.getElementById('show-sidebar')?.focus()
+      } else if (!compact.matches && document.activeElement?.id === 'show-sidebar') {
+        afterNavigation.current = () => document.getElementById('hide-sidebar')?.focus()
+      }
+      setSidebar(compact.matches ? 'hidden' : 'docked')
+    }
     compact.addEventListener('change', adapt)
     return () => compact.removeEventListener('change', adapt)
   }, [])
 
-  const hideOverlay = () => { if (compact.matches) setVisible(false) }
+  function toggle() {
+    setSidebar(visible ? 'hidden' : compact.matches ? 'overlay' : 'docked')
+    afterNavigation.current = () => document.getElementById(visible ? 'show-sidebar' : 'hide-sidebar')?.focus()
+  }
+  function hideOverlay(target?: 'inspector') {
+    if (!overlay) return
+    setSidebar('hidden')
+    afterNavigation.current = target === 'inspector' ? focusInspector : focusCurrentCanvas
+  }
   function activate(id: string) {
     workspace.interact(id)
     workspace.open(id)
     hideOverlay()
   }
   async function choose(id?: string) {
-    if (await workspace.choose(id)) hideOverlay()
+    const opener = document.activeElement
+    if (await workspace.choose(id)) {
+      hideOverlay()
+      afterNavigation.current = focusCurrentCanvas
+    } else if (opener instanceof HTMLElement) {
+      afterNavigation.current = () => { if (document.activeElement === document.body) opener.focus() }
+    }
   }
-  const navigation = { workspace, visible, activate, choose, toggle: () => setVisible(prev => !prev) }
+  function closeTab(id: string) {
+    workspace.close(id)
+    afterNavigation.current = focusCurrentCanvas
+  }
+  const navigation = { workspace, visible, activate, choose, toggle, chats }
 
   const workbench = (
     <main className="workbench" onKeyDown={event => {
-      if (event.key === 'Escape' && compact.matches && visible) {
+      if (event.key === 'Tab' && overlay && !event.defaultPrevented && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        wrapSidebarFocus(event)
+      }
+      if (event.key === 'Escape' && overlay && !event.defaultPrevented) {
         event.preventDefault()
-        setVisible(false)
+        toggle()
       }
       if (event.target instanceof Element && event.target.closest('.quick-chat, .chat-entry')) event.stopPropagation()
     }}>
-      <Sidebar {...navigation} chats={chats} hideOverlay={hideOverlay} />
-      <div className="work-area">
-        <Tabs {...navigation} chats={chats} />
+      <Sidebar {...navigation} hideOverlay={hideOverlay} />
+      <div className="work-area" inert={overlay}>
+        <Tabs {...navigation} closeTab={closeTab} />
         {doc && project ? (
           <ReactFlowProvider key={doc.id}>
             <Editor workspace={workspace} doc={doc} project={project}

@@ -21,3 +21,4 @@
 .app-restart-control[data-state=possible], .app-restart-control[data-state=pending] { color: var(--amber); }
 .app-restart-control[data-state=requested] { color: var(--accent); }
 .app-restart-control[data-state=consumed] { color: var(--green); }
+.app-restart-control[data-state=failed] { color: var(--red); }

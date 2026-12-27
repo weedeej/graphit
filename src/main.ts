@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { applyChatProgress, chatInstruction, type DesktopSession, type LiveChat } from './background'
+import { applyChatProgress, chatInstruction, chatRestartPending, type DesktopSession, type LiveChat } from './background'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
 import { adoptExperiments, compareExperiments } from './comparison'
@@ -311,6 +311,9 @@ function startDesktop() {
   }
   const steers = new Map<string, { target: SteerTarget; deliver: (draft: Draft) => Promise<void> }>()
   type ChatRestart = { node: Step; steering?: RestartSteering; pending?: AppRestartSignal }
+  function publishChatRestart({ node, steering, pending }: ChatRestart) {
+    chatProgress(node.id, { kind: 'app-restart', restart: { steering: steering?.state, pending: !!pending } })
+  }
   function liveTurn(projectId: string, target: SteerTarget, mentions: Mention[], chat?: ChatRestart) {
     const source = 'canvasId' in target ? target : undefined
     const turn: Live = {
@@ -356,6 +359,7 @@ function startDesktop() {
           if (update && chat) {
             chat.steering = update
             chat.pending = undefined
+            publishChatRestart(chat)
           }
           try {
             logSteer(target, draft.text)
@@ -570,7 +574,6 @@ function startDesktop() {
     transcript: LiveChat
     reviews: Map<string, GitReviewState>
     active?: ChatSession
-    restartPending?: boolean
   }
   const chats = new Map<string, Chat>()
   let chatTurns = 0
@@ -705,7 +708,7 @@ function startDesktop() {
   function closeChat(id: string) {
     closeAfterBranch.delete(id)
     const chat = chats.get(id)
-    if (chat?.restartPending) closedChatRestart = true
+    if (chatRestartPending(chat?.transcript.turns.at(-1))) closedChatRestart = true
     chat?.active?.controller.abort()
     chats.delete(id)
     pinSources.closeChat(id)
@@ -756,8 +759,6 @@ function startDesktop() {
     let chat = state.active
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
     const turn = pinSources.beginTurn(chatId, store.project(projectId).id)
-    // A new turn supersedes this chat's earlier request, including a withdrawal.
-    state.restartPending = false
     const { transcript } = state
     Object.assign(transcript, { settings, defaults, writeScope, manual: preferences === undefined })
     // Keep the original ranges and detached mentions for the reconnecting editor.
@@ -822,6 +823,7 @@ function startDesktop() {
             const intent = appRestartDirective(node, restart.steering)
             if (intent?.state !== (conditionMet ? 'conditional' : 'requested')) return false
             restart.pending = { state: 'pending', nodeId: node.id, attemptId, source: intent.source }
+            publishChatRestart(restart)
             return true
           },
         },
@@ -844,8 +846,6 @@ function startDesktop() {
       }
       chat.busy = false
       end('completed', reply)
-      // Keep the reply available until Close chat. No private chat data goes to disk.
-      state.restartPending = !!restart.pending
       return reply
     } catch (error) {
       controller.abort()
@@ -881,12 +881,16 @@ function startDesktop() {
         const token = store.prepareAppRestart(requests)
         if (!token) throw new Error('Graphit could not verify the restart checkpoint.')
         args.push(prefix + token)
-        for (const id of runs.keys()) send('build-decisions', store.canvas(id).run)
       }
       app.relaunch({ args })
+      for (const id of runs.keys()) send('build-decisions', store.canvas(id).run)
       app.quit()
     } catch (error) {
       try { store.cancelAppRestart() } catch (cleanupError) { console.error(cleanupError) }
+      for (const [id, run] of runs) {
+        try { sendBuildDecisions(store.failAppRestart(id, run.dispatchId), true) }
+        catch (saveError) { console.error(saveError) }
+      }
       if (!waiting.size) console.error(error)
       for (const entry of waiting.values()) entry.fail(error)
       waiting.clear()

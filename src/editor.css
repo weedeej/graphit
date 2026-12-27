@@ -335,11 +335,12 @@ button.run svg { width: 15px; }
 .task-activity > :first-child { margin-top: 0; }
 .task-activity > :last-child { margin-bottom: 0; }
 /* Reserve space for the feed above the result or independently scrolling form. */
-.task[data-detail=full]:not(.compact):has(> .task-activity + :is(.task-questions, .node-result-preview)) > p {
+.task[data-detail=full]:not(.compact):has(> .task-activity + .node-result-preview) > p {
   -webkit-line-clamp: 2;
 }
-.task:has(> .task-activity + .task-questions) { padding-bottom: 4px; }
-.task-activity:has(+ .task-questions) { flex: none; max-height: 2lh; }
+.task[data-detail=full]:has(> .task-questions) { --feed-gap: 4px; padding-block: 12px 6px; }
+.task[data-detail=full]:has(> .task-questions) > p { -webkit-line-clamp: 1; }
+.task-activity:has(+ .task-questions) { flex: none; max-height: 1lh; }
 .task-questions {
   margin-top: var(--feed-gap, 8px);
   background: var(--attention);
@@ -349,10 +350,18 @@ button.run svg { width: 15px; }
 .task-questions .codex-prompt { gap: 4px; padding: 4px 8px; border: 0; border-radius: 0; background: transparent; }
 .task-questions .codex-prompt h3 { color: var(--amber); line-height: 1.25; }
 .task-questions .codex-prompt + .codex-prompt { margin-top: 0; border-top: 1px solid var(--amber); }
+.task-questions .codex-prompt footer { padding-top: 4px; }
+/* Keep the send action beside the draft as it grows. Longer replies scroll inside the field. */
+.task-questions .answer-prompt .message-field:has(> textarea) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+}
+.task-questions .answer-prompt .message-field > textarea { max-height: 2lh; }
 .task.compact { --feed-gap: 4px; padding-block: 12px 6px; }
 .task.compact > .node-result-preview { margin-top: 0; }
 .task.compact:has(> .task-questions, > .node-result-preview) > p { -webkit-line-clamp: 1; }
-.task.compact .task-activity:has(+ .task-questions) { max-height: 1lh; }
 .status { width: 18px; height: 18px; flex: none; display: inline-grid; place-items: center; color: var(--outline); }
 .status.completed { background: var(--green); color: var(--panel); border-radius: 50%; }
 .status.completed svg { width: 13px; stroke-width: 3; }

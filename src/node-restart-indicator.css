@@ -32,6 +32,11 @@
   color: var(--green);
   border: 1px solid currentColor;
 }
+.node-restart-indicator[data-state=failed] {
+  background: var(--fail);
+  color: var(--red);
+  border: 1px solid currentColor;
+}
 
 /* Reserve a column for the monitor at small scales without covering the
    start label, the task status, or a neighbouring row. */

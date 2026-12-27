@@ -249,14 +249,32 @@ test('a newly opened Quick Chat blocks relaunch before its first message', async
 })
 
 test('a Quick Chat restart waits for Close chat and leaves no transcript on disk', async t => {
-  const { chat, invoke, relaunches, events, checkPrivate, quit } = await fixture(t)
+  const { chat, invoke, connect, relaunches, events, checkPrivate, quit } = await fixture(t)
   assert.equal(await chat('Private request', true), 'Private reply')
+  assert.equal((await connect()).live.chats[0].turns[0].restart.pending, true)
   assert.deepEqual(events(), ['chat', 'accepted'])
   assert.deepEqual(relaunches, [])
   checkPrivate()
   await invoke('close-chat', 'chat')
   assert.equal(relaunches.length, 1)
   assert.equal(quit.mock.callCount(), 1)
+  checkPrivate()
+})
+
+test('a confirmed Quick Chat withdrawal remains visible on reconnect and prevents relaunch', async t => {
+  const { chat, invoke, connect, events, workspace, relaunches, checkPrivate } = await fixture(t)
+  const request = chat('Private repeat', true)
+  await waitForWorker(t, () => assert.deepEqual(events(), ['chat', 'accepted']))
+  const { live } = await connect()
+  assert.equal(live.chats[0].turns[0].restart.pending, true)
+  await invoke('steer', live.steers[0].steerId, 'Do not restart Graphit.', [])
+  const withdrawn = (await connect()).live.chats[0]
+  assert.deepEqual(withdrawn.turns[0].restart, { steering: 'cancelled', pending: false })
+  assert.equal(withdrawn.submitted.restartApp, true)
+  writeFileSync(join(workspace, 'finish'), '')
+  await request
+  await invoke('close-chat', 'chat')
+  assert.deepEqual(relaunches, [])
   checkPrivate()
 })
 
@@ -352,5 +370,8 @@ test('a failed relaunch leaves the desktop open for manual Resume without replay
   app.relaunch = () => { throw new Error('Could not start replacement') }
   await assert.rejects(invoke('run', graph(), id, 'run'), /Could not start replacement/)
   assert.deepEqual(events(), ['restart', 'accepted'])
+  const [record] = (await invoke('load')).canvases.find(canvas => canvas.id === id).run.appRestarts
+  assert.equal(record.state, 'consumed')
+  assert.equal(record.relaunchFailed, true)
   await resumeAfterFailure(t, desktop)
 })

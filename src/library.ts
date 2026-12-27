@@ -692,6 +692,18 @@ export class LibraryStore {
     rmSync(this.appRestartPath, { force: true })
   }
 
+  failAppRestart(id: string, dispatchId: string) {
+    const canvas = this.canvas(id)
+    const { run } = canvas
+    if (run?.dispatchId !== dispatchId || !run.appRestarts?.some(record =>
+      record.dispatchId === dispatchId && record.state === 'consumed')) return
+    const appRestarts = run.appRestarts.map(record => record.dispatchId === dispatchId && record.state === 'consumed'
+      ? { ...record, relaunchFailed: true as const } : record)
+    const updated = { ...run, appRestarts }
+    this.write({ ...canvas, run: updated }, canvas)
+    return updated
+  }
+
   takeAppRestart(token?: string): CanvasDoc[] {
     let markers: unknown
     try {

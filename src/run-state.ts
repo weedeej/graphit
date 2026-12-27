@@ -30,6 +30,8 @@ export type AppRestartRequest = {
 type AppRestart = AppRestartRequest & {
   state: 'pending' | 'consumed'
   source: AppRestartSignal['source']
+  // A failed relaunch still spends the authorization. Resume must not retry it.
+  relaunchFailed?: true
 }
 
 type RunNode = {
@@ -129,7 +131,9 @@ function validAppRestarts(run: RunState) {
   if (appRestarts === undefined) return true
   if (!Array.isArray(appRestarts) || new Set(appRestarts.map(r => r?.nodeId)).size !== appRestarts.length) return false
   return appRestarts.every(record => {
-    if (!record || Object.keys(record).length !== 7 || record.canvasId !== run.canvasId || record.runId !== run.id ||
+    if (!record || Object.keys(record).filter(key => key !== 'relaunchFailed').length !== 7 ||
+      ('relaunchFailed' in record && (record.relaunchFailed !== true || record.state !== 'consumed')) ||
+      record.canvasId !== run.canvasId || record.runId !== run.id ||
       typeof record.dispatchId !== 'string' || !record.dispatchId || !record.source) return false
     const node = run.nodes.find(node => node.nodeId === record.nodeId)
     const task = run.graph.nodes.find(n => n.id === record.nodeId)
@@ -298,7 +302,7 @@ export function canRelaunchApp(doc: CanvasDoc) {
   if (!requests?.length || !requests.every(record => {
     const node = scheduled.find(node => node.nodeId === record.nodeId)
     const attempt = attempts.get(record.attemptId)
-    return record.state === 'consumed' && node?.attemptIds.at(-1) === record.attemptId &&
+    return record.state === 'consumed' && !record.relaunchFailed && node?.attemptIds.at(-1) === record.attemptId &&
       attempt?.nodeId === record.nodeId && attempt.status === 'completed'
   })) return false
 

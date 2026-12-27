@@ -7,7 +7,10 @@ import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { AgentReply } from './agent-reply'
 import { appRestartAfterEdit, setAppRestart } from './app-restart'
 import { AppRestartControl } from './app-restart-control'
-import { applyChatProgress, chatInstruction, type ChatTurn, type DesktopSession, type LiveChat } from './background'
+import { appRestartLabel } from './app-restart-view'
+import {
+  applyChatProgress, chatInstruction, chatRestartPending, type ChatTurn, type DesktopSession, type LiveChat,
+} from './background'
 import { Status, waitingLabel } from './canvas'
 import { useCanvasMenu } from './canvas-menu'
 import type { Draft } from './canvas-mentions'
@@ -21,6 +24,7 @@ import {
   chatSelection, chooseModel, inheritedSelection, isAutomaticSelection, lastModelSettings, settingsForStep, taskPreferences,
 } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
+import { RestartBadge } from './node-restart-indicator'
 import { PinResultButton, ProjectPinsButton } from './pin-editor'
 import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
@@ -55,13 +59,8 @@ type NavigationProps = {
 
 function SidebarToggle({ visible, toggle, waiting }: Pick<NavigationProps, 'visible' | 'toggle'> & { waiting?: boolean }) {
   const label = visible ? 'Hide sidebar' : 'Show sidebar'
-  function change() {
-    toggle()
-    // Show sidebar unmounts. Keep the next keypress inside the workbench.
-    if (!visible) queueMicrotask(() => document.getElementById('hide-sidebar')?.focus({ preventScroll: true }))
-  }
-  return <button id={visible ? 'hide-sidebar' : undefined} title={label} aria-label={label}
-    aria-description={waiting ? waitingLabel : undefined} className={waiting ? 'waiting' : undefined} onClick={change}>
+  return <button id={visible ? 'hide-sidebar' : 'show-sidebar'} title={label} aria-label={label}
+    aria-description={waiting ? waitingLabel : undefined} className={waiting ? 'waiting' : undefined} onClick={toggle}>
     {visible ? <PanelLeftClose /> : <PanelLeft />}
   </button>
 }
@@ -148,6 +147,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
+  const restartOnClose = chatRestartPending(current)
   const restartStep = waiting && submitted
     ? chatInstruction(submitted.draft, submitted.restartApp)
     : chatInstruction(composer, restartApp)
@@ -281,6 +281,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
 
   return (
     <section ref={panel} id={'quick-chat-' + id} className="quick-chat" aria-label={'Quick Chat for ' + label} hidden={!visible}>
+      {restartOnClose && <RestartBadge state="pending" />}
       <div className="inspector-head">
         {prompts.length ? <Status waiting /> : <MessageCircleMore />}
         <h2 title={project.folder}>{label}</h2>
@@ -294,7 +295,8 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
         {visible && <ModelSettingsButton projectId={project.id} value={selection.modelSettings}
           onChange={value => setSelection(chooseModel(selection, value))} disabled={waiting} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
-        <button title="Close chat" aria-label="Close chat" disabled={closing} onClick={close}><X /></button>
+        <button title="Close chat" aria-label="Close chat" aria-description={restartOnClose ? appRestartLabel.pending : undefined}
+          disabled={closing} onClick={close}><X /></button>
       </div>
       <ActivityFeed activity={current?.activity ?? noActivity} className="chat-messages activity-feed"
         role="log" aria-label="Activity" tabIndex={0}
@@ -347,13 +349,13 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
           }}
           send={waiting ? undefined : send} steerId={steerId} />
       )}
-      <AppRestartControl step={restartStep} disabled={waiting}
+      <AppRestartControl step={restartStep} chat={waiting ? current.restart : undefined} disabled={waiting}
         onChange={checked => setRestartApp(setAppRestart(restartStep, checked).restartApp)} />
     </section>
   )
 }
 
-type SidebarProps = NavigationProps & { chats: ReturnType<typeof useChats>; hideOverlay: () => void }
+type SidebarProps = NavigationProps & { chats: ReturnType<typeof useChats>; hideOverlay: (target?: 'inspector') => void }
 
 const noActivity: ChatTurn['activity'] = []
 const noPrompts: Workspace['prompts'] = []
@@ -454,7 +456,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
           select={active ? nodeId => {
             workspace.interact(doc.id)
             workspace.update(doc.id, prev => ({ ...prev, selection: nodeId, showActivity: false }))
-            hideOverlay()
+            hideOverlay('inspector')
           } : undefined} />
       </div>
     )
@@ -468,7 +470,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
           <img className="brand-mark" src="./icon.svg" width="36" height="36" alt="" />
           Graphit
           <div className="spacer" />
-          <SidebarToggle visible={visible} toggle={toggle} />
+          <SidebarToggle visible toggle={toggle} />
         </div>
         <button className="new-project" onClick={() => choose()} disabled={choosing}>
           <FolderPlus /> New Project
@@ -501,7 +503,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
                     <span>{label}</span>
                   </button>
                   <ProjectPinsButton projectId={id} title={'Project pins for ' + label} canvases={canvases} />
-                  <button title="Quick Chat" aria-label={'Quick Chat for ' + label}
+                  <button id={'project-chat-' + id} title="Quick Chat" aria-label={'Quick Chat for ' + label}
                     aria-description={chatWaiting ? waitingLabel : undefined}
                     aria-pressed={!!chat}
                     onClick={() => {
@@ -566,19 +568,28 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
           chats.expand(undefined)
           hideOverlay()
         }}
-        close={() => chats.close(chat.id)} workspace={workspace} />)}
+        close={() => {
+          chats.close(chat.id)
+          // Closing waits for the desktop. Don't move focus if the user has already moved on.
+          const active = document.activeElement
+          if (active === document.body || document.getElementById('quick-chat-' + chat.id)?.contains(active)) {
+            document.getElementById('project-chat-' + chat.project.id)?.focus()
+          }
+        }} workspace={workspace} />)}
     </>
   )
 }
 
-export function Tabs({ workspace, visible, toggle, activate, choose, chats }: Omit<SidebarProps, 'hideOverlay'>) {
+type TabsProps = Omit<SidebarProps, 'hideOverlay'> & { closeTab: (id: string) => void }
+
+export function Tabs({ workspace, visible, toggle, activate, choose, chats, closeTab }: TabsProps) {
   const { openSettings, dialog } = useSettings(workspace)
   const { trigger, menu } = useCanvasMenu(workspace)
   const { tabs, documents, activeId, choosing, close } = workspace
   const current = documents.find(doc => doc.id === activeId)
   const list = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    list.current?.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  useLayoutEffect(() => {
+    list.current?.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [activeId, visible])
   return (
     <div className="tabs-row">
@@ -595,6 +606,9 @@ export function Tabs({ workspace, visible, toggle, activate, choose, chats }: Om
           const folder = workspace.projects.find(p => p.id === doc.projectId)!.folder
           return (
             <div key={id} className={'tab' + (id === activeId ? ' active' : '')}
+              onFocus={event => {
+                if (event.target.matches(':focus-visible')) event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+              }}
               onAuxClick={event => { if (event.button === 1) close(id) }}>
               <button
                 role="tab" aria-selected={id === activeId} aria-label={name} title={name + '\n' + folder}
@@ -616,7 +630,7 @@ export function Tabs({ workspace, visible, toggle, activate, choose, chats }: Om
                 <CanvasIcon doc={doc} waiting={waiting} /><span>{name}</span>
                 {pending && <span className="pending-badge">Pending</span>}
               </button>
-              <button className="close-tab" aria-label={'Close ' + name} title="Close tab" onClick={() => close(id)}>
+              <button className="close-tab" aria-label={'Close ' + name} title="Close tab" onClick={() => closeTab(id)}>
                 <X />
               </button>
             </div>

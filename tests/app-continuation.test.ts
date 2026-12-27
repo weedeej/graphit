@@ -240,6 +240,25 @@ for (const kind of ['node', 'handoff'] as const) {
   })
 }
 
+test('a failed desktop relaunch survives reopen without repeating the request on Resume', t => {
+  const { store, id, open } = setup(t)
+  const request = begin(store, id)
+  finish(store, request)
+  const token = prepare(store, request)
+  store.cancelAppRestart()
+  store.failAppRestart(id, request.dispatchId)
+
+  const restored = open()
+  assert.deepEqual(restored.takeAppRestart(token), [])
+  const target = restored.canvas(id)
+  assert.equal(canContinueAppRestart(target), false)
+  assert.equal(target.run?.appRestarts?.[0].relaunchFailed, true)
+  restored.begin(id, 'resume')
+  assert.equal(appRestartAvailable(target.run!, request.nodeId), false)
+  assert.equal(target.run?.appRestarts?.[0].relaunchFailed, true)
+  assert.deepEqual(target.progress, [files, review])
+})
+
 for (const reason of ['ordinary launch', 'wrong token', 'cancelled relaunch', 'missing folder'] as const) {
   test(reason + ' cannot replay an authorization and keeps the checkpoint for manual Resume', t => {
     const { store, id, open, folder } = setup(t)

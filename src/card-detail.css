@@ -41,3 +41,31 @@
   width: 1em;
   height: 1em;
 }
+
+/* Keep the original forms mounted while the overview shows just the question.
+   The whole amber strip is a target for returning to the inline form. */
+.task[data-detail=overview]:has(> .task-questions) .task-title { --title-lines: 1; }
+.task[data-detail=overview] .task-questions {
+  position: relative;
+  overflow: clip;
+  color: var(--amber);
+}
+.task[data-detail=overview] .task-questions .codex-prompt + .codex-prompt,
+.task[data-detail=overview] .task-questions .codex-prompt > :not(h3) { display: none; }
+.task[data-detail=overview] .task-questions .codex-prompt h3 {
+  padding-right: 30px;
+  font-size: 24px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.task-questions .reveal-questions {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  justify-content: flex-end;
+}
+.task-questions .reveal-questions .lucide { width: 24px; height: 24px; }
+.task-questions .reveal-questions:hover:not(:disabled) { background: var(--halo); }
+.task-questions .reveal-questions:focus-visible { outline-offset: -2px; }

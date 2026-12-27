@@ -234,3 +234,55 @@ test('Quick Chat keeps the restart choice with its draft and clears it after sen
   await page.evaluate(() => window.reply('Cancelled.'))
   await chat.getByText('Cancelled.', { exact: true }).waitFor()
 })
+
+test('Quick Chat reflects confirmed restart steering and keeps the pending reply separate from the next draft', async t => {
+  const { page, button } = await editor(t)
+  await page.evaluate(() => {
+    window.graphit.onChatProgress = callback => { window.receive = callback; return () => {} }
+    window.graphit.sendChat = id => new Promise(resolve => {
+      window.restart = (steering, pending) => window.receive({ kind: 'app-restart', restart: { steering, pending } }, id)
+      window.reply = resolve
+    })
+  })
+  const name = 'Quick Chat for Example'
+  const chat = page.getByRole('region', { name })
+  const input = chat.getByRole('textbox', { name: 'Message' })
+  const checkbox = restart(chat)
+  const badge = chat.getByRole('img', { name: 'Graphit restart pending' })
+  const close = button('Close chat')
+  await button(name).click()
+  async function send(text) {
+    await input.fill(text)
+    await input.press('Enter')
+    await chat.getByRole('status', { name: 'Waiting for reply' }).waitFor()
+    assert.ok(await checkbox.isDisabled())
+    assert.equal(await badge.count(), 0)
+  }
+  async function update(steering, pending, checked, description) {
+    await page.evaluate(([state, ready]) => window.restart(state, ready), [steering, pending])
+    await t.waitFor(async () => assert.equal(await checkbox.getAttribute('aria-description'), description))
+    assert.equal(await checkbox.isChecked(), checked)
+  }
+  await send(ordinary)
+  assert.equal(await checkbox.isChecked(), false)
+  await update('requested', false, true, 'Graphit restart requested')
+  await update('requested', true, true, 'Graphit restart pending')
+  await page.evaluate(() => window.reply('Reviewed.'))
+  await badge.waitFor()
+  assert.ok(await checkbox.isEnabled())
+  assert.equal(await checkbox.isChecked(), false)
+  assert.equal(await close.getAttribute('aria-description'), 'Graphit restart pending')
+  await button('Minimize chat').click()
+  await button(name).click()
+  await badge.waitFor()
+  assert.equal(await badge.innerText(), 'Restart pending')
+
+  await send(request)
+  assert.equal(await close.getAttribute('aria-description'), null)
+  await update(undefined, true, true, 'Graphit restart pending')
+  await update('cancelled', false, false, null)
+  await page.evaluate(() => window.reply('Cancelled.'))
+  await chat.getByText('Cancelled.', { exact: true }).waitFor()
+  assert.equal(await badge.count(), 0)
+  assert.equal(await close.getAttribute('aria-description'), null)
+})

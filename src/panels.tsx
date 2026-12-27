@@ -239,7 +239,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       <aside className="node-inspector live" aria-label="Node">
         <div className="inspector-head">
           <span className="inspector-icon" aria-hidden="true"><Icon /></span>
-          <h2 aria-label={name}><textarea aria-label="Title" readOnly rows={1} value={name} /></h2>
+          <h2 tabIndex={-1} aria-label={name}><textarea aria-label="Title" readOnly rows={1} value={name} /></h2>
           {!!(evidence || node.needs?.length || review || retry || start) && (
             <InspectorPopover label="More" icon={<Ellipsis />} className="inspector-details">
               {details}
@@ -271,7 +271,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
   return (
     <aside className="node-inspector" aria-label="Node">
       <div className="inspector-head">
-        {node.additionOf ? <h2 className="output">{node.title}</h2> : <h2>Node</h2>}
+        <h2 tabIndex={-1} className={node.additionOf ? 'output' : undefined}>{node.additionOf ? node.title : 'Node'}</h2>
         {tools}
         <Close onClick={close} />
       </div>
@@ -279,8 +279,11 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       {!node.additionOf && details}
       {event && (
         <section aria-live="polite">
-          <h3><Status event={event} waiting={!!questions} />{questions ? waitingLabel : event.status === 'failed' ? 'Error'
-            : event.status === 'running' ? 'Running' : event.status === 'stopped' ? 'Stopped' : 'Output'}</h3>
+          <h3>
+            <Status event={event} waiting={!!questions} decorative={event.status === 'stopped'} />
+            {questions ? waitingLabel : event.status === 'failed' ? 'Error'
+              : event.status === 'running' ? 'Running' : event.status === 'stopped' ? 'Stopped' : 'Output'}
+          </h3>
           {event.status !== 'running' && event.composer?.error && (
             <div className="output composer-error" role="alert">{event.composer.error}{'\n'}{event.composer.text}</div>
           )}

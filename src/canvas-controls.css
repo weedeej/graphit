@@ -46,6 +46,21 @@
 }
 .canvas > .toolbar .add:hover:not(:disabled) { background: var(--wash); }
 .canvas > .toolbar .add .lucide { width: 16px; height: 16px; stroke-width: 2.2; }
+.canvas[data-side-map] > :is(.zoom, .toolbar) { bottom: 12px; }
+
+/* Leave the canvas controls accessible beside a docked sidebar. On wider
+   desktops reserve space for Chat alongside the graph and the inspector. */
+@media (width > 1000px) {
+  .workbench .quick-chat:not([hidden]) {
+    bottom: calc(12px + 74px);
+    max-height: calc(100vh - var(--tabs-height) - var(--header-height) - 24px - 74px);
+  }
+}
+/* Sidebar, Chat with its gutters, full-size card, and live inspector. */
+@media (width >= calc(320px + 448px + 300px + 424px)) {
+  .workbench .quick-chat:not([hidden]) { bottom: 12px; max-height: none; }
+  .workbench:has(.quick-chat:not([hidden])) .canvas { margin-inline-start: 448px; }
+}
 
 /* Keep the two groups separate when there isn't room for a centered toolbar
    with a Group button. The map moves up at the same point in mapPosition. */

@@ -6,7 +6,7 @@ import {
 } from '@xyflow/react'
 import {
   Check, Circle, CircleAlert, CircleQuestionMark, CircleStop, LoaderCircle, Maximize, Minus,
-  Network, NotepadText, PanelTop, Play, Plus, Redo2, Undo2, Unlink2,
+  Network, NotepadText, PanelTop, Play, Plus, Redo2, Undo2, Unlink2, ZoomIn,
 } from 'lucide-react'
 import type { Activity, Edge, Graph, Progress, Step } from './shared'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
@@ -31,6 +31,7 @@ import type { RunState } from './run-state'
 
 const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
 const toolbarClearance = 74
+const compactClearance = 61
 const minZoom = 0.1
 const cardGap = 16
 const stackSpacing = height + 36
@@ -42,12 +43,14 @@ const symbols = {
   running: LoaderCircle, waiting: CircleQuestionMark, completed: Check, failed: CircleAlert, stopped: CircleStop, rejected: CircleAlert,
 }
 
-export function Status({ event, rejected, waiting }: { event?: Progress; rejected?: boolean; waiting?: boolean }) {
+export function Status({ event, rejected, waiting, decorative }: {
+  event?: Progress; rejected?: boolean; waiting?: boolean; decorative?: boolean
+}) {
   const status = rejected ? 'rejected' : waiting ? 'waiting' : event?.status
   const Icon = status ? symbols[status] : Circle
   const label = status ? labels[status] : 'Ready'
   return (
-    <span className={'status ' + (status ?? '')} title={label} aria-label={label}>
+    <span className={'status ' + (status ?? '')} title={label} aria-label={label} aria-hidden={decorative}>
       <Icon size={17} strokeWidth={status === 'completed' ? 3 : 2} />
     </span>
   )
@@ -59,6 +62,7 @@ type TaskNode = Node<{
   step: Step; start: boolean; number?: number; blockedReason?: string; event?: Progress; waiting: boolean; dismiss?: () => void
   activity?: readonly Activity[]
   questions?: ReactNode
+  revealQuestions?: () => void
   maxHeight?: number
 }, 'task'>
 
@@ -86,8 +90,10 @@ const TaskActivity = memo(function TaskActivity({ activity, active, title }: {
   )
 })
 
-function Task({ data: { projectId, step, start, number, blockedReason, event, waiting, dismiss, activity, questions, maxHeight, restart }, isConnectable }: NodeProps<TaskNode>) {
+function Task({ data: { projectId, step, start, number, blockedReason, event, waiting, dismiss, activity, questions, revealQuestions, maxHeight, restart }, isConnectable }: NodeProps<TaskNode>) {
   const detail = useStore(selectCardDetail)
+  const overview = detail === 'overview'
+  const form = useRef<HTMLDivElement>(null)
   const addition = !!step.additionOf
   const title = taskTitle(step, start)
   const disconnected = !addition && !step.rejected && number === undefined
@@ -125,9 +131,14 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
       )}
       <NodeResultPreview projectId={projectId} event={event} />
       {questions && (
-        <div className="task-questions nowheel nodrag nopan nokey" tabIndex={0}
+        <div ref={form} className="task-questions nowheel nodrag nopan nokey" tabIndex={overview ? -1 : 0}
           onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
           {questions}
+          {overview && <button type="button" className="reveal-questions" aria-label="Zoom to answer"
+            onClick={() => {
+              revealQuestions?.()
+              form.current?.focus({ preventScroll: true })
+            }}><ZoomIn /></button>}
         </div>
       )}
       {!addition && <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />}
@@ -191,13 +202,13 @@ type Props = {
   fitRequest?: number
 }
 
-function ZoomControls({ onAdjust, onFit }: { onAdjust: () => void; onFit: () => void }) {
+function ZoomControls({ onAdjust, onFit, onActualSize }: { onAdjust: () => void; onFit: () => void; onActualSize?: () => void }) {
   const { zoomIn, zoomOut, zoomTo } = useReactFlow()
   const { zoom } = useViewport()
   return (
     <div className="zoom" onClickCapture={onAdjust}>
       <button title="Zoom out" aria-label="Zoom out" onClick={() => zoomOut()}><Minus /></button>
-      <button title="Actual size" className="percentage" onClick={() => zoomTo(1)}>{Math.round(zoom * 100)}%</button>
+      <button title="Actual size" className="percentage" onClick={onActualSize ?? (() => zoomTo(1))}>{Math.round(zoom * 100)}%</button>
       <button title="Zoom in" aria-label="Zoom in" onClick={() => zoomIn()}><Plus /></button>
       <i />
       <button title="Fit graph" aria-label="Fit graph" onClick={onFit}><Maximize /></button>
@@ -243,6 +254,27 @@ export function Canvas({ projectId, graph, run, buildDecisions, events, liveActi
   }, (a, b) => a.size === b.size && [...a].every(([id, value]) => b.has(id) && b.get(id) === value))
   const fullDetail = useStore(state => selectCardDetail(state) === 'full')
   const fullHeights = useRef(cardHeights)
+  // At minimum height there's room for the form above the toolbar, but
+  // not for a map above the form. Keep the map beside it instead.
+  const mapSize = miniMapSize(panelWidth, panelHeight)
+  const short = panelHeight < rowSpacing - cardGap + toolbarClearance + mapSize.margin + mapSize.height
+  const sideMap = short && questions && dynamicCards.some(step => waiting(step.id)) ? {
+    position: 'top-right' as const,
+    maxWidth: Math.max(0, panelWidth - width - 2 * mapSize.margin - cardGap),
+  } : undefined
+  const answerWidth = sideMap ? panelWidth - Math.min(mapSize.width, sideMap.maxWidth) - mapSize.margin : panelWidth
+  const clearance = sideMap ? compactClearance : toolbarClearance
+  function revealQuestions(step: Step, maxHeight: number) {
+    adjust()
+    // Keep an open inspector on the requested sibling. Otherwise the selected
+    // card's new height would pan back to it when full detail returns.
+    if (selectedId && selectedId !== step.id) select(step.id)
+    void flow.setViewport({
+      x: Math.round((answerWidth - width) / 2 - step.x),
+      y: Math.round((panelHeight - clearance - maxHeight) / 2 - step.y),
+      zoom: 1,
+    })
+  }
   function description(step: Step) {
     const restart = restarts.get(step.id)
     const status = waiting(step.id) ? waitingLabel : step.pending ? 'Pending' : step.rejected ? 'Rejected' : undefined
@@ -294,8 +326,13 @@ export function Canvas({ projectId, graph, run, buildDecisions, events, liveActi
   const obstacles = [...graph.nodes, ...frames.map(node => ({ ...node.position, width: node.width }))]
   const flowNodes = groups.nodes.map(node => {
     if (node.type !== 'task' || !cardHeights.has(node.id)) return node
-    return { ...node, data: { ...node.data, maxHeight: cardHeightLimit(node.data.step, obstacles) } }
+    const maxHeight = cardHeightLimit(node.data.step, obstacles)
+    return { ...node, data: { ...node.data, maxHeight,
+      revealQuestions: node.data.questions ? () => revealQuestions(node.data.step, maxHeight) : undefined,
+    } }
   })
+  const selected = flowNodes.find(node => node.id === visibleSelection)
+  const revealSelected = selected?.type === 'task' ? selected.data.revealQuestions : undefined
 
   // Read the full box because React Flow can omit selection changes for repeated marquees.
   const marquee = useStore(({ userSelectionActive, userSelectionRect: box, transform }) => {
@@ -321,7 +358,8 @@ export function Canvas({ projectId, graph, run, buildDecisions, events, liveActi
 
   // React Flow measures the canvas again when a panel opens or the window resizes.
   // Changes to the viewport itself must not trigger another fit.
-  const measure = { panelWidth, panelHeight, fitRequest, fitCount, additionCount, visibleSelection }
+  const answerHeight = revealSelected && fullDetail ? selected?.measured?.height : undefined
+  const measure = { panelWidth, panelHeight, fitRequest, fitCount, additionCount, visibleSelection, answerHeight, answerWidth }
   const lastMeasure = useRef<typeof measure | null>(null)
   useLayoutEffect(() => {
     if (!flow.viewportInitialized || !panelWidth || !panelHeight) return
@@ -350,7 +388,8 @@ export function Canvas({ projectId, graph, run, buildDecisions, events, liveActi
       void flow.setViewport(view)
       return
     }
-    if (!resized && last?.visibleSelection === visibleSelection) return
+    const promptChanged = (answerHeight && last?.answerHeight !== answerHeight) || (sideMap && last?.answerWidth !== answerWidth)
+    if (!resized && !promptChanged && last?.visibleSelection === visibleSelection) return
     if (!visibleSelection) {
       if (previousView.current) void flow.setViewport(previousView.current)
       previousView.current = null
@@ -366,13 +405,16 @@ export function Canvas({ projectId, graph, run, buildDecisions, events, liveActi
       return Math.max(28 - start, Math.min(0, space - 28 - start - size))
     }
     const left = view.x + node.position.x * view.zoom
-    const x = nudge(left, width * view.zoom, panelWidth)
+    // Siblings in the same column share the map gutter even when the
+    // selected one is still running and the question is partly offscreen.
+    const besideMap = sideMap && fullDetail
+    const x = nudge(left, width * view.zoom, besideMap ? answerWidth : panelWidth)
     const map = miniMapSize(panelWidth, panelHeight, mapPlacement?.maxWidth)
     const mapCorner = mapPosition(panelWidth, mapPlacement)
     const nearMap = mapCorner === 'top-left' ? left + x < map.width + map.margin
       : left + x + width * view.zoom > panelWidth - map.width - map.margin
-    const top = nearMap && mapCorner !== 'bottom-right' ? map.height + map.margin : 0
-    const bottom = nearMap && mapCorner === 'bottom-right' ? Math.max(toolbarClearance, map.height + map.margin) : toolbarClearance
+    const top = !besideMap && nearMap && mapCorner !== 'bottom-right' ? map.height + map.margin : 0
+    const bottom = besideMap ? clearance : nearMap && mapCorner === 'bottom-right' ? Math.max(toolbarClearance, map.height + map.margin) : toolbarClearance
     const y = nudge(view.y + node.position.y * view.zoom - top, (node.measured?.height ?? height) * view.zoom, panelHeight - bottom - top)
     if (x || y) {
       previousView.current ??= view
@@ -423,7 +465,7 @@ export function Canvas({ projectId, graph, run, buildDecisions, events, liveActi
   }
 
   return (
-    <div className="canvas" ref={frame} onKeyDown={event => {
+    <div className="canvas" data-side-map={sideMap && fullDetail || undefined} ref={frame} onKeyDown={event => {
       // React Flow's keyboard selection alone does not open the inspector.
       if (!(event.target instanceof HTMLElement) || !event.target.matches('.react-flow__node:has(> .task)')) return
       if ((event.key === 'Enter' && !event.target.matches(':has(.task.addition)')) ||
@@ -475,9 +517,9 @@ export function Canvas({ projectId, graph, run, buildDecisions, events, liveActi
         connectionLineStyle={{ stroke: 'var(--focus)', strokeWidth: 2 }}
       >
         <Background gap={20} size={1.15} color="var(--dot)" />
-        <CanvasMiniMap onAdjust={adjust} placement={mapPlacement} />
+        <CanvasMiniMap onAdjust={adjust} placement={fullDetail && sideMap || mapPlacement} />
       </ReactFlow>
-      <ZoomControls onAdjust={adjust} onFit={() => setFitCount(n => n + 1)} />
+      <ZoomControls onAdjust={adjust} onActualSize={revealSelected} onFit={() => setFitCount(n => n + 1)} />
       <div className="toolbar">
         <button title="Undo (Ctrl+Z)" aria-label="Undo" onClick={undo} disabled={!undo}><Undo2 /></button>
         <button title="Redo (Ctrl+Shift+Z)" aria-label="Redo" onClick={redo} disabled={!redo}><Redo2 /></button>

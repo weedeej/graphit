@@ -269,6 +269,7 @@
   color: var(--ink);
   font-weight: 620;
 }
+.activity-node:focus-visible { outline-offset: -2px; }
 .activity-feed > :not(:first-child) .activity-node { margin-top: 16px; }
 .commentary { margin: 6px 0 13px; color: var(--text); }
 .tool-entry {

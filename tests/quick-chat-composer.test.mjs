@@ -51,6 +51,8 @@ async function openChat(t) {
     window.messages = []
     window.guidance = []
     window.replies = []
+    window.followUps = []
+    api.proposeFollowUp = async (project, text, evidence) => { window.followUps.push({ project, text, evidence }) }
     api.sendChat = (id, project, text) => {
       chatId = id
       window.messages.push({ project, text })
@@ -107,19 +109,20 @@ test('Quick Chat restores the answer and the interrupted steering draft separate
   assert.equal(await custom.inputValue(), '')
   assert.equal(await message.count(), 0)
   await custom.fill('Summary')
-  await button(chat, 'Pin question and answer').click()
+  assert.equal(await button(chat, 'Pin question and answer').count(), 0)
   await button(chat, 'Minimize chat').click()
   assert.ok(await chat.isHidden())
   assert.equal(await answer(inspector).inputValue(), 'Home')
   await restore.press('Enter')
   assert.equal(await custom.inputValue(), 'Summary')
+  assert.equal(await button(chat, 'Pin question and answer').count(), 0)
   assert.ok(await custom.evaluate(field => field === document.activeElement), 'Restoring the chat focuses its answer')
   await page.keyboard.press('Enter')
   await log.getByText('Checking the report', { exact: true }).waitFor()
   assert.doesNotMatch(await log.innerText(), /Home|Summary|You steered/)
   assert.deepEqual(await page.evaluate(() => window.replies), [{
     id: 2, attemptId: 'chat-turn', response: { action: 'send', values: { page: 'Summary' } },
-    pins: [{ fieldIndex: 0, kind: 'decision', scope: 'project' }],
+    pins: undefined,
   }])
   assert.equal(await message.inputValue(), draft)
   await button(chat, 'Steer agent').click()
@@ -130,6 +133,15 @@ test('Quick Chat restores the answer and the interrupted steering draft separate
   }])
   await page.evaluate(() => window.finish('Reviewed'))
   await button(chat, 'Send message').waitFor()
+  const result = chat.getByRole('group', { name: 'Result', exact: true })
+  assert.equal(await button(result, 'Pin result').count(), 0)
+  assert.ok(await button(result, 'Steer result').isEnabled())
+  await button(result, 'Follow up').click()
+  await result.getByLabel('Follow-up instructions').fill('Check the references')
+  await button(result, 'Propose follow-up').click()
+  assert.deepEqual(await page.evaluate(() => window.followUps), [{
+    project: 'reports', text: 'Check the references', evidence: { source: 'Quick Chat · Turn 1', quote: 'Reviewed' },
+  }])
   assert.equal(await message.inputValue(), '')
   await message.fill('Check the totals')
   await message.press('Enter')
@@ -160,7 +172,7 @@ test('Quick Chat only sends a selected provider value for a restricted question 
   await button(chat, 'Minimize chat').click()
   await restore.click()
   assert.equal(await button(chat, 'Breakdown').getAttribute('aria-pressed'), 'true')
-  assert.ok(await button(chat, 'Pin question and answer').isDisabled())
+  assert.equal(await button(chat, 'Pin question and answer').count(), 0)
   assert.deepEqual(await page.evaluate(() => window.replies), [])
   await send.click()
   assert.deepEqual(await page.evaluate(() => window.replies), [{
@@ -168,6 +180,27 @@ test('Quick Chat only sends a selected provider value for a restricted question 
   }])
   await button(chat, 'Steer agent').waitFor()
   assert.deepEqual(await page.evaluate(() => window.guidance), [])
+})
+
+test('Quick Chat sends multi-field answers without offering project pins', async t => {
+  const { page, chat } = await openChat(t)
+  await page.evaluate(() => window.request({
+    title: 'Report details',
+    fields: [
+      { id: 'title', type: 'text', label: 'Report title', required: true },
+      { id: 'format', type: 'select', label: 'Format', required: true, options: [{ label: 'PDF', value: 'PDF' }] },
+    ],
+    actions: [{ id: 'send', label: 'Send', primary: true }, { id: 'cancel', label: 'Cancel' }],
+  }))
+  const form = chat.getByRole('form', { name: 'Report details' })
+  await form.getByLabel('Report title').fill('Forecast')
+  await form.getByLabel('Format').selectOption('PDF')
+  assert.equal(await button(form, 'Pin question and answer').count(), 0)
+  await button(form, 'Send').click()
+  await button(chat, 'Steer agent').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.replies), [{
+    id: 2, attemptId: 'chat-turn', response: { action: 'send', values: { title: 'Forecast', format: 'PDF' } }, pins: undefined,
+  }])
 })
 
 test('Quick Chat keeps a private field separate from a concurrent structured request', async t => {

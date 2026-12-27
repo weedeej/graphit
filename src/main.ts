@@ -25,7 +25,7 @@ import { minute } from './interaction-time'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
 import { activeMentions, linkedReferences, validContext } from './node-context'
-import { PinSources } from './pin-sources'
+import { pinChoices, pinResult } from './pin-sources'
 import { pinsFor } from './project-pins'
 import { projectRules } from './project-rules'
 import { PromptRegistry } from './prompt-registry'
@@ -247,9 +247,8 @@ function startDesktop(build?: DesktopBuild) {
     checkProjectId(projectId)
     return projectRules(store.projectFolder(projectId), GRAPHIT_SOURCE_ROOT)
   })
-  const pinSources = new PinSources()
   handle('list-pins', projectId => store.project(projectId).pins?.filter(pin => !pin.retired) ?? [])
-  handle('pin-result', (projectId, origin, output, draft) => pinSources.pinResult(store, projectId, origin, output, draft))
+  handle('pin-result', (projectId, origin, output, draft) => pinResult(store, projectId, origin, output, draft))
   handle('change-pin', (projectId, id, revision, draft) => {
     store.changePin(projectId, id, revision, draft)
   })
@@ -296,7 +295,7 @@ function startDesktop(build?: DesktopBuild) {
   const prompts = new PromptRegistry(requests => {
     pendingPrompts = requests
     send('prompt', requests)
-  }, (request, entries) => pinSources.pinChoices(store, request, entries))
+  }, (request, entries) => pinChoices(store, request, entries))
   handle('answer-prompt', (id, attemptId, answer, pins) => {
     const target = prompts.answer(id, attemptId, answer, pins)
     if (!target) return
@@ -651,7 +650,6 @@ function startDesktop(build?: DesktopBuild) {
     if (chatRestartPending(chat?.transcript.turns.at(-1))) closedChatRestart = true
     chat?.active?.controller.abort()
     chats.delete(id)
-    pinSources.closeChat(id)
   }
   handle('close-chat', id => {
     checkChatId(id)
@@ -695,7 +693,6 @@ function startDesktop(build?: DesktopBuild) {
     const state = chatFor(chatId, projectId)
     let chat = state.active
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
-    const turn = pinSources.beginTurn(chatId, store.project(projectId).id)
     const { transcript } = state
     transcript.settings = settings
     // Keep the original ranges and detached mentions for the reconnecting editor.
@@ -752,16 +749,12 @@ function startDesktop(build?: DesktopBuild) {
         stepContext: () => ({ references: stepReferences(references) }),
         // Handoff steps run as nodes. Apply the same filtering to their updates and combined reply.
         onActivity: item => currentChat.session?.progress(item),
-        onUsage: attempt => {
-          turn.usage(attempt)
-          onActivity({ kind: 'usage', attempt })
-        },
+        onUsage: attempt => onActivity({ kind: 'usage', attempt }),
       })
       controller.signal.throwIfAborted()
       if (event.resultRevisions) transcript.turns.at(-1)!.resultRevisions = event.resultRevisions
       const reply = event.handoff && event.output ? chat.session!.withoutCredentials(event.output) : event.output
       if (event.status !== 'completed' || !reply) throw new Error(reply || 'Codex returned no reply.')
-      turn.complete(reply)
       if (event.handoff) chat.session = undefined
       if (node.restartApp === true) onActivity({ kind: 'app-restart', restart: { pending: true } })
       chat.busy = false

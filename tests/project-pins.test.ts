@@ -45,27 +45,31 @@ test('only reviewed text and source IDs survive reopening, revision and retireme
   assert.throws(() => fourth.changePin(projectId, pin.id, 3, draft))
 })
 
-test('canvas, node and Quick Chat pins stay within their project and scope', t => {
-  const { store, projectId, source, other, open } = setup(t)
+test('canvas, node and previously saved Quick Chat pins stay within their project and scope', t => {
+  const { store, projectId, source, other, open, path } = setup(t)
   const sibling = store.newCanvas(projectId)
   const foreign = store.openProject(other).project
   const choice = { ...source, attemptId: 'attempt', requestId: 1, fieldIndex: 0 }
   store.usage(source.canvasId, { nodeId: source.nodeId, attemptId: choice.attemptId, status: 'running' })
-  store.createPins(projectId, [
+  const [nodePin, canvasPin] = store.createPins(projectId, [
     { source: choice, draft: { ...draft, scope: 'node' } },
     { source: { ...choice, fieldIndex: 1 }, draft: { kind: 'reference', scope: 'canvas', text: 'See docs/cache.md' } },
   ])
-  const chat = { chatId: 'chat', turn: 1, attemptId: 'reply' }
-  const [nodePin, canvasPin, projectPin] = store.createPin(projectId, chat, { ...draft, kind: 'objective' })
   assert.throws(() => store.createPin(foreign.id, source, draft))
-  assert.throws(() => store.changePin(foreign.id, projectPin.id, projectPin.revision, null))
   assert.throws(() => store.createPin(projectId, { ...source, canvasId: sibling.id }, draft))
+  const chat = { chatId: 'chat', turn: 1, attemptId: 'reply' }
+  // @ts-expect-error A Quick Chat source cannot create a node-scoped pin.
   assert.throws(() => store.createPin(projectId, chat, { ...draft, scope: 'node' }))
-  assert.throws(() => store.changePin(projectId, projectPin.id, projectPin.revision, { ...draft, scope: 'canvas' }))
+  const projectPin = { ...draft, id: 'legacy', revision: 1, source: chat, kind: 'objective' }
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.projects[0].pins.push(projectPin)
+  writeFileSync(path, JSON.stringify(manifest))
   const reopened = open()
   const project = reopened.project(projectId)
+  assert.throws(() => reopened.changePin(foreign.id, projectPin.id, projectPin.revision, null))
+  assert.throws(() => reopened.changePin(projectId, projectPin.id, projectPin.revision, { ...draft, scope: 'canvas' }))
   assert.deepEqual(nodePin.source, choice)
-  assert.deepEqual(projectPin.source, chat)
+  assert.deepEqual(pinsFor(project)[0].source, chat)
   assert.deepEqual(pinsFor(project), [projectPin])
   assert.deepEqual(pinsFor(project, sibling.id, source.nodeId), [projectPin])
   assert.deepEqual(pinsFor(project, source.canvasId, 'docs'), [canvasPin, projectPin])
@@ -92,6 +96,7 @@ test('source history survives node removal without allowing new pins from the re
 test('invalid drafts, forged metadata and failed writes leave all pins unchanged', t => {
   const { store, projectId, source, open, path } = setup(t)
   const [pin] = store.createPin(projectId, source, draft)
+  const chat = { chatId: 'chat', turn: 1, attemptId: 'reply' }
   for (const invalid of [
     {}, { ...draft, text: ' ' }, { ...draft, text: 'password: private' }, { ...draft, kind: 'suggestion' },
     { ...draft, scope: 'global' }, { ...draft, source }, { ...draft, writeScope: ['.'] },
@@ -102,8 +107,16 @@ test('invalid drafts, forged metadata and failed writes leave all pins unchanged
   for (const invalid of [
     { ...source, requestId: 1 }, { ...source, fieldIndex: 0 }, { ...source, attemptId: 'unknown' },
     { ...source, nodeId: 'missing' }, { ...source, output: 'not reviewed' }, { ...source, chatId: 'chat', turn: 1 },
-    { chatId: 'chat', turn: 0 }, { chatId: 'chat', turn: 1, attemptId: 'run', requestId: 1, fieldIndex: -1 },
   ]) assert.throws(() => store.createPin(projectId, invalid, draft))
+  for (const invalid of [
+    chat, { chatId: 'chat', turn: 0 }, { chatId: 'chat', turn: 1, attemptId: 'run', requestId: 1, fieldIndex: -1 },
+  ]) {
+    // @ts-expect-error Runtime callers can still submit a Quick Chat result.
+    assert.throws(() => store.createPin(projectId, invalid, draft))
+  }
+  const answer = { ...chat, requestId: 1, fieldIndex: 0 }
+  // @ts-expect-error A Quick Chat answer must also invalidate an entire batch.
+  assert.throws(() => store.createPins(projectId, [{ source, draft }, { source: answer, draft }]))
   mkdirSync(path + '.tmp')
   assert.throws(() => store.changePin(projectId, pin.id, pin.revision, null))
   assert.deepEqual(pinsFor(store.project(projectId)), [pin])
@@ -119,6 +132,7 @@ test('reopening rejects invalid pin data, foreign canvases and mismatched attemp
   for (const pins of [
     null, {}, [null], [pin, pin], [{ ...pin, revision: 0 }], [{ ...pin, retired: false }],
     [{ ...pin, text: 'ACCESS_TOKEN=private' }], [{ ...pin, transcript: 'not reviewed' }],
+    [{ ...pin, source: { chatId: 'chat', turn: 1 }, scope: 'node' }],
     [{ ...pin, source: { ...source, canvasId: foreign.id, nodeId: foreign.graph.nodes[0].id } }],
     [{ ...pin, source: { ...pin.source, nodeId: 'docs' } }], [{ ...pin, source: { ...source, extra: true } }],
   ]) {

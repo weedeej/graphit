@@ -49,10 +49,11 @@ const dialog = (page, name) => page.getByRole('dialog', { name, exact: true })
 const prompt = panel => panel.getByRole('form', { name: 'Codex needs your input' })
 const toggle = 'Pin question and answer'
 
-function fixture(t) {
+function fixture(t, websitePins) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-pins-')))
   t.after(() => rmSync(profile, { recursive: true, force: true, maxRetries: 10 }))
   const projects = ['Website', 'Reports'].map(id => ({ id, folder: join(profile, id) }))
+  projects[0].pins = websitePins
   for (const { folder } of projects) {
     mkdirSync(folder)
     writeFileSync(join(folder, 'app-server'), '(' + appServer.toString() + ')()')
@@ -108,6 +109,7 @@ async function run(page) {
 test('confirmed passages and choices retain source and scope across restart and stay in their project', async t => {
   const { session, input, saved } = fixture(t)
   await session(async page => {
+    await page.emulateMedia({ colorScheme: 'light' })
     await button(page, 'Review').click()
     const panel = page.getByRole('group', { name: 'Result', exact: true })
     const editor = dialog(page, 'Pin result')
@@ -115,6 +117,7 @@ test('confirmed passages and choices retain source and scope across restart and 
     await editor.getByLabel('Pin text').fill('API_KEY=fixture')
     assert.ok(await button(editor, 'Confirm pin').isDisabled())
     await button(editor, 'Cancel').click()
+    await page.emulateMedia({ colorScheme: 'dark' })
     await panel.getByRole('strong').selectText()
     await button(panel, 'Pin result').click()
     assert.equal(await editor.getByLabel('Pin text').inputValue(), 'Keep headings short.')
@@ -130,6 +133,7 @@ test('confirmed passages and choices retain source and scope across restart and 
     await button(form, toggle).first().click()
     await form.getByLabel('Pin kind').selectOption('constraint')
     await form.getByLabel('Pin scope').selectOption('node')
+    await page.emulateMedia({ colorScheme: 'light' })
     await form.getByLabel('Which language?').fill('French')
     await button(form, toggle).last().click()
     await form.getByLabel('Pin scope').last().selectOption('canvas')
@@ -168,43 +172,66 @@ test('confirmed passages and choices retain source and scope across restart and 
   })
 })
 
-test('Quick Chat only remembers confirmed choices and results, and receives revisions and retirements', async t => {
-  const { session, input } = fixture(t)
+test('Quick Chat rejects new pins and receives revisions and retirements of saved choices and results', async t => {
+  const source = { chatId: 'previous', turn: 3, attemptId: 'previous-reply' }
+  const savedPins = [
+    { id: 'choice', revision: 1, scope: 'project', kind: 'decision', text: 'Which page?\nContact',
+      source: { ...source, requestId: 1, fieldIndex: 0 } },
+    { id: 'result', revision: 1, scope: 'project', kind: 'reference', text: 'Check Contact', source },
+  ]
+  const { session, input, saved } = fixture(t, savedPins)
   await session(async page => {
     const name = 'Quick Chat for Website'
+    await page.evaluate(() => {
+      window.graphit.onPrompt(requests => { window.pending = requests })
+    })
     await button(page, name).click()
     const chat = page.getByRole('region', { name })
     const form = prompt(chat)
+    const resultFor = text => chat.getByRole('group', { name: 'Result', exact: true }).filter({ hasText: text })
     async function send(message) {
+      await button(chat, 'Send message').waitFor()
       const field = chat.getByRole('textbox', { name: 'Message' })
       await field.fill(message)
       await field.press('Enter')
     }
-    for (const value of ['Archive', 'Blog', 'Contact']) {
+    async function answer(value) {
       await send('Choose a page')
       await form.getByRole('heading', { name: 'Which page?' }).waitFor()
       const pageName = form.getByRole('textbox', { name: 'Custom answer' })
       await pageName.fill(value)
-      await button(form, toggle).click()
-      assert.equal(await form.getByLabel('Pin scope').inputValue(), 'project')
-      if (value === 'Blog') {
-        await pageName.fill('News')
-        assert.equal(await button(form, toggle).getAttribute('aria-pressed'), 'false')
-      }
-      await button(form, value === 'Archive' ? 'Cancel' : 'Send answer').click()
-      await button(chat, 'Send message').waitFor()
+      assert.equal(await button(form, toggle).count(), 0)
+      assert.equal(await form.getByLabel('Pin scope').count(), 0)
+      return pageName
     }
-    const reply = chat.getByRole('group', { name: 'Result' }).filter({ hasText: 'Check Contact' })
-    await button(reply, 'Pin result').click()
-    const editor = dialog(page, 'Pin result')
-    await editor.getByLabel('Pin kind').selectOption('reference')
-    await button(editor, 'Confirm pin').click()
-    await editor.waitFor({ state: 'hidden' })
+    await page.emulateMedia({ colorScheme: 'light' })
+    await answer('Archive')
+    await button(form, 'Cancel').click()
+    await resultFor('Question canceled').waitFor()
+    const pageName = await answer('Blog')
+    await pageName.fill('News')
+    await button(form, 'Send answer').click()
+    await resultFor('Check News').waitFor()
+    assert.equal(await button(chat, 'Pin result').count(), 0)
+
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await answer('Support')
+    const [request] = await page.evaluate(() => window.pending)
+    assert.ok(request.chatId && request.attemptId)
+    // A client using the old pin actions cannot save even a matching live answer or result.
+    await assert.rejects(page.evaluate(({ id, attemptId }) => window.graphit.answerPrompt(id, attemptId,
+      { action: 'send', values: { page: 'Support' } }, [{ fieldIndex: 0, kind: 'decision', scope: 'project' }]), request))
+    await button(form, 'Send answer').click()
+    await resultFor('Check Support').waitFor()
+    assert.equal(await button(chat, 'Pin result').count(), 0)
+    await assert.rejects(page.evaluate(({ chatId, attemptId }) => window.graphit.pinResult('Website',
+      { chatId, turn: 3, attemptId }, 'Check Support', { kind: 'reference', scope: 'project', text: 'Check Support' }), request))
+    assert.deepEqual(JSON.parse(saved()).projects[0].pins, savedPins)
     await send('links')
     await chat.getByText('Reviewed links').waitFor()
     assert.match(input(), /Which page\?/)
     assert.match(input(), /Check Contact/)
-    assert.doesNotMatch(input(), /Archive|Blog|News/)
+    assert.doesNotMatch(input(), /Archive|Blog|News|Check Support/)
 
     const list = await manage(page)
     const pins = list.getByRole('listitem')
@@ -214,6 +241,7 @@ test('Quick Chat only remembers confirmed choices and results, and receives revi
     assert.ok(await result.getByText('Result · Quick Chat · Turn 3').isVisible())
     await button(result, 'Edit pin').click()
     const edit = dialog(page, 'Edit pin')
+    assert.equal(await edit.getByLabel('Pin scope').inputValue(), 'project')
     await edit.getByLabel('Pin text').fill('Use the help center.')
     await button(edit, 'Save changes').click()
     await list.getByText('Use the help center.').waitFor()

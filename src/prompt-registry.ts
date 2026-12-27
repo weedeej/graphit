@@ -94,7 +94,8 @@ export class PromptRegistry {
       !field.options?.some(option => option.value === response.values[field.id])
     )) throw new Error('Choose one of the available answers.')
     if (pins !== undefined) {
-      if (!current.input || response?.action !== 'send' || !this.saveChoices || !Array.isArray(pins) || !pins.length) {
+      if (current.request.chatId !== undefined || !current.input || response?.action !== 'send' ||
+          !this.saveChoices || !Array.isArray(pins) || !pins.length) {
         throw new Error('This answer cannot be pinned.')
       }
       const entries = Array.from(pins, pin => choiceEntry(current.request, response, pin))

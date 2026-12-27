@@ -22,7 +22,7 @@ import { interactionTime, minute } from './interaction-time'
 import { followModelSettings, lastModelSettings } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
 import { RestartBadge } from './node-restart-indicator'
-import { PinResultButton, ProjectPinsButton } from './pin-editor'
+import { ProjectPinsButton } from './pin-editor'
 import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
 import { BranchResultButton } from './result-branch'
@@ -290,7 +290,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
       >
         {turns.map(({ text, activity, reply, status, resultNotes }, index) => {
           const source = 'Quick Chat · Turn ' + (index + 1)
-          const origin = { chatId: id, turn: index + 1, attemptId: turns[index].usageAttempts?.at(-1)?.attemptId }
+          const origin = { projectId: project.id, chatId: id, turn: index + 1, attemptId: turns[index].usageAttempts?.at(-1)?.attemptId }
           return (
             <Fragment key={index}>
               <div className="output user">{text}</div>
@@ -302,11 +302,9 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
               {reply && (status === 'waiting' ? <div className="output agent"><AgentReply text={reply} /></div> : (
                 <ResultOutput projectId={project.id} source={source} text={reply} failed={status === 'error'}
                   showThumbnail={status === 'completed'} onThumbnailReady={followLatest}
-                  extraAction={result => <>
-                    {status === 'completed' && <PinResultButton {...result} origin={origin} />}
-                    <BranchResultButton origin={{ ...origin, projectId: project.id }} output={reply}
-                      disabled={result.disabled} onBranched={onBranched} />
-                  </>}
+                  extraAction={({ disabled }) => (
+                    <BranchResultButton origin={origin} output={reply} disabled={disabled} onBranched={onBranched} />
+                  )}
                   className={status === 'error' ? 'error' : 'agent'} notes={resultNotes} saveNotes={async notes => {
                     await window.graphit.saveChatResultNotes?.(id, index, reply, notes)
                     setTurns(prev => prev.with(index, { ...prev[index], resultNotes: notes }))

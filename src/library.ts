@@ -14,7 +14,7 @@ import { interactionDays } from './interaction-time'
 import { chooseModel, inheritedSelection } from './model-preferences'
 import { referenceTargets } from './node-context'
 import { activityAfterEdit, interruptProgress, runOrder, settledActivity } from './plan'
-import { checkPinDraft, checkProjectPins, validPinSource, type PinSource, type ProjectPin } from './project-pins'
+import { checkPinDraft, checkProjectPins, validNodePinSource, type NodePinSource, type ProjectPin } from './project-pins'
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
 import { validResultEvidence, validResultNotes, type ResultEvidence } from './result-evidence'
 import { migrateReferenceKeys, referenceKey } from './run-references'
@@ -380,20 +380,18 @@ export class LibraryStore {
     return pins
   }
 
-  createPin(projectId: unknown, source: PinSource, draft: unknown): ProjectPin[] {
+  createPin(projectId: unknown, source: NodePinSource, draft: unknown): ProjectPin[] {
     return this.createPins(projectId, [{ source, draft }])
   }
 
-  createPins(projectId: unknown, entries: { source: PinSource; draft: unknown }[]): ProjectPin[] {
+  createPins(projectId: unknown, entries: { source: NodePinSource; draft: unknown }[]): ProjectPin[] {
     const project = this.project(projectId)
     const pins = entries.map(({ source, draft }) => {
-      if (!validPinSource(source)) throw new Error('Invalid project pin source.')
-      if ('canvasId' in source) {
-        const canvas = this.canvas(source.canvasId)
-        const node = canvas.graph.nodes.find(item => item.id === source.nodeId)
-        if (canvas.projectId !== project.id || !node || node.pending || node.rejected || node.additionOf !== undefined) {
-          throw new Error('Invalid project pin source.')
-        }
+      if (!validNodePinSource(source)) throw new Error('Invalid project pin source.')
+      const canvas = this.canvas(source.canvasId)
+      const node = canvas.graph.nodes.find(item => item.id === source.nodeId)
+      if (canvas.projectId !== project.id || !node || node.pending || node.rejected || node.additionOf !== undefined) {
+        throw new Error('Invalid project pin source.')
       }
       checkPinDraft(draft, source)
       return { ...draft, id: randomUUID(), source: { ...source }, revision: 1 }

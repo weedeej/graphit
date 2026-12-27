@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
-import { PinSources } from '../src/pin-sources'
+import { pinChoices, pinResult } from '../src/pin-sources'
 import { PromptRegistry } from '../src/prompt-registry'
 import type { PromptRequest } from '../src/shared'
 
@@ -16,11 +16,10 @@ function setup(t: TestContext) {
   const { id: canvasId, projectId } = store.data.canvases[0]
   const other = store.openProject(profile).project.id
   const pins = () => store.project(projectId).pins ?? []
-  const sources = new PinSources()
   let pending: PromptRequest[] = []
   const prompts = new PromptRegistry(requests => { pending = requests },
-    (request, entries) => sources.pinChoices(store, request, entries))
-  return { store, projectId, other, canvasId, sources, pins, prompts, current: () => pending[0] }
+    (request, entries) => pinChoices(store, request, entries))
+  return { store, projectId, other, canvasId, pins, prompts, current: () => pending[0] }
 }
 
 const draft = { kind: 'constraint', scope: 'project', text: 'Preserve local edits.' }
@@ -29,19 +28,19 @@ const input = 'item/tool/requestUserInput'
 const choice = { fieldIndex: 0, kind: 'decision', scope: 'project' }
 
 test('only the matching settled result can be pinned, with safe selections allowed in mixed output', t => {
-  const { store, projectId, other, canvasId, sources, pins } = setup(t)
+  const { store, projectId, other, canvasId, pins } = setup(t)
   const nodeId = 'files'
   const source = { canvasId, nodeId, attemptId: 'latest' }
   const output = 'password=private-example\n' + draft.text
-  const pin = (origin: unknown, text = draft.text) => sources.pinResult(store, projectId, origin, output, { ...draft, text })
+  const pin = (origin: unknown, text = draft.text) => pinResult(store, projectId, origin, output, { ...draft, text })
   store.begin(canvasId, 'run')
   store.checkpoint(canvasId, { nodeId, status: 'running', output })
   store.usage(canvasId, { nodeId, attemptId: 'latest', status: 'running' })
   assert.throws(() => pin(source))
   store.checkpoint(canvasId, { nodeId, status: 'completed', output }, undefined,
     { nodeId, attemptId: 'latest', status: 'completed' })
-  assert.throws(() => sources.pinResult(store, other, source, output, draft))
-  assert.throws(() => sources.pinResult(store, projectId, source, draft.text, draft))
+  assert.throws(() => pinResult(store, other, source, output, draft))
+  assert.throws(() => pinResult(store, projectId, source, draft.text, draft))
   assert.throws(() => pin({ ...source, requestId: 1, fieldIndex: 0 }))
   assert.throws(() => pin({ ...source, attemptId: 'earlier' }))
   assert.throws(() => pin({ canvasId, nodeId }))
@@ -51,32 +50,22 @@ test('only the matching settled result can be pinned, with safe selections allow
   assert.doesNotMatch(JSON.stringify(pins()), /private-example/)
 })
 
-test('chat result and answer sources keep their turn across failures and expire when closed', async t => {
-  const { store, projectId, other, sources, pins, prompts, current } = setup(t)
+test('Quick Chat rejects result and answer pins and keeps the question open for a normal answer', async t => {
+  const { store, projectId, pins, prompts, current } = setup(t)
   const chatId = 'chat'
-  const first = sources.beginTurn(chatId, projectId)
-  first.usage({ nodeId: chatId, attemptId: 'first', status: 'completed' })
-  first.complete(draft.text)
-  sources.beginTurn(chatId, projectId)
-  const third = sources.beginTurn(chatId, projectId)
-  const attempt = { nodeId: chatId, attemptId: 'third' }
-  third.usage({ ...attempt, status: 'running' })
-  const source = { chatId, turn: 1, attemptId: 'first' }
-  const pin = (turn: number, attemptId?: string) => sources.pinResult(store, projectId, { chatId, turn, attemptId }, draft.text, draft)
-  assert.throws(() => sources.pinResult(store, other, source, draft.text, draft))
-  assert.throws(() => sources.pinResult(store, projectId, source, 'A different reply', draft))
-  assert.throws(() => pin(1, 'third'))
-  assert.throws(() => pin(2))
-  assert.throws(() => pin(3, 'third'))
-  pin(1, 'first')
+  for (const source of [{ chatId, turn: 1, attemptId: 'first' }, { chatId, turn: 2 }]) {
+    assert.throws(() => pinResult(store, projectId, source, draft.text, draft))
+  }
+  const attempt = { nodeId: chatId, attemptId: 'active' }
   const request = prompts.responder({ chatId }, signal)(input,
     { questions: [{ id: 'format', question: 'Which format?' }] }, signal, attempt)
-  const { id } = current()
-  prompts.answer(id, 'third', { action: 'send', values: { format: 'CSV' } }, [choice])
-  await request
-  assert.deepEqual(pins().map(p => p.source), [source, { chatId, turn: 3, attemptId: 'third', requestId: id, fieldIndex: 0 }])
-  sources.closeChat(chatId)
-  assert.throws(() => pin(1, 'first'))
+  const { id, attemptId } = current()
+  const answer = { action: 'send', values: { format: 'CSV' } }
+  assert.throws(() => prompts.answer(id, attemptId, answer, [choice]))
+  assert.equal(current().id, id)
+  assert.deepEqual(prompts.answer(id, attemptId, answer), { chatId })
+  assert.deepEqual(await request, { answers: { format: { answers: ['CSV'] } } })
+  assert.deepEqual(pins(), [])
 })
 
 test('only opted-in submitted answers are saved together, and invalid pins leave the form answerable', async t => {

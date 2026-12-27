@@ -7,8 +7,10 @@ export type PinKind = typeof pinKinds[number]
 export type PinScope = typeof pinScopes[number]
 export type PinDraft = { kind: PinKind; scope: PinScope; text: string }
 export type PinOrigin = { canvasId: string; nodeId: string; attemptId?: string }
-  | { chatId: string; turn: number; attemptId?: string }
-export type PinSource = PinOrigin & { requestId?: number; fieldIndex?: number }
+type ChoiceSource = { requestId?: number; fieldIndex?: number }
+export type NodePinSource = PinOrigin & ChoiceSource
+// Existing project pins can still refer to a Quick Chat turn.
+export type PinSource = NodePinSource | ({ chatId: string; turn: number; attemptId?: string } & ChoiceSource)
 export type ProjectPin = PinDraft & { id: string; source: PinSource; revision: number; retired?: true }
 
 export function pinsFor(project: Pick<Project, 'pins'>, canvasId?: string, nodeId?: string): ProjectPin[] {
@@ -74,7 +76,7 @@ function positive(value: unknown) {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
-export function validPinSource(value: unknown): value is PinSource {
+function validPinSource(value: unknown): value is PinSource {
   const keys = ['attemptId', 'requestId', 'fieldIndex']
   if (!(fields(value, [...keys, 'canvasId', 'nodeId']) && identifier(value.canvasId) &&
         typeof value.nodeId === 'string' && value.nodeId.trim() && !looksSensitive(value.nodeId)) &&
@@ -83,6 +85,10 @@ export function validPinSource(value: unknown): value is PinSource {
   if (value.requestId === undefined && value.fieldIndex === undefined) return true
   return value.attemptId !== undefined && positive(value.requestId) && typeof value.fieldIndex === 'number' &&
     Number.isSafeInteger(value.fieldIndex) && value.fieldIndex >= 0
+}
+
+export function validNodePinSource(value: unknown): value is NodePinSource {
+  return validPinSource(value) && 'canvasId' in value
 }
 
 const draftKeys = ['kind', 'scope', 'text']

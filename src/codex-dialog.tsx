@@ -64,7 +64,6 @@ type PinProps = {
   index: number
   pin?: ChoicePin
   change: (pin?: ChoicePin) => void
-  chat: boolean
   disabled: boolean
 }
 
@@ -75,14 +74,14 @@ function canPinAnswer(field: CodexField, value: string) {
   return !!answer && !looksSensitive(answer) && !looksSensitive(field.label.trim() + '\n' + answer)
 }
 
-function AnswerPin({ field, index, pin, change, chat, disabled, eligible }: PinProps & { eligible: boolean }) {
+function AnswerPin({ field, index, pin, change, disabled, eligible }: PinProps & { eligible: boolean }) {
   return (
     <>
       <button type="button" aria-pressed={!!pin} aria-description={field.label} disabled={disabled || !eligible}
         onClick={() => change(pin ? undefined : { fieldIndex: index, kind: 'decision', scope: 'project' })}>
         <Pin /> Pin question and answer
       </button>
-      {pin && <PinOptions kind={pin.kind} scope={pin.scope} chat={chat}
+      {pin && <PinOptions kind={pin.kind} scope={pin.scope} chat={false}
         onChange={options => change({ fieldIndex: index, ...options })} />}
     </>
   )
@@ -210,6 +209,7 @@ export function CodexPromptForm({ request, view = 'chat', answerPrompt, stop, st
   const [draft, setDraft] = useState<AnswerDraft>(saved.answer ?? { text: '' })
   const [fieldDrafts, setFieldDrafts] = useState(saved.values)
   const { userInput, question } = promptInput(request.prompt)
+  const canPin = request.nodeId !== undefined
   const value = draft.choice === undefined ? draft.text.trim() : question?.options?.[draft.choice]?.value ?? ''
   const answered = !!value.trim()
   const disabled = stopping || !!sending
@@ -221,7 +221,7 @@ export function CodexPromptForm({ request, view = 'chat', answerPrompt, stop, st
 
   function pinProps(field: CodexField, index: number): PinProps {
     return {
-      field, index, pin: pins[index], chat: request.chatId !== undefined, disabled,
+      field, index, pin: pins[index], disabled,
       change: pin => changePin(index, pin),
     }
   }
@@ -234,7 +234,7 @@ export function CodexPromptForm({ request, view = 'chat', answerPrompt, stop, st
     try {
       const answer = action ? { action, values } : null
       const selected = pins.filter(pin => pin !== undefined)
-      if (submit && action === 'send' && selected.length) {
+      if (canPin && submit && action === 'send' && selected.length) {
         await answerPrompt(request, answer, selected)
       } else {
         await answerPrompt(request, answer)
@@ -268,7 +268,7 @@ export function CodexPromptForm({ request, view = 'chat', answerPrompt, stop, st
             setDraft(next)
             if (pins[0]) changePin(0)
           }} />
-          {canPinField(question) && <div className="pin-answer" inert={disabled}>
+          {canPin && canPinField(question) && <div className="pin-answer" inert={disabled}>
             <AnswerPin {...pinProps(question, 0)} eligible={canPinAnswer(question, value)} />
           </div>}
         </>
@@ -284,7 +284,7 @@ export function CodexPromptForm({ request, view = 'chat', answerPrompt, stop, st
         if (!userInput || !safe || fields.some((other, i) => i !== index && other.id === field.id)) return input
         return <div className="pin-answer" key={index} inert={disabled}>
           {input}
-          <AnswerPin {...pinProps(field, index)} eligible={canPinAnswer(field, fieldDrafts[index] ?? '')} />
+          {canPin && <AnswerPin {...pinProps(field, index)} eligible={canPinAnswer(field, fieldDrafts[index] ?? '')} />}
         </div>
       })}
       {error && <div role="alert">{error}</div>}

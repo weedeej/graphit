@@ -19,7 +19,7 @@ export async function launchDesktop(build: DesktopBuild, userData: string, token
   delete env.ELECTRON_RUN_AS_NODE
   signal.throwIfAborted()
   const child = spawn(current.path, ['--user-data-dir=' + userData, '--' + buildSwitch + '=' + current.proof], {
-    env, windowsHide: true, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    env, detached: true, stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
   })
   await new Promise<void>((resolve, reject) => {
     const abort = () => {

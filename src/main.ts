@@ -115,7 +115,11 @@ function createWindow() {
   view.on('will-frame-navigate', (event) => event.preventDefault())
   view.session.setPermissionRequestHandler((_webContents, _permission, respond) => respond(false))
   view.session.setPermissionCheckHandler(() => false)
-  win.once('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => {
+    win.show()
+    // Windows can apply an older launcher's hidden startup flag to the first show.
+    if (process.platform === 'win32' && !win.isVisible()) win.show()
+  })
   return win
 }
 
@@ -842,6 +846,7 @@ function startDesktop(build?: DesktopBuild) {
     if (quitting) return
     if (window && !window.isDestroyed()) {
       if (window.isMinimized()) window.restore()
+      if (!window.isVisible()) window.show()
       window.focus()
       return
     }

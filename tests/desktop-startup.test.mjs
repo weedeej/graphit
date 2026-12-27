@@ -11,9 +11,9 @@ import electron from 'electron'
 import { build } from 'esbuild'
 
 // Exercise the real Electron parent and packaged replacement, with no live
-// provider, saved canvases or app windows.
+// provider or saved canvases.
 async function desktop() {
-  const { app } = require('electron')
+  const { app, BrowserWindow } = require('electron')
   const { appendFileSync, existsSync, writeFileSync } = require('node:fs')
   const { dirname, join } = require('node:path')
   const { confirmDesktop, launchDesktop } = require('./desktop-restart')
@@ -28,6 +28,12 @@ async function desktop() {
       const build = await confirmDesktop(GRAPHIT_SOURCE_ROOT, profile, app.commandLine)
       if (!build || !app.requestSingleInstanceLock()) throw new Error('Replacement did not take ownership')
       const token = app.commandLine.getSwitchValue('graphit-restart')
+      const win = new BrowserWindow({ show: false, title: 'Graphit restart fixture' })
+      const ready = require('node:events').once(win, 'ready-to-show')
+      await win.loadFile(join(__dirname, 'index.html'))
+      await ready
+      win.show()
+      if (!win.isVisible()) throw new Error('The resumed desktop is hidden')
       // Diagnostic output must not exempt changes to the delivered code.
       appendFileSync(join(__dirname, 'renderer.js'), '\n// changed after packaging\n')
       await require('node:assert/strict').rejects(

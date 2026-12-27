@@ -3,9 +3,12 @@ import { isAbsolute, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { validVerifiedBuild, type BuildDecision } from './build-needs'
 import { checkGraph } from './graph-store'
-import { interruptProgress, prepareRun, progressAfterEdit, runOrder } from './plan'
+import { checkpointInputs, interruptProgress, prepareRun, retainCheckpoints, runOrder } from './plan'
 import { referenceKey } from './run-references'
-import { hasPending, type CanvasDoc, type Graph, type Progress, type RunMode, type UsageAttempt } from './shared'
+import {
+  hasPending, validModelPreferences, type CanvasDoc, type Graph, type ModelPreferences, type ModelSettings,
+  type Progress, type RunMode, type UsageAttempt,
+} from './shared'
 
 // Prompt contents, answers and grants belong only to the live provider session.
 export type PendingDecision = {
@@ -20,6 +23,7 @@ type RunNode = {
   parents: string[]
   status: Progress['status'] | 'ready' | 'waiting' | 'stale'
   attemptIds: string[]
+  modelChanged?: true
   referenceKey?: string
   checkpointKey?: string
 }
@@ -34,6 +38,8 @@ export type RunState = {
   folder: string
   mode: RunMode
   graph: Graph
+  // Null records dispatch without an agent default. Older runs have no snapshot.
+  agentNodeSettings?: ModelSettings | null
   nodes: RunNode[]
   pendingDecisions: PendingDecision[]
   // Evidence for this dispatch only. A fresh dispatch always checks live inputs.
@@ -89,6 +95,7 @@ export function validRun(doc: CanvasDoc) {
   if (!run || typeof run.id !== 'string' || !run.id || typeof run.dispatchId !== 'string' || !run.dispatchId ||
     typeof run.projectId !== 'string' || typeof run.folder !== 'string' || !isAbsolute(run.folder) ||
     typeof run.canvasId !== 'string' ||
+    (run.agentNodeSettings !== null && !validModelPreferences({ agentNode: run.agentNodeSettings })) ||
     (run.mode !== 'run' && run.mode !== 'resume' && typeof run.mode?.retry !== 'string') ||
     !['running', 'interrupted', 'stopped', 'failed', 'completed'].includes(run.status) ||
     !Array.isArray(run.nodes) || !Array.isArray(run.pendingDecisions)) return false
@@ -99,7 +106,8 @@ export function validRun(doc: CanvasDoc) {
   return !hasPending(run.graph) && order.length === run.nodes.length && run.nodes.every((node, index) =>
     node?.nodeId === order[index] && isDeepStrictEqual(node.parents, parents.get(node.nodeId)) &&
     ['waiting', 'ready', 'running', 'failed', 'stopped', 'completed', 'stale'].includes(node.status) &&
-    Array.isArray(node.attemptIds) && node.attemptIds.every(id => attempts.get(id) === node.nodeId)) &&
+    Array.isArray(node.attemptIds) && node.attemptIds.every(id => attempts.get(id) === node.nodeId) &&
+    (node.modelChanged === undefined || (node.modelChanged === true && node.status === 'stale' && node.attemptIds.length > 0))) &&
     (run.buildDecisions === undefined || validBuildDecisions(run, run.buildDecisions)) &&
     run.pendingDecisions.every(d => validDecision(d) && Object.keys(d).length === 4 &&
       run.nodes.some(node => node.nodeId === d.nodeId && node.attemptIds.includes(d.attemptId)))
@@ -107,7 +115,9 @@ export function validRun(doc: CanvasDoc) {
 
 // Check the approved inputs and the actual chain of saved results. An older
 // canvas without run metadata can still prove reachability and parent readiness.
-export function recoverInputs(doc: CanvasDoc, graph: Graph, folder: string, docs: CanvasDoc[], verify = false): CanvasDoc {
+export function recoverInputs(
+  doc: CanvasDoc, graph: Graph, folder: string, docs: CanvasDoc[], verify = false, preferences?: ModelPreferences,
+): CanvasDoc {
   const { run } = doc
   if (!run && !doc.progress.length) return { ...doc, graph }
   if (run && (run.canvasId !== doc.id || run.projectId !== doc.projectId || relative(folder, run.folder))) {
@@ -117,41 +127,33 @@ export function recoverInputs(doc: CanvasDoc, graph: Graph, folder: string, docs
   const parents = run ? new Map(run.nodes.map(n => [n.nodeId, n.parents])) : dependencies(approved)
   const tasks = new Map(graph.nodes.map(task => [task.id, task]))
   const events = new Map(doc.progress.map(event => [event.nodeId, event]))
-  const candidates = [...parents.keys()].map(nodeId => ({ nodeId, status: 'running' as const }))
-  const valid = new Set(progressAfterEdit(approved, graph, candidates, doc.graph).map(p => p.nodeId))
+  const checkpoints = checkpointInputs(doc, graph, preferences)
+  const { valid, changedModels } = checkpoints
   const completed = new Set<string>()
   const canvas = { ...doc, graph }
   const states = new Map(run?.nodes.map(node => [node.nodeId, node]))
   for (const [id, inputs] of parents) {
     const event = events.get(id)
     const state = states.get(id)
-    if (!valid.has(id) || inputs.some(parent => !valid.has(parent) || (event && !completed.has(parent))) ||
-      state?.status === 'stale' || (state?.referenceKey !== undefined &&
+    if ((!valid.has(id) && !changedModels.has(id)) ||
+      inputs.some(parent => !valid.has(parent) || ((event || changedModels.has(id)) && !completed.has(parent))) ||
+      (state?.referenceKey !== undefined &&
         state.referenceKey !== referenceKey(tasks.get(id)!, canvas, docs)) ||
       (event?.status === 'completed' && !event.output?.trim()) ||
       (state && (state.status === 'completed') !== (event?.status === 'completed')) ||
-      (verify && state && state.checkpointKey !== checkpointKey(event))) {
+      (verify && state && state.status !== 'stale' && state.checkpointKey !== checkpointKey(event))) {
       valid.delete(id)
-    } else if (event?.status === 'completed') completed.add(id)
+      changedModels.delete(id)
+    } else if (valid.has(id) && event?.status === 'completed') completed.add(id)
   }
-  canvas.progress = doc.progress.filter(event => valid.has(event.nodeId))
-  if (run && valid.size !== parents.size) {
-    const nodes = run.nodes.map<RunNode>(node => {
-      if (valid.has(node.nodeId)) return node
-      return { ...node, status: 'stale' }
-    })
-    canvas.run = {
-      ...run, nodes,
-      pendingDecisions: run.pendingDecisions.filter(d => valid.has(d.nodeId)),
-      ...(run.buildDecisions && { buildDecisions: run.buildDecisions.filter(d => valid.has(d.childId)) }),
-    }
-  }
-  return canvas
+  return retainCheckpoints(canvas, checkpoints)
 }
 
-export function beginRun(doc: CanvasDoc, mode: RunMode, folder: string, docs: CanvasDoc[]) {
+export function beginRun(doc: CanvasDoc, mode: RunMode, folder: string, docs: CanvasDoc[], preferences?: ModelPreferences) {
   const prior = mode === 'run' ? undefined : doc.run
-  const { order, parents, retained } = prepareRun(doc.graph, doc.progress, mode)
+  const graph = structuredClone(doc.graph)
+  const plan = prepareRun(graph, doc.progress, mode, prior)
+  const { order, parents, retained } = plan
   const previous = new Map(prior?.nodes.map(node => [node.nodeId, node]))
   const events = new Map(retained.map(event => [event.nodeId, event]))
   const nodes = order.map<RunNode>(task => {
@@ -171,15 +173,23 @@ export function beginRun(doc: CanvasDoc, mode: RunMode, folder: string, docs: Ca
       const key = old?.referenceKey ?? referenceKey(task, doc, docs)
       if (key) node.referenceKey = key
       if (!old) node.attemptIds = doc.usageAttempts?.filter(a => a.nodeId === nodeId).map(a => a.attemptId) ?? []
+    } else if (typeof mode === 'object' && mode.retry !== nodeId && ready && old?.modelChanged) {
+      // Retrying a sibling leaves this attempt eligible while its inputs still match.
+      node.status = 'stale'
+      node.modelChanged = true
+      if (old.referenceKey) node.referenceKey = old.referenceKey
     }
     return node
   })
   const run: RunState = {
     id: prior?.id ?? randomUUID(), dispatchId: randomUUID(), status: 'running',
-    canvasId: doc.id, projectId: doc.projectId, folder, mode: structuredClone(mode), graph: structuredClone(doc.graph),
+    canvasId: doc.id, projectId: doc.projectId, folder, mode: structuredClone(mode), graph,
     nodes, pendingDecisions: [],
   }
-  return { ...doc, run, progress: retained }
+  if (order.some(node => node.agentCreated && (!node.modelSettings || node.inheritedModelSettings !== undefined))) {
+    run.agentNodeSettings = structuredClone(preferences?.agentNode ?? null)
+  }
+  return { canvas: { ...doc, run, progress: retained }, plan }
 }
 
 export function advanceRun(doc: CanvasDoc, docs: CanvasDoc[], nodeId: string, event?: Progress, attempt?: UsageAttempt) {

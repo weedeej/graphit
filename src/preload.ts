@@ -114,8 +114,8 @@ const graphit: Graphit = {
     return () => ipcRenderer.removeListener('build-decisions', receive)
   },
   onRunEnded(callback) {
-    const receive = (_event: IpcRendererEvent, canvasId: string, dispatchId: string, error?: string) =>
-      callback(canvasId, dispatchId, error)
+    const receive = (_event: IpcRendererEvent, canvasId: string, dispatchId: string, error?: string, run?: CanvasDoc['run']) =>
+      callback(canvasId, dispatchId, error, run)
     ipcRenderer.on('run-ended', receive)
     return () => ipcRenderer.removeListener('run-ended', receive)
   },

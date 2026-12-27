@@ -16,7 +16,7 @@ import { CodexPromptForm, promptInput } from './codex-dialog'
 import { CanvasModelSettingsButton } from './model-settings'
 import { projectName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
-import { progressAfterEdit, runOrder, startNodeId } from './plan'
+import { retryAfterModelChange, runOrder, startNodeId } from './plan'
 import { SelectionSteering } from './selection-steering'
 import {
   canvasName, example, hasPending, type Graph, type Progress, type Project, type RunMode, type Step,
@@ -39,16 +39,17 @@ function singleClick(action: () => void) {
 
 // The scheduler can be working on a child before it has a node result. Use
 // this status only for the header, leaving the inspector and checkpoints alone.
-function handoffProgress({ graph, run, busy }: Document, results: ReadonlyMap<string, Progress>): Progress | undefined {
+function handoffProgress({ run, busy }: Document, results: ReadonlyMap<string, Progress>): Progress | undefined {
   if (!run?.buildDecisions) return
   const completed = (id: string) => results.get(id)?.status === 'completed'
   if (run.status === 'stopped') {
     // Stop clears decisions. Only link a still-valid consumer whose parents finished.
     const consumers = new Set(run.graph.nodes.filter(n => n.needs?.some(need => need.kind !== 'source')).map(n => n.id))
-    const stopped = (run.nodes ?? []).filter(({ nodeId, parents, status }) =>
+    const stopped = (run.nodes ?? []).find(({ nodeId, parents, status }) =>
       status !== 'stale' && consumers.has(nodeId) && !results.has(nodeId) && parents.every(completed) &&
       (typeof run.mode !== 'object' || run.mode.retry === nodeId))
-    return progressAfterEdit(run.graph, graph, stopped.map(({ nodeId }) => ({ nodeId, status: 'stopped' })), graph)[0]
+    if (stopped) return { nodeId: stopped.nodeId, status: 'stopped' }
+    return
   }
   if (busy && run.status === 'running') {
     const active = run.buildDecisions.find(d => d.state === 'building' || d.state === 'restarting' || d.state === 'confirmed')
@@ -361,7 +362,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
             close={() => select(null)} remove={pending ? undefined : remove}
             start={!pending && startNodeId(graph) !== selected.id
               ? singleClick(() => edit({ ...graph, startId: selected.id })) : undefined}
-            retry={results.has(selected.id) ? () => run({ retry: selected.id }) : undefined}
+            retry={results.has(selected.id) || retryAfterModelChange(doc.run, selected.id) ? () => run({ retry: selected.id }) : undefined}
             update={(updated, field) => {
               const nodes = graph.nodes.map(node => node === selected ? updated : node)
               edit({ ...graph, nodes }, field && field + ':' + selected.id)

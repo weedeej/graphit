@@ -60,7 +60,7 @@ test('a different selection on a second canvas leaves the entire imported canvas
   assert.deepEqual(restored.newCanvas(first.projectId).graph.modelSettings, choice)
 })
 
-test('undo and redo of a canvas selection preserve explicit node choices, saved work and snapshots', t => {
+test('undo and redo preserve explicit choices and snapshots without reviving a stale Start result', t => {
   const { open, profile } = setup(t)
   const store = open()
   const canvas = store.canvas(store.data.activeId)
@@ -74,13 +74,15 @@ test('undo and redo of a canvas selection preserve explicit node choices, saved 
   const result = { nodeId: before.nodes[0].id, status: 'completed' as const, output: 'Saved result' }
   store.checkpoint(id, result)
   store.interrupt(id)
-  const run = structuredClone(canvas.run)
+  assert.deepEqual(open().canvas(id).progress, [result])
+  const run = structuredClone(canvas.run!)
+  for (const node of run.nodes) node.status = 'stale'
   const after = chooseCanvasModel(before, choice)
   for (const graph of [after, before, after]) {
     store.edit(id, graph)
     const restored = open()
     assert.deepEqual(restored.canvas(id).graph, graph)
-    assert.deepEqual(restored.canvas(id).progress, [result])
+    assert.deepEqual(restored.canvas(id).progress, [])
     assert.deepEqual(restored.canvas(id).run, run)
     assert.deepEqual(restored.project(projectId).modelPreferences?.lastCanvas, graph.modelSettings)
   }

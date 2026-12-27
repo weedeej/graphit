@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
-import { example, type CanvasDoc, type Progress } from '../src/shared'
+import { chooseCanvasModel, resolveModelSettings } from '../src/model-preferences'
+import { prepareRun } from '../src/plan'
+import { example, type CanvasDoc, type ModelSettings, type Progress } from '../src/shared'
 
 function setup(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-recovery-')))
@@ -20,6 +22,145 @@ function setup(t: TestContext) {
 function completed(nodeId: string): Progress {
   return { nodeId, status: 'completed', output: 'Saved ' + nodeId }
 }
+
+function stoppedModelRun(t: TestContext, agentNode?: ModelSettings) {
+  const fixture = setup(t)
+  const { store, id } = fixture
+  const { projectId } = store.canvas(id)
+  const graph = structuredClone(example)
+  graph.modelSettings = { model: 'canvas', effort: 'low' }
+  const [files, docs, structure, overview] = graph.nodes
+  files.modelSettings = {}
+  structure.modelSettings = { model: 'independent' }
+  overview.modelSettings = { model: 'review' }
+  if (agentNode) {
+    docs.agentCreated = true
+    store.setModelPreference(projectId, 'agentNode', agentNode)
+  }
+  store.edit(id, graph)
+  store.begin(id, 'run')
+  for (const { id: nodeId } of graph.nodes) {
+    store.activity(id, { nodeId, id: 'log', kind: 'commentary', text: 'Working on ' + nodeId })
+    store.checkpoint(id, nodeId === overview.id ? { nodeId, status: 'running' } : completed(nodeId))
+  }
+  store.stop(id)
+  const stopped = structuredClone(store.canvas(id))
+  assert.equal(stopped.run?.status, 'stopped')
+  assert.deepEqual(stopped.progress, [
+    completed('files'), completed('docs'), completed('structure'), { nodeId: 'overview', status: 'stopped' },
+  ])
+  assert.deepEqual(stopped.activity.map(event => event.nodeId), graph.nodes.map(node => node.id))
+  return { ...fixture, stopped, projectId }
+}
+
+test('a stopped run survives tab changes and resumes and retries only with the updated inherited inputs', t => {
+  const { store, id, open, stopped, projectId } = stoppedModelRun(t)
+  const other = store.newCanvas(projectId, { model: 'other' })
+  assert.equal(store.data.activeId, other.id)
+  const restored = open()
+  restored.setTabs(restored.data.tabs, id)
+  assert.deepEqual(restored.canvas(id), stopped)
+
+  const choice = { model: 'canvas', effort: 'high' }
+  const changed = chooseCanvasModel(stopped.graph, choice)
+  restored.edit(id, changed)
+  const retained = [completed('files'), completed('structure')]
+  assert.deepEqual(restored.canvas(id).progress, retained)
+  const reopened = open()
+  const saved = reopened.canvas(id)
+  assert.deepEqual(saved.progress, retained)
+  assert.deepEqual(saved.activity, stopped.activity)
+  assert.deepEqual(saved.run?.graph, stopped.graph)
+  assert.deepEqual(saved.run?.nodes.map(n => n.status), ['completed', 'stale', 'completed', 'stale'])
+  const prior = reopened.begin(id, 'resume')
+  const { graph } = reopened.canvas(id).run!
+  const plan = prepareRun(graph, prior, 'resume')
+  assert.deepEqual(plan.retained, retained)
+  assert.deepEqual(plan.pending.map(node => node.id), ['docs', 'overview'])
+  assert.deepEqual(plan.pending.map(node => resolveModelSettings({ kind: 'node', graph, node })),
+    [choice, { model: 'review' }])
+  const revised = { ...completed('docs'), output: 'Revised docs' }
+  reopened.checkpoint(id, revised)
+  reopened.checkpoint(id, completed('overview'))
+  reopened.interrupt(id)
+
+  const finished = open()
+  assert.deepEqual(finished.canvas(id).progress, [...retained, revised, completed('overview')])
+  const retry = { retry: 'docs' }
+  const results = finished.begin(id, retry)
+  const run = finished.canvas(id).run!
+  const retried = prepareRun(run.graph, results, retry)
+  assert.deepEqual(retried.retained, retained)
+  assert.deepEqual(retried.pending.map(node => node.id), ['docs'])
+  assert.deepEqual(resolveModelSettings({ kind: 'node', graph: run.graph, node: retried.pending[0] }), choice)
+  assert.deepEqual(finished.canvas(id).activity, stopped.activity)
+})
+
+test('retrying one inherited branch preserves Retry for its sibling across reopen', t => {
+  const { store, id, open } = setup(t)
+  const graph = structuredClone(example)
+  graph.modelSettings = { model: 'original' }
+  graph.nodes[0].modelSettings = { model: 'pinned' }
+  store.edit(id, graph)
+  store.begin(id, 'run')
+  for (const { id: nodeId, modelSettings } of graph.nodes) {
+    store.checkpoint(id, completed(nodeId), store.canvas(id).run!.dispatchId, {
+      nodeId, attemptId: 'first-' + nodeId, status: 'completed', model: (modelSettings ?? graph.modelSettings).model,
+    })
+  }
+  store.interrupt(id)
+  store.edit(id, chooseCanvasModel(graph, { model: 'updated' }))
+
+  const valid = [completed('files')]
+  for (const retry of ['docs', 'structure']) {
+    const reopened = open()
+    assert.deepEqual(reopened.canvas(id).progress, valid)
+    assert.throws(() => reopened.dispatch(id, { retry: 'overview' }), /completed upstream tasks/)
+    const { plan } = reopened.dispatch(id, { retry })
+    assert.deepEqual(plan.pending.map(node => node.id), [retry])
+    assert.deepEqual(plan.retained, valid)
+    assert.deepEqual(plan.outputs, new Map(valid.map(event => [event.nodeId, event.output])))
+    const revised = { ...completed(retry), output: 'Updated ' + retry }
+    reopened.checkpoint(id, revised, reopened.canvas(id).run!.dispatchId, {
+      nodeId: retry, attemptId: 'retry-' + retry, status: 'completed', model: 'updated',
+    })
+    reopened.interrupt(id)
+    valid.push(revised)
+  }
+  const { plan } = open().dispatch(id, 'resume')
+  assert.deepEqual(plan.retained, valid)
+  assert.deepEqual(plan.pending.map(node => node.id), ['overview'])
+})
+
+test('recovery compares the saved canvas selection to the one that produced its checkpoints', t => {
+  const { id, open, save, stopped } = stoppedModelRun(t)
+  save({ ...stopped, graph: chooseCanvasModel(stopped.graph, { model: 'changed' }) })
+  const recovered = open().canvas(id)
+  assert.deepEqual(recovered.progress, [completed('files'), completed('structure')])
+  assert.deepEqual(recovered.activity, stopped.activity)
+  assert.deepEqual(open().canvas(id), recovered)
+})
+
+test('an agent default masks a canvas change until the effective agent setting changes', t => {
+  const agent = { provider: 'local', model: 'agent', effort: 'high' }
+  const { store, id, open, save, projectId, stopped } = stoppedModelRun(t, agent)
+  store.edit(id, chooseCanvasModel(stopped.graph, { model: 'other' }))
+  const reopened = open()
+  const masked = structuredClone(reopened.canvas(id))
+  assert.deepEqual(masked.progress, stopped.progress)
+  assert.deepEqual(masked.run, stopped.run)
+  assert.deepEqual(masked.activity, stopped.activity)
+
+  reopened.setModelPreference(projectId, 'agentNode', { ...agent, effort: 'low' })
+  const retained = [completed('files'), completed('structure')]
+  assert.deepEqual(reopened.canvas(id).progress, retained)
+  // A newer project preference can be on disk alongside the older canvas file.
+  save(masked)
+  const recovered = open()
+  assert.deepEqual(recovered.canvas(id).progress, retained)
+  assert.deepEqual(recovered.canvas(id).activity, stopped.activity)
+  assert.deepEqual(recovered.begin(id, 'resume'), retained)
+})
 
 test('an older canvas without a run record resumes from completed results and keeps past usage', t => {
   const { store, id, open, save } = setup(t)

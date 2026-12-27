@@ -1,7 +1,9 @@
 import type { ChildNeed } from './child-needs'
+import { resolveModelSettings } from './model-preferences'
 import { isDetached, sameRef } from './node-context'
 import {
-  hasPending, type Activity, type Graph, type ModelSettings, type Progress, type RunMode, type Step,
+  hasPending, type Activity, type CanvasDoc, type Graph, type ModelPreferences, type ModelSettings, type Progress,
+  type RunMode, type Step,
 } from './shared'
 
 export function taskGraph(graph: Graph): Graph {
@@ -155,8 +157,12 @@ function sameNodeModel(before: Step, after: Step, allowLegacyCopy: boolean) {
 
 // Layout, titles and reported additions don't change the work. Reuse a
 // result only when the task, direct inputs and every upstream task still match.
-export function progressAfterEdit(before: Graph, after: Graph, progress: Progress[], current = before): Progress[] {
-  if (!progress.length) return progress
+export function checkpointInputs(
+  { graph: current, run }: Pick<CanvasDoc, 'graph' | 'run'>, after: Graph,
+  preferences?: ModelPreferences, priorPreferences = preferences,
+) {
+  const before = run?.graph ?? current
+  const approved = run?.agentNodeSettings === undefined ? priorPreferences : { agentNode: run.agentNodeSettings ?? undefined }
   const previous = reachable(before)
   const next = reachable(after)
   const nodes = new Map(previous.order.map(node => [node.id, node]))
@@ -164,7 +170,9 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
   // Check node-specific edits against the last saved graph as well.
   const saved = current === before ? nodes : new Map(current.nodes.map(node => [node.id, node]))
   const canvasChanged = !sameModelSettings(current.modelSettings, after.modelSettings)
+  const stale = new Map(run?.nodes?.filter(node => node.status === 'stale').map(node => [node.nodeId, node]))
   const valid = new Set<string>()
+  const changedModels = new Set<string>()
   for (const node of next.order) {
     const { id, instruction } = node
     const old = nodes.get(id)
@@ -177,18 +185,68 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
     if (!sameContext(old, node)) continue
     const inputs = next.parents.get(id)!
     const prior = previous.parents.get(id)!
-    if (inputs.size === prior.size && [...inputs].every(parent => prior.has(parent) && valid.has(parent))) {
-      valid.add(id)
-    }
+    if (inputs.size !== prior.size || ![...inputs].every(parent => prior.has(parent) && valid.has(parent))) continue
+    const priorModel = resolveModelSettings({ kind: 'node', graph: before, node: old, preferences: approved })
+    const nextModel = resolveModelSettings({ kind: 'node', graph: after, node, preferences })
+    // Undo can restore the old selection, never the discarded checkpoint.
+    if (stale.has(id)) {
+      if (stale.get(id)?.modelChanged) changedModels.add(id)
+    } else if (sameModelSettings(priorModel, nextModel)) valid.add(id)
+    else changedModels.add(id)
   }
+  return { valid, changedModels }
+}
+
+export function progressAfterEdit(before: Graph, after: Graph, progress: Progress[]): Progress[] {
+  if (!progress.length) return progress
+  const { valid } = checkpointInputs({ graph: before }, after)
   return progress.filter(event => valid.has(event.nodeId))
+}
+
+type Checkpoints = Pick<CanvasDoc, 'progress' | 'run'>
+
+// The editor and disk recovery retire the same results, including build
+// decisions for waiting children that have no worker checkpoint yet.
+export function retainCheckpoints<T extends Checkpoints>(doc: T, { valid, changedModels }: ReturnType<typeof checkpointInputs>): T {
+  const { run } = doc
+  const progress = doc.progress.filter(event => valid.has(event.nodeId))
+  if (!run || (!run.nodes?.some(node => !valid.has(node.nodeId)) &&
+    !run.buildDecisions?.some(decision => !valid.has(decision.childId)))) {
+    return progress.length === doc.progress.length ? doc : { ...doc, progress }
+  }
+  const nodes = run.nodes?.map(node => {
+    if (valid.has(node.nodeId)) return node
+    const { modelChanged, ...rest } = node
+    // A recorded attempt can still be retried with a new inherited model.
+    // Never reuse its output or handoff, or grant Retry to an untouched task.
+    const retryable = changedModels.has(node.nodeId) && node.attemptIds.length &&
+      (node.status === 'stale' ? modelChanged : doc.progress.some(p => p.nodeId === node.nodeId))
+    return { ...rest, status: 'stale' as const, ...(retryable && { modelChanged: true as const }) }
+  })
+  return { ...doc, progress, run: {
+    ...run, nodes,
+    pendingDecisions: run.pendingDecisions?.filter(d => valid.has(d.nodeId)),
+    ...(run.buildDecisions && { buildDecisions: run.buildDecisions.filter(d => valid.has(d.childId)) }),
+  } }
+}
+
+export function afterAgentModelChange<T extends Checkpoints & Pick<CanvasDoc, 'graph'>>(
+  doc: T, before?: ModelSettings, after?: ModelSettings,
+): T {
+  if (sameModelSettings(before, after) || (!doc.run && !doc.progress.length) ||
+    !doc.graph.nodes.some(node => node.agentCreated)) return doc
+  return retainCheckpoints(doc, checkpointInputs(doc, doc.graph, { agentNode: after }, { agentNode: before }))
+}
+
+export function retryAfterModelChange(run: CanvasDoc['run'], id: string) {
+  return run?.nodes?.some(node => node.nodeId === id && node.modelChanged && node.attemptIds.length)
 }
 
 export function completedOutput(event?: Progress) {
   if (event?.status === 'completed' && event.output?.trim()) return event.output
 }
 
-export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode) {
+export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode, priorRun?: CanvasDoc['run']) {
   if (hasPending(graph)) throw new Error('Review all pending nodes before running this canvas.')
   const plan = reachable(graph)
   if (!plan.order.length) {
@@ -211,7 +269,7 @@ export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode) {
     const output = completedOutput(saved)
     const event = saved?.status === 'completed' && !output ? undefined : saved
     const ready = [...plan.parents.get(node.id)!].every(parent => outputs.has(parent))
-    if (node.id === retry && (!event || !ready)) {
+    if (node.id === retry && (!ready || (!event && !retryAfterModelChange(priorRun, node.id)))) {
       throw new Error('Retry requires a previous attempt and completed upstream tasks.')
     }
     if (mode !== 'run' && node.id !== retry && event && ready && (retry !== undefined || output)) {

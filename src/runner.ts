@@ -29,6 +29,8 @@ type Options = TaskCheckout & {
   resolveProvider?: ResolveProvider
   mode?: RunMode
   progress?: Progress[]
+  // Desktop admission already verified the recovered checkpoints and retry evidence.
+  plan?: ReturnType<typeof prepareRun>
   onUsage?: (event: UsageAttempt) => void
   // Deliver terminal usage with its progress event so both can be committed together.
   atomicCheckpoints?: boolean
@@ -48,12 +50,12 @@ export async function runGraph(
   signal: AbortSignal,
   respond: CodexResponder,
   {
-    mode = 'run', progress = [], onUsage, atomicCheckpoints, onActivity, mentionContext, modelPreferences, resolveProvider,
+    mode = 'run', progress = [], plan, onUsage, atomicCheckpoints, onActivity, mentionContext, modelPreferences, resolveProvider,
     resultRevisions, verifyExperiment, buildBackend, onBuildDecisions,
   }: Options = {},
 ): Promise<void> {
   const dispatch = new AbortController()
-  const { tasks, order, parents, pending, retained, outputs } = prepareRun(graph, progress, mode)
+  const { tasks, order, parents, pending, retained, outputs } = plan ?? prepareRun(graph, progress, mode)
   function checkpoint(event: Progress, attempt?: UsageAttempt) {
     if (atomicCheckpoints) emit(event, attempt)
     else {

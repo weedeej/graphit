@@ -4,7 +4,9 @@ import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
 import type { CodexAnswer } from './codex-request'
 import { chooseCanvasModel, withModelPreferences, withoutProviderPreferences } from './model-preferences'
-import { activityAfterEdit, interruptProgress, progressAfterEdit, prepareRun, settledActivity } from './plan'
+import {
+  activityAfterEdit, afterAgentModelChange, checkpointInputs, interruptProgress, prepareRun, retainCheckpoints, settledActivity,
+} from './plan'
 import {
   hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, type CanvasDoc, type CanvasGroupState,
   type ChoicePin, type Graph, type ModelSettings, type Progress, type PromptRequest, type RunMode,
@@ -70,7 +72,9 @@ function openDocument(canvas: CanvasDoc, live?: DesktopSession['live']): Documen
 
 function finishRun(doc: Document, before: Graph, failed = false): Document {
   const unread = new Set(doc.unread)
-  if (!failed && doc.progress.every(event => event.status === 'completed')) {
+  const stale = new Set(doc.run?.nodes?.filter(node => node.status === 'stale').map(node => node.nodeId))
+  const progress = stale.size ? doc.progress.filter(event => !stale.has(event.nodeId)) : doc.progress
+  if (!failed && progress.every(event => event.status === 'completed')) {
     const existing = new Set(before.nodes.map(node => node.id))
     for (const node of doc.graph.nodes) {
       if (node.additionOf && !existing.has(node.id)) unread.add(node.id)
@@ -79,7 +83,7 @@ function finishRun(doc: Document, before: Graph, failed = false): Document {
   return {
     ...doc, unread, busy: false, stopping: false, activity: settledActivity(doc.activity),
     activityScope: undefined,
-    progress: failed ? doc.progress.map(interruptProgress) : doc.progress,
+    progress: failed ? progress.map(interruptProgress) : progress,
     usageAttempts: interruptedUsage(doc.usageAttempts),
     showActivity: !failed && doc.showActivity && !!doc.activity.length,
   }
@@ -127,8 +131,15 @@ export function useWorkspace(initial: DesktopSession) {
     setSavedDays(days)
   }
 
+  function changeAgentModel(projectId: string, settings?: ModelSettings) {
+    const before = projects.find(project => project.id === projectId)?.modelPreferences?.agentNode
+    setDocuments(docs => docs.map(doc => doc.projectId === projectId && !doc.busy
+      ? afterAgentModelChange(doc, before, settings) : doc))
+  }
+
   async function setModelPreference(projectId: string, scope: 'quickChat' | 'agentNode', settings?: ModelSettings) {
     const saved = await window.graphit.setModelPreference(projectId, scope, settings)
+    if (scope === 'agentNode') changeAgentModel(projectId, saved.agentNode)
     setProjects(prev => prev.map(project => {
       if (project.id !== projectId) return project
       const preferences = { ...project.modelPreferences }
@@ -139,6 +150,9 @@ export function useWorkspace(initial: DesktopSession) {
   }
 
   function forgetProviderPreferences(id: string) {
+    for (const project of projects) {
+      if (project.modelPreferences?.agentNode?.provider === id) changeAgentModel(project.id)
+    }
     setProjects(prev => prev.map(project => withoutProviderPreferences(project, id)))
   }
 
@@ -290,10 +304,10 @@ export function useWorkspace(initial: DesktopSession) {
     })
   }), [update])
 
-  useEffect(() => window.graphit.onRunEnded?.((id, dispatchId, error) => {
+  useEffect(() => window.graphit.onRunEnded?.((id, dispatchId, error, saved) => {
     if (active.current.get(id)?.dispatchId !== dispatchId) return
     active.current.delete(id)
-    update(id, doc => finishRun(doc, doc.run?.graph ?? doc.graph, error !== undefined))
+    update(id, doc => finishRun(saved ? { ...doc, run: saved } : doc, doc.run?.graph ?? doc.graph, error !== undefined))
     if (error !== undefined) warn(error)
   }), [update])
 
@@ -315,7 +329,8 @@ export function useWorkspace(initial: DesktopSession) {
 
   useEffect(() => window.graphit.onProgress((event, id, graph) => {
     update(id, doc => {
-      if (!doc.busy && event.status === 'running') return doc
+      if (!doc.busy && (event.status === 'running' ||
+        doc.run?.nodes?.some(node => node.nodeId === event.nodeId && node.status === 'stale'))) return doc
       const previous = doc.progress.find(p => p.nodeId === event.nodeId)
       const result: NodeProgress = event.status === 'running' ? { ...event } : settledProgress(event, previous)
       if (previous?.status === 'running' && event.status === 'running') {
@@ -375,14 +390,8 @@ export function useWorkspace(initial: DesktopSession) {
 
   function changeGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>) {
     if (doc.busy || doc.reviewing) return
-    const progress = progressAfterEdit(doc.graph, graph, doc.progress)
-    let run = doc.run
-    if (run?.buildDecisions?.length) {
-      // A blocked child can have a decision without a worker checkpoint.
-      const children = run.buildDecisions.map(d => ({ nodeId: d.childId, status: 'running' as const }))
-      const valid = new Set(progressAfterEdit(doc.graph, graph, children).map(p => p.nodeId))
-      run = { ...run, buildDecisions: run.buildDecisions.filter(d => valid.has(d.childId)) }
-    }
+    const preferences = projects.find(project => project.id === doc.projectId)?.modelPreferences
+    const { progress, run } = doc.run || doc.progress.length ? retainCheckpoints(doc, checkpointInputs(doc, graph, preferences)) : doc
     const lastInteractedAt = Date.now()
     update(doc.id, prev => ({
       ...prev, ...history, graph, progress, run, activity: activityAfterEdit(graph, prev.activity), lastInteractedAt,
@@ -421,7 +430,7 @@ export function useWorkspace(initial: DesktopSession) {
     }
     let retained: Progress[] | undefined
     try {
-      const progress = prepareRun(doc.graph, doc.progress, mode).retained
+      const progress = prepareRun(doc.graph, doc.progress, mode, doc.run).retained
       retained = progress
       update(id, prev => ({
         ...prev, progress, run: undefined, selection: null, showActivity: true, busy: true, stopping: false,

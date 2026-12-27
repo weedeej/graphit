@@ -220,6 +220,47 @@ test('a background canvas uses its own project’s agent model and falls back to
   ])
 })
 
+test('changing the agent default during a run keeps the prompt live and uses the new model on Retry after Stop', async t => {
+  const { id, project, invoke, saved, connect, answer } = await fixture(t)
+  const canvas = {
+    title: 'Review', modelSettings: { model: 'canvas' },
+    nodes: [
+      { id: 'start', title: 'Start', instruction: 'Read notes.', x: 0, y: 0, modelSettings: { model: 'pinned' } },
+      { id: 'task', title: 'Draft', instruction: 'Write a draft.', x: 1, y: 0, agentCreated: true },
+      { id: 'review', title: 'Review', instruction: 'Review the draft.', x: 2, y: 0 },
+    ],
+    edges: [{ source: 'start', target: 'task' }, { source: 'task', target: 'review' }],
+  }
+  await invoke('set-model-preference', project, 'agentNode', { model: 'original' })
+  const request = invoke('run', canvas, id, 'run')
+  await waitForWorker(t, () => assert.equal(saved(id).run?.pendingDecisions.length, 1))
+  const active = saved(id)
+  await invoke('set-model-preference', project, 'agentNode', { model: 'updated' })
+  assert.deepEqual(saved(id).progress, active.progress)
+  assert.deepEqual(saved(id).run.pendingDecisions, active.run.pendingDecisions)
+  assert.equal((await connect()).live.prompts[0].nodeId, 'review')
+  await invoke('stop', id)
+  await request
+  const stopped = saved(id)
+  assert.equal(stopped.run.status, 'stopped')
+
+  await invoke('run', stopped.graph, id, { retry: 'task' })
+  const retried = saved(id)
+  assert.deepEqual(retried.progress.map(p => p.nodeId), ['start', 'task'])
+  assert.deepEqual(retried.progress[0], active.progress[0])
+  const resume = invoke('run', retried.graph, id, 'resume')
+  await waitForWorker(t, () => assert.equal(saved(id).run.pendingDecisions.length, 1))
+  await answer((await connect()).live.prompts[0])
+  await resume
+  const completed = saved(id)
+  assert.equal(completed.run.status, 'completed')
+  assert.deepEqual(completed.progress.map(p => p.output), ['start result', 'task result', 'review result'])
+  assert.deepEqual(completed.usageAttempts.map(({ nodeId, model, status }) => [nodeId, model, status]), [
+    ['start', 'pinned', 'completed'], ['task', 'original', 'completed'], ['review', 'canvas', 'stopped'],
+    ['task', 'updated', 'completed'], ['review', 'canvas', 'completed'],
+  ])
+})
+
 test('a new canvas checks the destination Codex provider, model and options before reusing a saved choice', async t => {
   const { id, project, invoke, saved, workspace, other } = await fixture(t)
   const settings = { model: 'base', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'standard' }

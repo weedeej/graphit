@@ -410,8 +410,9 @@ function startDesktop() {
     checkGraph(graph)
     // Bind the run to the saved project, never to whichever tab is currently visible.
     store.edit(canvasId, graph)
-    const progress = store.begin(canvasId, mode)
-    const { dispatchId, folder, graph: runGraphSnapshot } = canvas.run!
+    const { plan } = store.dispatch(canvasId, mode)
+    const owner = connection
+    const { dispatchId, folder, graph: runGraphSnapshot, agentNodeSettings } = canvas.run!
     const controller = new AbortController()
     const run: ActiveRun = { controller, dispatchId, stopping: false }
     runs.set(canvasId, run)
@@ -451,8 +452,8 @@ function startDesktop() {
         live: (nodeId: string, mentions: Mention[]) => liveTurn(projectId, { canvasId, nodeId }, mentions),
       }
       await runGraph(runGraphSnapshot, folder, emit, controller.signal, respond, {
-        mode, progress, onUsage, onActivity, mentionContext, resolveProvider: providers.resolve,
-        modelPreferences: store.project(projectId).modelPreferences,
+        mode, plan, onUsage, onActivity, mentionContext, resolveProvider: providers.resolve,
+        modelPreferences: { agentNode: agentNodeSettings ?? undefined },
         buildBackend: desktopBuilds(folder, GRAPHIT_SOURCE_ROOT, userData),
         onBuildDecisions(decisions) {
           if (!active()) return
@@ -463,14 +464,14 @@ function startDesktop() {
         atomicCheckpoints: true,
       }).finally(() => settle(canvasId, run))
       // The invoke reply can reach the originating renderer before the last event.
-      const saved = store.canvas(canvasId).run
-      if (saved?.buildDecisions) return saved
+      return store.canvas(canvasId).run
     } catch (error) {
       failure = errorMessage(error)
       throw error
     } finally {
       runs.delete(canvasId)
-      send('run-ended', canvasId, dispatchId, failure)
+      // Reattached windows do not receive the original invoke reply.
+      send('run-ended', canvasId, dispatchId, failure, owner === connection ? undefined : canvas.run)
       quitIfIdle()
     }
   })

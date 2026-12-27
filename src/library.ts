@@ -12,7 +12,7 @@ import { validateHandoff } from './handoff'
 import { interactionDays } from './interaction-time'
 import { chooseModel, newCanvasSelection, withModelPreferences, withoutProviderPreferences } from './model-preferences'
 import { referenceTargets } from './node-context'
-import { activityAfterEdit, interruptProgress, runOrder, sameModelSettings, settledActivity } from './plan'
+import { activityAfterEdit, afterAgentModelChange, interruptProgress, runOrder, sameModelSettings, settledActivity } from './plan'
 import { checkPinDraft, checkProjectPins, validNodePinSource, type NodePinSource, type ProjectPin } from './project-pins'
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
 import { validResultEvidence, validResultNotes, type ResultEvidence } from './result-evidence'
@@ -310,7 +310,8 @@ export class LibraryStore {
       removed = false
       restored = restored.map(doc => {
         if (doc.run?.status === 'running') return doc
-        const next = recoverInputs(doc, doc.graph, this.project(doc.projectId).folder, restored, verifyCheckpoints)
+        const { folder, modelPreferences } = this.project(doc.projectId)
+        const next = recoverInputs(doc, doc.graph, folder, restored, verifyCheckpoints, modelPreferences)
         if (next.progress.length < doc.progress.length) removed = true
         next.activity = activityAfterEdit(doc.graph, doc.activity)
         return next
@@ -362,23 +363,39 @@ export class LibraryStore {
     return project
   }
 
+  private updateAgentModels(previous: Project) {
+    const before = previous.modelPreferences?.agentNode
+    const after = this.project(previous.id).modelPreferences?.agentNode
+    if (sameModelSettings(before, after)) return
+    for (const doc of this.data.canvases) {
+      if (doc.projectId !== previous.id || doc.run?.status === 'running') continue
+      const next = afterAgentModelChange(doc, before, after)
+      if (next !== doc) this.write(next, doc)
+    }
+  }
+
   setModelPreference(projectId: unknown, scope: unknown, settings?: unknown): ModelPreferences {
     const project = this.project(projectId)
     if (!validModelPreferenceScope(scope) || !validModelSettings(settings)) throw new Error('Invalid model preference.')
     // Listing a provider's models does not commit a new default.
     if (!settings?.provider || settings.model) {
       const next = withPreference(this.data, project, scope, settings)
-      if (next !== this.data) this.saveIndex(next)
+      if (next !== this.data) {
+        this.saveIndex(next)
+        if (scope === 'agentNode') this.updateAgentModels(project)
+      }
     }
     return structuredClone(this.project(projectId).modelPreferences ?? {})
   }
 
   forgetProviderModelPreferences(providerId: string) {
     if (typeof providerId !== 'string' || !providerId.trim()) throw new Error('Invalid provider.')
-    const projects = this.data.projects.map(project => withoutProviderPreferences(project, providerId))
-    if (projects.some((project, i) => project !== this.data.projects[i])) {
+    const previous = this.data.projects
+    const projects = previous.map(project => withoutProviderPreferences(project, providerId))
+    if (projects.some((project, i) => project !== previous[i])) {
       const source = projects.find(project => project.id === this.data.lastCanvasProjectId)
       this.saveIndex({ ...this.data, projects, lastCanvasProjectId: source?.modelPreferences?.lastCanvas && source.id })
+      for (const project of previous) this.updateAgentModels(project)
     }
   }
 
@@ -682,7 +699,7 @@ export class LibraryStore {
 
   private updateGraph(canvas: CanvasDoc, graph: Graph, groups: unknown = canvas.groups) {
     const project = this.project(canvas.projectId)
-    const next = recoverInputs(settled(canvas), graph, project.folder, this.data.canvases)
+    const next = recoverInputs(settled(canvas), graph, project.folder, this.data.canvases, false, project.modelPreferences)
     if (groups !== undefined) next.groups = normalizeCanvasGroups(graph, groups)
     const activity = activityAfterEdit(graph, canvas.activity)
     if (canvas.gitReviews) next.gitReviews = canvas.gitReviews.filter(r => graph.nodes.some(node => node.id === r.nodeId))
@@ -692,6 +709,10 @@ export class LibraryStore {
   }
 
   begin(id: string, mode: RunMode) {
+    return this.dispatch(id, mode).progress
+  }
+
+  dispatch(id: string, mode: RunMode) {
     const canvas = this.canvas(id)
     const folder = this.projectFolder(canvas.projectId)
     // A linked canvas can itself rely on a changed input. Recheck just this
@@ -713,8 +734,10 @@ export class LibraryStore {
       const previous = linked.get(doc.id)!
       if (!isDeepStrictEqual(doc, previous)) this.write(doc, previous)
     }
-    this.write(beginRun(prior, mode, folder, this.data.canvases), canvas)
-    return prior.progress
+    const { modelPreferences } = this.project(canvas.projectId)
+    const { canvas: next, plan } = beginRun(prior, mode, folder, this.data.canvases, modelPreferences)
+    this.write(next, canvas)
+    return { plan, progress: prior.progress }
   }
 
   isActive(id: string, dispatchId: string) {
@@ -808,14 +831,22 @@ export class LibraryStore {
   }
 
   stop(id: string, dispatchId?: string) {
-    const canvas = this.canvas(id)
-    if (accepts(canvas, dispatchId)) this.write(settled(canvas, true), canvas)
+    this.finish(id, dispatchId, true)
   }
 
   interrupt(id: string, dispatchId?: string) {
+    this.finish(id, dispatchId, false)
+  }
+
+  private finish(id: string, dispatchId: string | undefined, stop: boolean) {
     const canvas = this.canvas(id)
     if (!accepts(canvas, dispatchId)) return
-    const next = settled(canvas)
+    // A live dispatch keeps its own model through the last worker checkpoint.
+    // Recheck defaults before Stop publishes additions from finished handoff steps.
+    const approved = canvas.run?.agentNodeSettings
+    const current = this.project(canvas.projectId).modelPreferences?.agentNode
+    const checked = approved === undefined ? canvas : afterAgentModelChange(canvas, approved ?? undefined, current)
+    const next = settled(checked, stop)
     if (next !== canvas) this.write(next, canvas)
   }
 }

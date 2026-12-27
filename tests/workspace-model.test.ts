@@ -8,20 +8,21 @@ import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 import { LibraryStore } from '../src/library'
 import { chooseCanvasModel, chooseModel, inheritedSelection, resolveModelSettings } from '../src/model-preferences'
-import { example, type Graph, type Graphit } from '../src/shared'
+import { example, type Graph, type Graphit, type ModelSettings } from '../src/shared'
 
 const choice = { model: 'advanced', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'standard' } as const
 
-function setup(t: TestContext) {
+function setup(t: TestContext, legacyChoice?: ModelSettings) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-workspace-model-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
   const open = () => new LibraryStore(profile, profile)
   const store = open()
   const id = store.data.activeId
   const graph = structuredClone(example)
-  Object.assign(graph.nodes[0], inheritedSelection({ model: 'legacy' }))
+  Object.assign(graph.nodes[0], inheritedSelection(legacyChoice ?? { model: 'legacy' }))
   graph.nodes[1].modelSettings = {}
-  Object.assign(graph.nodes[2], inheritedSelection({ model: 'another' }))
+  Object.assign(graph.nodes[2], inheritedSelection(legacyChoice ?? { model: 'another' }))
+  Object.assign(graph.nodes[3], inheritedSelection(legacyChoice))
   store.edit(id, graph)
   store.begin(id, 'run')
   const results = graph.nodes.map(({ id }) => ({ nodeId: id, status: 'completed' as const, output: 'Saved ' + id }))
@@ -78,18 +79,19 @@ async function workspace(t: TestContext, store: LibraryStore) {
   return { page, click, current }
 }
 
-test('workspace model edits, Undo, Redo and Reset keep results and determine the next canvas choice', async t => {
+test('workspace model edits, Undo, Redo and Reset leave stale results cleared and determine the next canvas choice', async t => {
   const { store, open, id, graph, results } = setup(t)
   const { page, click, current } = await workspace(t, store)
+  assert.deepEqual(await current(), { graph, progress: results })
   const changed = chooseCanvasModel(graph, choice)
   async function check(action: string, expected: Graph) {
     await click(action)
-    assert.deepEqual(await current(), { graph: expected, progress: results })
+    assert.deepEqual(await current(), { graph: expected, progress: [] })
     await t.waitFor(() => assert.deepEqual(store.canvas(id).graph, expected))
     const saved = open().canvas(id)
     assert.deepEqual(saved.graph, expected)
     assert.deepEqual(saved.run?.graph, graph)
-    assert.deepEqual(saved.progress, results)
+    assert.deepEqual(saved.progress, [])
   }
   await check('Choose', changed)
   await click('Incomplete')
@@ -141,9 +143,12 @@ test('Undo and Redo preserve individual and whole proposal decisions without rev
 })
 
 test('a direct node Reset still invalidates that branch even after restoring an old inherited copy', t => {
-  const { id, store, graph, open, results } = setup(t)
+  // Retiring and restoring identical inherited copies leaves the original checkpoints usable.
+  const { id, store, graph, open, results } = setup(t, choice)
   store.edit(id, chooseCanvasModel(graph, choice))
+  assert.deepEqual(open().canvas(id).progress, results)
   store.edit(id, graph)
+  assert.deepEqual(open().canvas(id).progress, results)
   const reset = { ...graph, nodes: graph.nodes.with(2, chooseModel(graph.nodes[2])) }
   store.edit(id, reset)
   assert.deepEqual(open().canvas(id).progress, [results[0], results[1]])

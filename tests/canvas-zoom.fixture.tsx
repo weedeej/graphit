@@ -33,6 +33,7 @@ function render() {
     <ReactFlowProvider>
       <main className="workbench">
         <Canvas projectId="notes" graph={graph} events={events} liveActivity={new Map([['review', activity]])}
+          groups={[]} onGroupsChange={() => {}}
           waiting={() => false} unread={new Set()} dismissAddition={() => {}} locked={false}
           selection={null} select={() => {}} edit={() => {}} remove={() => {}} warn={() => {}} />
       </main>

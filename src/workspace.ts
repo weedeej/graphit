@@ -8,7 +8,8 @@ import type { CodexAnswer } from './codex-request'
 import { lastModelSettings } from './model-preferences'
 import { activityAfterEdit, interruptProgress, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
-  hasPending, interruptedUsage, updateUsage, type CanvasDoc, type ChoicePin, type Graph, type Progress, type PromptRequest, type RunMode,
+  hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, type CanvasDoc, type CanvasGroupState,
+  type ChoicePin, type Graph, type Progress, type PromptRequest, type RunMode,
 } from './shared'
 
 export type PendingPrompt = PromptRequest & { draftKey: object; sending?: boolean }
@@ -24,8 +25,10 @@ export type NodeProgress = Progress & {
   composer?: ComposerState
 }
 
-export type Document = Omit<CanvasDoc, 'progress'> & {
+export type Document = Omit<CanvasDoc, 'progress' | 'groups'> & {
   progress: NodeProgress[]
+  // Keep deleted members here for Undo. Only project and persist members in the current graph.
+  groups: CanvasGroupState[]
   past: Graph[]
   future: Graph[]
   selection: Selection
@@ -60,7 +63,8 @@ function openDocument(canvas: CanvasDoc, live?: DesktopSession['live']): Documen
     return steer ? { ...event, steerId: steer.steerId } : event
   }) : canvas.progress
   return {
-    ...canvas, progress, past: [], future: [], selection: null, showActivity: !!run,
+    ...canvas, progress, groups: normalizeCanvasGroups(canvas.graph, canvas.groups),
+    past: [], future: [], selection: null, showActivity: !!run,
     activityScope: run && { start: 0, dispatchId: run.dispatchId },
     busy: !!run, reviewing: false, stopping: run?.stopping ?? false, unread: new Set(),
   }
@@ -87,9 +91,9 @@ export function message(e: unknown) {
   return e instanceof Error ? e.message : String(e)
 }
 
-async function saveGraph(graph: Graph, id: string) {
+async function saveGraph(doc: Document, graph = doc.graph) {
   try {
-    await window.graphit.save(graph, id)
+    await window.graphit.save(graph, doc.id, normalizeCanvasGroups(graph, doc.groups))
   } catch (e) {
     throw new Error('Could not save the canvas. ' + message(e))
   }
@@ -180,7 +184,7 @@ export function useWorkspace(initial: DesktopSession) {
     update(id, prev => ({ ...prev, reviewing: true }))
     try {
       // Review reads the saved graph. Retry any unsaved edits before replacing the local copy.
-      await saveGraph(doc.graph, id)
+      await saveGraph(doc)
       warn('')
       const canvas = await window.graphit.reviewCanvas(id, decision, nodeId, lastModelSettings(doc.projectId))
       // Keep field edits undoable without rolling back a decision or its initial model settings.
@@ -199,7 +203,7 @@ export function useWorkspace(initial: DesktopSession) {
         return { ...graph, nodes }
       }
       update(id, prev => ({
-        ...prev, ...canvas, reviewing: false,
+        ...prev, ...canvas, groups: prev.groups, reviewing: false,
         past: prev.past.map(keepDecision), future: prev.future.map(keepDecision),
       }))
     } catch (e) {
@@ -350,6 +354,12 @@ export function useWorkspace(initial: DesktopSession) {
     })
   }), [update])
 
+  function changeGroups(doc: Document, groups: CanvasGroupState[]) {
+    update(doc.id, prev => ({ ...prev, groups }))
+    window.graphit.setCanvasGroups(doc.id, normalizeCanvasGroups(doc.graph, groups))
+      .catch(e => warn('Could not save the canvas. ' + message(e)))
+  }
+
   function changeGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>) {
     if (doc.busy || doc.reviewing) return
     const progress = progressAfterEdit(doc.graph, graph, doc.progress)
@@ -365,7 +375,7 @@ export function useWorkspace(initial: DesktopSession) {
       ...prev, ...history, graph, progress, run, activity: activityAfterEdit(graph, prev.activity), lastInteractedAt,
     }))
     warn('')
-    saveGraph(graph, doc.id).catch(e => warn(message(e)))
+    saveGraph(doc, graph).catch(e => warn(message(e)))
   }
 
   async function run(doc: Document, mode: RunMode) {
@@ -444,7 +454,7 @@ export function useWorkspace(initial: DesktopSession) {
   return {
     projects, documents, tabs, activeId, open, close, choose, choosing,
     autoCompleteDays, setAutoCompleteDays, setCanvasCompleted,
-    prompts: livePrompts, answerPrompt, error, warn, update, interact, changeGraph, changeComposer, review, run, stop,
+    prompts: livePrompts, answerPrompt, error, warn, update, interact, changeGraph, changeGroups, changeComposer, review, run, stop,
   }
 }
 

@@ -35,6 +35,7 @@ async function openLiveGraph(t, options) {
         projects: [project], canvases: [canvas], tabs: [canvas.id], activeId: canvas.id,
         live: { runs: [{ canvasId: canvas.id, dispatchId: run.dispatchId, stopping: false }], prompts: [], steers: [], chats: [] },
       }),
+      setCanvasGroups: async (id, groups) => { canvas.groups = structuredClone(groups) },
       onActivity: callback => { activity = callback; return () => {} },
       onPrompt: callback => { window.showPrompts = callback; return () => {} },
       onSteerReady: callback => { window.steerReady = callback; return () => {} },

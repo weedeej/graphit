@@ -8,7 +8,7 @@ import {
   Check, Circle, CircleAlert, CircleQuestionMark, CircleStop, LoaderCircle, Maximize, Minus,
   Network, NotepadText, PanelTop, Play, Plus, Redo2, Undo2, Unlink2, ZoomIn,
 } from 'lucide-react'
-import type { Activity, Edge, Graph, Progress, Step } from './shared'
+import type { Activity, CanvasGroupState, Edge, Graph, Progress, Step } from './shared'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { appRestartLabel } from './app-restart-view'
 import type { BuildDecision } from './build-needs'
@@ -181,6 +181,8 @@ function fittedViewport(nodes: Node[], w: number, h: number, top: `${number}px` 
 type Props = {
   projectId: string
   graph: Graph
+  groups: CanvasGroupState[]
+  onGroupsChange: (groups: CanvasGroupState[]) => void
   run?: RunState
   buildDecisions?: BuildDecision[]
   events: Map<string, Progress>
@@ -216,7 +218,8 @@ function ZoomControls({ onAdjust, onFit, onActualSize }: { onAdjust: () => void;
   )
 }
 
-export function Canvas({ projectId, graph, run, buildDecisions, events, liveActivity, waiting, questions, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
+export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, run, buildDecisions, events, liveActivity,
+  waiting, questions, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
   initialViewport, onViewportChange, fitRequest }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const panelWidth = useStore(state => state.width)
@@ -319,7 +322,8 @@ export function Canvas({ projectId, graph, run, buildDecisions, events, liveActi
       }),
     }
   })
-  const groups = useCanvasGroups(nodes, edges, node => !!node.data.activity?.length || !!node.data.questions)
+  const groups = useCanvasGroups(nodes, edges, groupState, onGroupsChange,
+    node => !!node.data.activity?.length || !!node.data.questions)
   const visibleSelection = selectedId && groups.visibleId(selectedId)
   // A group header occupies part of the row gap above its first member.
   const frames = groups.viewportNodes.filter(node => node.type === 'canvasGroup')
@@ -361,6 +365,7 @@ export function Canvas({ projectId, graph, run, buildDecisions, events, liveActi
   const answerHeight = revealSelected && fullDetail ? selected?.measured?.height : undefined
   const measure = { panelWidth, panelHeight, fitRequest, fitCount, additionCount, visibleSelection, answerHeight, answerWidth }
   const lastMeasure = useRef<typeof measure | null>(null)
+  const hiddenAtFit = useRef(new Set<string>())
   useLayoutEffect(() => {
     if (!flow.viewportInitialized || !panelWidth || !panelHeight) return
     // A reopened canvas may already have live cards. Wait for their first measurement before fitting.
@@ -372,7 +377,11 @@ export function Canvas({ projectId, graph, run, buildDecisions, events, liveActi
     lastMeasure.current = measure
     const resized = last?.panelWidth !== panelWidth || last.panelHeight !== panelHeight
     const refit = last && (last.fitRequest !== fitRequest || last.fitCount !== fitCount || additionCount > last.additionCount)
-    if (refit || (resized && !selectedId && !manual.current && !marquee)) {
+    // A reopened group may have been fitted as just a header. Expanding or ungrouping
+    // needs another fit only if the last one omitted the newly visible tasks.
+    const revealed = hiddenAtFit.current.size && groups.viewportNodes.some(node => hiddenAtFit.current.has(node.id))
+    if (refit || ((resized || revealed) && !selectedId && !manual.current && !marquee)) {
+      hiddenAtFit.current = new Set(nodes.filter(n => groups.visibleId(n.id) !== n.id).map(n => n.id))
       manual.current = false
       previousView.current = null
       onViewportChange?.(undefined)

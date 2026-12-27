@@ -24,7 +24,7 @@ import {
   type AppRestartRequest, type PendingDecision,
 } from './run-state'
 import {
-  example, interruptedUsage, updateUsage, validResultOrigin, type UsageAttempt, type Activity,
+  example, interruptedUsage, normalizeCanvasGroups, updateUsage, validResultOrigin, type UsageAttempt, type Activity,
   type CanvasDoc, type Experiment, type Graph, type Library, type ModelSettings,
   type Progress, type Project, type RunMode, type Step,
 } from './shared'
@@ -173,6 +173,13 @@ function migrateRestarts(doc: CanvasDoc) {
 function migrateSavedInputs(doc: CanvasDoc, canvases: CanvasDoc[]) {
   const { graph, run } = doc
   let changed = migrateSavedGraph(graph)
+  if (doc.groups !== undefined) {
+    const groups = normalizeCanvasGroups(graph, doc.groups)
+    if (!isDeepStrictEqual(doc.groups, groups)) {
+      doc.groups = groups
+      changed = true
+    }
+  }
   if (run) {
     if (migrateReferenceKeys(doc, canvases)) changed = true
     if (migrateSavedGraph(run.graph)) changed = true
@@ -567,20 +574,31 @@ export class LibraryStore {
     this.write({ ...canvas, progress: canvas.progress.with(index, updated) }, canvas)
   }
 
-  edit(id: string, graph: Graph) {
+  setCanvasGroups(id: unknown, groups: unknown) {
     const canvas = this.canvas(id)
-    if (isDeepStrictEqual(canvas.graph, graph)) return
+    const next = normalizeCanvasGroups(canvas.graph, groups)
+    if (isDeepStrictEqual(canvas.groups ?? [], next)) return
+    this.write({ ...canvas, groups: next, lastInteractedAt: Date.now() }, canvas)
+  }
+
+  edit(id: string, graph: Graph, groups?: unknown) {
+    const canvas = this.canvas(id)
+    if (isDeepStrictEqual(canvas.graph, graph)) {
+      if (groups !== undefined) this.setCanvasGroups(id, groups)
+      return
+    }
     checkGraph(graph)
     checkProposalEdit(canvas.graph, graph)
     // Keep an explicit edit from looking like a legacy model override on reopen.
     const nodes = graph.nodes.map(node =>
       node.inheritedModelSettings && !isDeepStrictEqual(node.modelSettings, node.inheritedModelSettings)
         ? chooseModel(node, node.modelSettings) : node)
-    this.updateGraph(canvas, { ...graph, nodes })
+    this.updateGraph(canvas, { ...graph, nodes }, groups)
   }
 
-  private updateGraph(canvas: CanvasDoc, graph: Graph) {
+  private updateGraph(canvas: CanvasDoc, graph: Graph, groups: unknown = canvas.groups) {
     const next = recoverInputs(settled(canvas), graph, this.project(canvas.projectId).folder, this.data.canvases)
+    if (groups !== undefined) next.groups = normalizeCanvasGroups(graph, groups)
     const activity = activityAfterEdit(graph, canvas.activity)
     if (canvas.gitReviews) next.gitReviews = canvas.gitReviews.filter(r => graph.nodes.some(node => node.id === r.nodeId))
     this.write({ ...next, activity, lastInteractedAt: Date.now() }, canvas)

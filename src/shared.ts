@@ -202,12 +202,14 @@ export function sameExperimentGroup(anchor: Experiment, experiment?: Experiment)
 }
 
 export type Project = { id: string; folder: string; pins?: ProjectPin[]; experiment?: Experiment }
+export type CanvasGroupState = { id: string; ids: string[]; collapsed: boolean }
 export type CanvasDoc = {
   id: string
   projectId: string
   lastInteractedAt?: number
   completed?: boolean
   graph: Graph
+  groups?: CanvasGroupState[]
   run?: RunState
   progress: Progress[]
   usageAttempts?: UsageAttempt[]
@@ -220,6 +222,27 @@ export type Library = {
   tabs: string[]
   activeId: string
   autoCompleteDays?: number
+}
+
+// Frames share the canvas node namespace. Only a surviving group can claim
+// members, and a task can belong to just one frame.
+export function normalizeCanvasGroups(graph: Graph, groups: unknown): CanvasGroupState[] {
+  if (!Array.isArray(groups) || !groups.length) return []
+  const nodes = new Set(graph.nodes.map(node => node.id))
+  const frames = new Set<string>()
+  const claimed = new Set<string>()
+  const result: CanvasGroupState[] = []
+  for (const group of groups) {
+    if (typeof group?.id !== 'string' || !group.id.trim() || nodes.has(group.id) ||
+      frames.has(group.id) || !Array.isArray(group.ids)) continue
+    const ids = new Set<string>()
+    for (const id of group.ids) if (nodes.has(id) && !claimed.has(id)) ids.add(id)
+    if (ids.size < 2) continue
+    result.push({ id: group.id, ids: [...ids], collapsed: group.collapsed === true })
+    frames.add(group.id)
+    for (const id of ids) claimed.add(id)
+  }
+  return result
 }
 
 // The first update establishes the local dispatch. Later ones need only its decisions.
@@ -267,7 +290,8 @@ export interface Graphit {
   reviewCanvas(id: string, decision: 'accept' | 'reject', nodeId?: string, settings?: ModelSettings): Promise<CanvasDoc>
   setTabs(tabs: string[], activeId: string): Promise<void>
   interact?(canvasId: string): Promise<void>
-  save(graph: Graph, canvasId: string): Promise<void>
+  setCanvasGroups(canvasId: string, groups: CanvasGroupState[]): Promise<void>
+  save(graph: Graph, canvasId: string, groups?: CanvasGroupState[]): Promise<void>
   run(graph: Graph, canvasId: string, mode: RunMode): Promise<RunState | void>
   stop(canvasId: string): Promise<void>
   codexStatus(): Promise<CodexStatus>

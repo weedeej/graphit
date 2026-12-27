@@ -15,10 +15,14 @@ export async function installCanvas(page, graph, runs = []) {
     const project = { id: 'project', folder: 'C:\\Projects\\Example' }
     const canvas = { id: 'canvas', projectId: project.id, graph, progress: [], activity: [] }
     let progress
-    const save = async next => { window.saved = structuredClone(next) }
+    const save = async (next, id, groups) => {
+      window.saved = structuredClone(next)
+      if (groups) canvas.groups = structuredClone(groups)
+    }
     window.graphit = {
       load: async () => ({ projects: [project], canvases: [canvas], tabs: [canvas.id], activeId: canvas.id }),
       save,
+      setCanvasGroups: async (id, groups) => { canvas.groups = structuredClone(groups) },
       setTabs: async () => {},
       onActivity: () => () => {},
       onPrompt: () => () => {},

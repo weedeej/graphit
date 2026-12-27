@@ -169,8 +169,8 @@ function startDesktop(build?: DesktopBuild) {
       // can change hands. A mutation during startup invalidates the marker.
       if (replacement && (['open-chat', 'send-chat', 'run', 'branch-result', 'choose-workspace',
         'git-review', 'git-stage', 'git-commit', 'adopt-experiments'].includes(channel) ||
-        (launching && ['save', 'set-canvas-completed', 'change-pin', 'pin-result', 'save-result-notes',
-          'review-canvas', 'interact'].includes(channel)))) replacement.abort()
+        (launching && ['save', 'set-canvas-groups', 'set-canvas-completed', 'change-pin', 'pin-result',
+          'save-result-notes', 'review-canvas', 'interact'].includes(channel)))) replacement.abort()
       try {
         return { value: await operation(...args) }
       } catch (error) {
@@ -279,13 +279,14 @@ function startDesktop(build?: DesktopBuild) {
     completeInactiveCanvases()
   })
   handle('interact', id => store.interact(id))
-  handle('save', (graph, id) => {
+  handle('set-canvas-groups', (id, groups) => store.setCanvasGroups(id, groups))
+  handle('save', (graph, id, groups) => {
     checkGraph(graph)
     const canvas = store.canvas(id)
     if (runs.has(canvas.id) && !isDeepStrictEqual(canvas.graph, graph)) {
       throw new Error('Wait for this canvas to finish running before editing it.')
     }
-    store.edit(canvas.id, graph)
+    store.edit(canvas.id, graph, groups)
   })
   let pendingPrompts: PromptRequest[] = []
   const prompts = new PromptRegistry(requests => {

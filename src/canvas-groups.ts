@@ -4,8 +4,7 @@ import {
   collapsedGroupHeight, groupHandles, groupHeaderHeight, groupPadding, type CanvasGroupNode,
 } from './canvas-group-node'
 import { height, width } from './layout'
-
-type Group = { id: string; ids: string[]; collapsed: boolean }
+import type { CanvasGroupState } from './shared'
 
 function memberBounds(members: Node[]) {
   let x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity
@@ -20,8 +19,10 @@ function memberBounds(members: Node[]) {
 
 // The canvas owns absolute task positions and real wire endpoints. Only React Flow
 // sees the parents, relative coordinates and temporary endpoints below.
-export function useCanvasGroups<N extends Node, E extends Edge>(nodes: N[], edges: E[], keepMounted?: (node: N) => boolean) {
-  const [groups, setGroups] = useState<Group[]>([])
+export function useCanvasGroups<N extends Node, E extends Edge>(
+  nodes: N[], edges: E[], groups: CanvasGroupState[], setGroups: (groups: CanvasGroupState[]) => void,
+  keepMounted?: (node: N) => boolean,
+) {
   const [dragOrigins, setDragOrigins] = useState<Map<string, XYPosition>>()
   const byId = new Map(nodes.map(node => [node.id, node]))
   const active = groups.flatMap(group => {
@@ -36,7 +37,7 @@ export function useCanvasGroups<N extends Node, E extends Edge>(nodes: N[], edge
       const group = { id: crypto.randomUUID(), ids: selected.map(node => node.id), collapsed: false }
       // A previous group may have lost members to deletion. Don't revive an
       // overlapping parent if those tasks return through undo.
-      setGroups(current => [...current.filter(g => !g.ids.some(id => group.ids.includes(id))), group])
+      setGroups([...groups.filter(g => !g.ids.some(id => group.ids.includes(id))), group])
     } : undefined
 
   function collapsedParent(id: string) {
@@ -85,8 +86,8 @@ export function useCanvasGroups<N extends Node, E extends Edge>(nodes: N[], edge
       style: { pointerEvents: 'none' },
       data: {
         label, collapsed, hasSelection, handles,
-        onToggle: () => setGroups(current => current.map(g => g.id === id ? { ...g, collapsed: !g.collapsed } : g)),
-        onUngroup: () => setGroups(current => current.filter(g => g.id !== id)),
+        onToggle: () => setGroups(groups.map(g => g.id === id ? { ...g, collapsed: !g.collapsed } : g)),
+        onUngroup: () => setGroups(groups.filter(g => g.id !== id)),
       },
     }
   })

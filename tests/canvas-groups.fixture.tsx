@@ -8,7 +8,7 @@ import '../src/canvas-controls.css'
 import { CanvasGroup, GroupSelectionButton } from '../src/canvas-group-node'
 import { useCanvasGroups } from '../src/canvas-groups'
 import { width, height, columnSpacing, rowSpacing } from '../src/layout'
-import type { Progress, Step } from '../src/shared'
+import type { CanvasGroupState, Progress, Step } from '../src/shared'
 
 type Task = Node<{ step: Step; event?: Progress }, 'task'>
 
@@ -48,7 +48,8 @@ const nodeTypes = {
 function Fixture() {
   const [nodes, setNodes] = useState(tasks)
   const [wire, inspect] = useState<(typeof edges)[number]>()
-  const groups = useCanvasGroups(nodes, edges)
+  const [groupState, setGroups] = useState<CanvasGroupState[]>([])
+  const groups = useCanvasGroups(nodes, edges, groupState, setGroups)
   Object.assign(window, { graph: { nodes, edges }, errors })
   const move: OnNodeDrag = (_, _node, moved) => {
     const positions = groups.positions(moved)

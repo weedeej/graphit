@@ -9,7 +9,7 @@ import { CanvasGroup, GroupSelectionButton } from '../src/canvas-group-node'
 import { useCanvasGroups } from '../src/canvas-groups'
 import { CanvasMiniMap } from '../src/canvas-minimap'
 import { columnSpacing, height, rowSpacing, width } from '../src/layout'
-import type { Progress, Step } from '../src/shared'
+import type { CanvasGroupState, Progress, Step } from '../src/shared'
 
 type Task = Node<{ step: Step; event: Progress; waiting: boolean }, 'task'>
 
@@ -33,10 +33,11 @@ const nodeTypes = {
 
 function Fixture() {
   const [status, setStatus] = useState<Progress['status']>('running')
+  const [groupState, setGroups] = useState<CanvasGroupState[]>([])
   const groups = useCanvasGroups([
     task('Draft', 0, 0, 'completed'), task('Review', 0, 1, status),
     task('Approval', 2, 0, 'running', true), task('Release', 2, 1, 'stopped'),
-  ], [])
+  ], [], groupState, setGroups)
   return (
     <main className="workbench">
       <nav className="sidebar" style={{ width: 'var(--sidebar-width)' }} />

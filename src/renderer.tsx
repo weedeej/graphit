@@ -350,6 +350,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
       </header>
       <div className="workspace-body">
         <Canvas projectId={doc.projectId} graph={graph} run={doc.run} locked={structureLocked} events={results} selection={selection}
+          groups={doc.groups} onGroupsChange={groups => workspace.changeGroups(doc, groups)}
           buildDecisions={doc.run?.buildDecisions} unread={doc.unread} dismissAddition={dismissAddition} waiting={waiting} questions={questions}
           liveActivity={liveActivity} initialViewport={viewports.get(id)} fitRequest={fitRequest}
           onViewportChange={viewport => viewport ? viewports.set(id, viewport) : viewports.delete(id)}

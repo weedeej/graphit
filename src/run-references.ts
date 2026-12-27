@@ -11,7 +11,7 @@ export function referenceKey(node: Step, canvas: CanvasDoc, docs: CanvasDoc[], m
   // During an edit the library still contains the previous graph.
   const canvases = docs.map(doc => doc.id === canvas.id ? canvas : doc)
   const references = nodeReferences(node, canvases, canvas.projectId)
-  // Restart signatures and older checkpoints include the original node labels.
+  // Older checkpoints include the original node labels.
   const source = <T extends { title: string }>(n: T) => mode === 'full' ? n : { ...n, title: undefined }
   const inputs = references.map(ref => {
     const { id } = ref

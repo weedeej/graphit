@@ -8,7 +8,6 @@ import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
 import './editor.css'
 import './shell.css'
-import { hasFailedRestart } from './app-restart'
 import type { DesktopSession } from './background'
 import { Canvas, sameEdge, Status, waitingLabel, type Selection } from './canvas'
 import { CanvasCompletionAction } from './canvas-menu'
@@ -108,8 +107,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const liveActivity = useMemo(() => cardActivity({ activity, activityScope, progress, usageAttempts, run: doc.run }),
     [activity, activityScope, progress, usageAttempts, doc.run])
   const completed = order.filter(node => results.get(node.id)?.status === 'completed').length
-  const restartFailed = hasFailedRestart(doc.run)
-  const resumable = (!!progress.length && completed < order.length) || restartFailed
+  const resumable = !!progress.length && completed < order.length
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
   const waiting = (nodeId: string) => prompts.some(request => request.nodeId === nodeId)
   const questions = (nodeId: string, view: 'card' | 'inspector' = 'card') => {
@@ -295,11 +293,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   return (
     <div className="canvas-page" onBlur={() => { lastField.current = undefined }}
       onPointerDownCapture={interact} onWheelCapture={interact}
-      onClickCapture={event => {
-        // Saving the restart choice records this interaction. A capture-phase
-        // render here would reset the keyboard toggle before React's onChange.
-        if (event.detail === 0 && !(event.target instanceof Element && event.target.closest('.app-restart-control'))) interact(event)
-      }}>
+      onClickCapture={event => { if (event.detail === 0) interact(event) }}>
       <header>
         <button className="workspace" title={folder || 'Choose folder'} disabled={choosing} onClick={choose}
           aria-label={folder ? 'Choose workspace folder, currently ' + folder : 'Choose folder'}>
@@ -349,7 +343,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
         )}
       </header>
       <div className="workspace-body">
-        <Canvas projectId={doc.projectId} graph={graph} run={doc.run} locked={structureLocked} events={results} selection={selection}
+        <Canvas projectId={doc.projectId} graph={graph} locked={structureLocked} events={results} selection={selection}
           groups={doc.groups} onGroupsChange={groups => workspace.changeGroups(doc, groups)}
           buildDecisions={doc.run?.buildDecisions} unread={doc.unread} dismissAddition={dismissAddition} waiting={waiting} questions={questions}
           liveActivity={liveActivity} initialViewport={viewports.get(id)} fitRequest={fitRequest}
@@ -369,7 +363,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
             close={() => select(null)} remove={pending ? undefined : remove}
             start={!pending && startNodeId(graph) !== selected.id
               ? singleClick(() => edit({ ...graph, startId: selected.id })) : undefined}
-            retry={!restartFailed && results.has(selected.id) ? () => run({ retry: selected.id }) : undefined}
+            retry={results.has(selected.id) ? () => run({ retry: selected.id }) : undefined}
             update={(updated, field) => {
               const nodes = graph.nodes.map(node => node === selected ? updated : node)
               edit({ ...graph, nodes }, field && field + ':' + selected.id)

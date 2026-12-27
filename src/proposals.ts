@@ -89,8 +89,7 @@ export function reviewedGraph(graph: Graph, decision: unknown, nodeId?: unknown,
 function reviewStructure(graph: Graph) {
   const nodes = graph.nodes.map(node => {
     if (node.pending) return node
-    const { title, instruction, mentions, context, needs, modelSettings, inheritedModelSettings,
-      restartApp, peerRestart, ...fixed } = node
+    const { title, instruction, mentions, context, needs, modelSettings, inheritedModelSettings, ...fixed } = node
     return fixed
   })
   return { ...graph, nodes }

@@ -119,8 +119,8 @@ async function verifyOutputs(root: string, stage: string, target: string, paths:
   }
   const hashes = []
   for (const path of await files(output)) {
-    // Crashpad may write this log beside Graphit.exe before the replacement
-    // confirms startup. files() has already rejected links and special files.
+    // Crashpad may write this log beside Graphit.exe when it runs.
+    // files() has already rejected links and special files.
     if (target === executable && path === 'debug.log') continue
     const file = join(output, path)
     if (file === main || file === worker) {
@@ -186,9 +186,8 @@ async function lookup(root: string, cache: string, target: string, signal: Abort
   }
 }
 
-async function build(root: string, cache: string, target: string, before: Snapshot, signal: AbortSignal, exclude?: string) {
-  const previous = await verified(root, cache, target, signal)
-  if (previous && (!exclude || relative(join(previous.stage, desktop, executable), exclude))) return
+async function build(root: string, cache: string, target: string, before: Snapshot, signal: AbortSignal) {
+  if (await verified(root, cache, target, signal)) return
   let reuse
   if (target === executable) {
     await share(root, cache, desktop, await snapshot(root, desktop, signal), signal)
@@ -242,11 +241,11 @@ function waitForJob(job: Promise<void>, signal: AbortSignal) {
 
 // An owner may stop independently of its waiters. Recheck its published
 // evidence inside the next job before deciding to invoke the recipe.
-async function share(root: string, cache: string, target: string, before: Snapshot, signal: AbortSignal, exclude?: string) {
+async function share(root: string, cache: string, target: string, before: Snapshot, signal: AbortSignal) {
   const id = join(cache, target)
   while (jobs.has(id)) await waitForJob(jobs.get(id)!, signal)
   signal.throwIfAborted()
-  const job = build(root, cache, target, before, signal, exclude)
+  const job = build(root, cache, target, before, signal)
   jobs.set(id, job)
   try {
     await job
@@ -255,35 +254,8 @@ async function share(root: string, cache: string, target: string, before: Snapsh
   }
 }
 
-export type DesktopBuild = { path: string; proof: string }
-
-function buildCache(root: string, userData: string) {
-  return join(userData, 'intermediate-builds', hash(root))
-}
-
-export async function verifiedDesktop(root: string, userData: string, signal: AbortSignal): Promise<DesktopBuild> {
-  signal.throwIfAborted()
-  await checkWorkspace(root, root)
-  const match = await lookup(root, buildCache(root, userData), executable, signal)
-  signal.throwIfAborted()
-  if (!match) throw new BuildError('The Graphit desktop package could not be verified.')
-  return { path: match.build.path, proof: match.proof }
-}
-
-export async function prepareDesktop(root: string, userData: string, signal: AbortSignal): Promise<DesktopBuild> {
-  signal.throwIfAborted()
-  await checkWorkspace(root, root)
-  const before = await snapshot(root, executable, signal)
-  // Never relaunch the current executable. If the inputs still match, reuse
-  // the compiled desktop but package it in a separate immutable directory.
-  await share(root, buildCache(root, userData), executable, before, signal, process.execPath)
-  const build = await verifiedDesktop(root, userData, signal)
-  if (!relative(process.execPath, build.path)) throw new BuildError('The replacement desktop is the current executable.')
-  return build
-}
-
 export function desktopBuilds(folder: string, root: string, userData: string): BuildBackend {
-  const cache = buildCache(root, userData)
+  const cache = join(userData, 'intermediate-builds', hash(root))
   const pending = new WeakMap<BuildTarget, Snapshot>()
   // A published decision describes a build, but only a fresh local inspection
   // can authorize execution. Pin its evidence even if the cache is rewritten.

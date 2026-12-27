@@ -291,9 +291,9 @@ test('a secret question and a structured request keep their own fields and actio
 // Fit the graph at full detail with both the sidebar and Activity open.
 const openCardGraph = t => openLiveGraph(t, { viewport: { width: 1920, height: 1080 } })
 
-test('Fit and minimum zoom show each first live entry and keep activity clear of questions and restart badges', async t => {
+test('Fit and minimum zoom show each first live entry and keep activity clear of questions and instructions', async t => {
   const { page, button } = await openLiveGraph(t, { viewport: { width: 1024, height: 768 }, colorScheme: 'dark' }, {
-    review: { restartApp: true }, check: { y: 156 }, entries: [],
+    check: { y: 156 }, entries: [],
   })
   const review = button('Review')
   const check = button('Check')
@@ -324,11 +324,11 @@ test('Fit and minimum zoom show each first live entry and keep activity clear of
   assert.equal(await page.getByRole('complementary', { name: 'Node' }).count(), 0)
   assert.doesNotMatch(await log.innerText(), /npm test/)
   assert.doesNotMatch(await other.innerText(), /Reading references/)
-  const badge = await review.getByRole('img', { name: 'Graphit restart requested' }).boundingBox()
+  const instruction = await review.getByText('Review notes.').boundingBox()
   const feed = await log.boundingBox()
-  assert.ok(badge.y + badge.height < feed.y)
-  await page.mouse.click(badge.x + badge.width / 2, feed.y + feed.height / 2)
-  assert.ok(await log.evaluate(element => element === document.activeElement), 'The log receives clicks below the badge')
+  assert.ok(instruction.y + instruction.height <= feed.y)
+  await page.mouse.click(feed.x + feed.width / 2, feed.y + feed.height / 2)
+  assert.ok(await log.evaluate(element => element === document.activeElement), 'The log receives clicks below the instructions')
 
   while (await scale.innerText() !== '10%') {
     const before = await scale.innerText()

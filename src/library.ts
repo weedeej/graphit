@@ -1,10 +1,9 @@
-import { createHmac, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
 import type { BuildDecision } from './build-needs'
-import type { DesktopBuild } from './desktop-builds'
 import { commitId, verifyWorktree } from './git-worktree'
 import { checkGraph, loadGraph, migrateSavedGraph, saveJson, withSnapshot } from './graph-store'
 import type { GitReviewState } from './git-review'
@@ -17,11 +16,10 @@ import { activityAfterEdit, interruptProgress, runOrder, settledActivity } from 
 import { checkPinDraft, checkProjectPins, validNodePinSource, type NodePinSource, type ProjectPin } from './project-pins'
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
 import { validResultEvidence, validResultNotes, type ResultEvidence } from './result-evidence'
-import { migrateReferenceKeys, referenceKey } from './run-references'
+import { migrateReferenceKeys } from './run-references'
 import {
-  advanceRun, beginRun, canContinueAppRestart, canRelaunchApp, pendingAppRestarts, recoverInputs, settleRun,
-  validBuildDecisions, validDecision, validRun,
-  type AppRestartRequest, type PendingDecision,
+  advanceRun, beginRun, recoverInputs, settleRun, validBuildDecisions, validDecision, validRun,
+  type PendingDecision,
 } from './run-state'
 import {
   example, interruptedUsage, normalizeCanvasGroups, updateUsage, validResultOrigin, type UsageAttempt, type Activity,
@@ -128,48 +126,6 @@ function settled(canvas: CanvasDoc, stop = false): CanvasDoc {
   }
 }
 
-// A 0.1.28 profile can include prompt and steering receipts. Never carry
-// those instructions forward. Its launcher spent the receipt before relaunch,
-// so a checked, finished task in a legacy marker still needs confirmation.
-function migrateRestarts(doc: CanvasDoc) {
-  const { run } = doc
-  if (!run || !Array.isArray(run.nodes)) return false
-  let changed = false
-  for (const node of run.nodes) {
-    if (node && 'restartSteering' in node) {
-      delete node.restartSteering
-      changed = true
-    }
-  }
-  if (Array.isArray(run.appRestarts) && Array.isArray(run.graph?.nodes)) {
-    run.appRestarts = run.appRestarts.filter(record => {
-      if (!record) return true
-      if (['prompt', 'steering', 'both'].includes(record.source)) {
-        changed = true
-        if (!run.graph.nodes.some(node => node?.id === record.nodeId && node.restartApp === true)) return false
-        record.source = 'manual'
-      }
-      const complete = run.nodes.some(node => node?.nodeId === record.nodeId && node.status === 'completed')
-      if (record.state === 'pending' && !complete) {
-        changed = true
-        return false
-      }
-      if (record.state === 'consumed' && 'relaunchFailed' in record && record.relaunchFailed === true) {
-        changed = true
-        delete record.relaunchFailed
-        // Historical failures can refer to an attempt since superseded.
-        // Only the last attempt of a completed task can be recovered.
-        const node = run.nodes.find(node => node?.nodeId === record.nodeId)
-        if (!complete || node?.attemptIds?.at(-1) !== record.attemptId) return false
-        record.dispatchId = run.dispatchId
-        record.state = 'failed'
-      }
-      return true
-    })
-  }
-  return changed
-}
-
 function migrateSavedInputs(doc: CanvasDoc, canvases: CanvasDoc[]) {
   const { graph, run } = doc
   let changed = migrateSavedGraph(graph)
@@ -183,18 +139,23 @@ function migrateSavedInputs(doc: CanvasDoc, canvases: CanvasDoc[]) {
   if (run) {
     if (migrateReferenceKeys(doc, canvases)) changed = true
     if (migrateSavedGraph(run.graph)) changed = true
+    // Retire old launch requests without editing the tasks or their checkpoints.
+    if ('appRestarts' in run) {
+      delete run.appRestarts
+      changed = true
+    }
+    for (const node of run.nodes) {
+      if ('restartSteering' in node) {
+        delete node.restartSteering
+        changed = true
+      }
+    }
     if ('preferences' in run) {
       delete run.preferences
       changed = true
     }
   }
   return changed
-}
-
-type RestartMarker = { canvasId: string; digest: string }
-
-function desktopProof(token: string, { path, proof }: DesktopBuild, markers: RestartMarker[]) {
-  return createHmac('sha256', token).update(JSON.stringify([path, proof, markers])).digest('hex')
 }
 
 function restoredCanvas(doc: CanvasDoc) {
@@ -244,13 +205,9 @@ function requireResolvedDecisions(canvas: CanvasDoc, nodeId: string) {
 export class LibraryStore {
   readonly data: Library
   private readonly index: string
-  private readonly appRestartPath: string
-  private readonly restartOriginals = new Map<string, CanvasDoc>()
-  private legacyToken?: string
 
   constructor(private readonly profile: string, initialFolder: string) {
     this.index = join(profile, 'library.json')
-    this.appRestartPath = join(profile, 'app-restart.json')
     const manifest = readOptional(this.index)
     if (manifest === undefined) {
       const legacy = readOptional(join(profile, 'workspace.json')) as { workspace: string } | undefined
@@ -275,11 +232,6 @@ export class LibraryStore {
       new Set(ids).size !== ids.length || !validTabs(ids, tabs, activeId) || !validAutoCompleteDays(autoCompleteDays)) {
       throw new Error('Invalid project library at ' + this.index)
     }
-    let markers: unknown
-    try { markers = readOptional(this.appRestartPath) } catch { /* Report a broken marker when claiming it. */ }
-    const signed = Array.isArray(markers) ? markers : (markers as { markers?: unknown })?.markers
-    const signedIds = new Set(Array.isArray(signed) ? signed.map(marker => marker?.canvasId) : [])
-    const originals = new Map<string, CanvasDoc>()
     const migrated = new Set<string>()
     const canvases = ids.map(id => {
       const path = join(this.folder(id), 'canvas.json')
@@ -288,8 +240,6 @@ export class LibraryStore {
         (doc.completed !== undefined && typeof doc.completed !== 'boolean') ||
         !Array.isArray(doc.progress) || !Array.isArray(doc.activity)) throw new Error('Invalid canvas at ' + path)
       checkGraph(doc.graph)
-      if (signedIds.has(id)) originals.set(id, structuredClone(doc))
-      if (migrateRestarts(doc)) migrated.add(doc.id)
       if ((doc.usageAttempts !== undefined && (!Array.isArray(doc.usageAttempts) ||
           !doc.usageAttempts.every(a => typeof a?.attemptId === 'string' && a.attemptId.trim() && typeof a.nodeId === 'string' &&
             (a.stepIndex === undefined || (Number.isSafeInteger(a.stepIndex) && a.stepIndex >= 0)) &&
@@ -312,8 +262,6 @@ export class LibraryStore {
     // Old reference keys can only be verified once every source canvas is loaded.
     for (const doc of canvases) {
       if (migrateSavedInputs(doc, canvases)) migrated.add(doc.id)
-      const original = originals.get(doc.id)
-      if (original && (Array.isArray(markers) || migrated.has(doc.id))) this.restartOriginals.set(doc.id, original)
     }
     for (const project of projects) checkProjectPins(project, canvases)
     this.data = { projects, canvases, tabs, activeId, ...(autoCompleteDays !== undefined && { autoCompleteDays }) }
@@ -512,8 +460,7 @@ export class LibraryStore {
     const ids: string[] = []
     if (autoCompleteDays === undefined) return ids
     for (const canvas of canvases) {
-      if (canvas.completed || canvas.run?.status === 'running' || canvas.lastInteractedAt === undefined ||
-        canvas.run?.appRestarts?.some(record => record.state !== 'consumed')) continue
+      if (canvas.completed || canvas.run?.status === 'running' || canvas.lastInteractedAt === undefined) continue
       if (interactionDays(new Date(canvas.lastInteractedAt), now) >= autoCompleteDays) {
         try {
           this.write({ ...canvas, completed: true }, canvas)
@@ -602,7 +549,7 @@ export class LibraryStore {
     this.write({ ...next, activity, lastInteractedAt: Date.now() }, canvas)
   }
 
-  begin(id: string, mode: RunMode, continuingRetry = false) {
+  begin(id: string, mode: RunMode) {
     const canvas = this.canvas(id)
     const folder = this.projectFolder(canvas.projectId)
     // A linked canvas can itself rely on a changed input. Recheck just this
@@ -624,7 +571,7 @@ export class LibraryStore {
       const previous = linked.get(doc.id)!
       if (!isDeepStrictEqual(doc, previous)) this.write(doc, previous)
     }
-    this.write(beginRun(prior, mode, folder, this.data.canvases, continuingRetry), canvas)
+    this.write(beginRun(prior, mode, folder, this.data.canvases), canvas)
     return prior.progress
   }
 
@@ -669,7 +616,7 @@ export class LibraryStore {
   checkpoint(id: string, event: Progress, dispatchId?: string, usage?: UsageAttempt) {
     const canvas = this.canvas(id)
     if (!accepts(canvas, dispatchId, event.nodeId, usage)) return
-    // A superseded attempt cannot finish its replacement or cancel its restart.
+    // A superseded attempt cannot finish its replacement.
     if (usage) {
       const ids = canvas.run?.nodes.find(node => node.nodeId === event.nodeId)?.attemptIds
       if (ids?.at(-1) !== usage.attemptId && ids?.includes(usage.attemptId)) return
@@ -697,171 +644,6 @@ export class LibraryStore {
     return updated
   }
 
-  // The verified child receives the key over IPC. Bind it to this exact
-  // checkpoint, project pins and the inputs of tasks still to dispatch.
-  private restartDigest(token: string, doc: CanvasDoc, canvases: CanvasDoc[]) {
-    const references = runOrder(doc.graph).map(node => referenceKey(node, doc, canvases, 'full'))
-    return createHmac('sha256', token).update(JSON.stringify([this.project(doc.projectId), doc, references])).digest('hex')
-  }
-
-  private matchesRestart(token: string, doc: CanvasDoc, marker: RestartMarker, legacy = false) {
-    // Older desktops signed the original canvas, including saved rules.
-    // Verify that exact document and allow only the applicable migrations.
-    const original = this.restartOriginals.get(doc.id)
-    if (this.restartDigest(token, original ?? doc, this.data.canvases) !== marker.digest) return false
-    if (!original) return !legacy
-    const expected = structuredClone(original)
-    if (legacy) migrateRestarts(expected)
-    migrateSavedInputs(expected, this.data.canvases)
-    return isDeepStrictEqual(expected, doc)
-  }
-
-  // The bridge can upgrade only a valid 0.1.28 marker for an explicitly
-  // checked task. Validate its original digest before binding the new build.
-  legacyAppRestart(token: string): boolean {
-    const markers = readOptional(this.appRestartPath)
-    if (!token || !Array.isArray(markers) || !markers.length || markers.length !== this.restartOriginals.size) return false
-    const verified = markers.every(marker => {
-      const doc = this.data.canvases.find(c => c.id === marker?.canvasId)
-      return doc && this.matchesRestart(token, doc, marker, true) && canRelaunchApp(doc, 'consumed')
-    })
-    if (!verified || new Set(markers.map(marker => marker.canvasId)).size !== this.restartOriginals.size) return false
-    // A stray legacy marker must never renew a previously consumed request.
-    // Only a matching token and the exact original checkpoint can authorize
-    // replacing those receipts with pending ones.
-    for (const id of this.restartOriginals.keys()) {
-      this.workspace(id)
-      const doc = this.canvas(id)
-      const run = doc.run!
-      const appRestarts = run.appRestarts!.map(record => record.dispatchId === run.dispatchId
-        ? { ...record, state: 'pending' as const } : record)
-      this.write({ ...doc, run: { ...run, appRestarts } }, doc)
-    }
-    this.legacyToken = token
-    return true
-  }
-
-  bindLegacyAppRestart(token: string, build: DesktopBuild) {
-    if (this.legacyToken !== token || !this.restartOriginals.size) return false
-    const targets = [...this.restartOriginals.keys()].map(id => this.canvas(id))
-    if (!targets.every(doc => canRelaunchApp(doc))) return false
-    this.bindAppRestart(token, build, targets)
-    this.restartOriginals.clear()
-    this.legacyToken = undefined
-    return true
-  }
-
-  private bindAppRestart(token: string, build: DesktopBuild, targets: CanvasDoc[]) {
-    const markers = targets.map(doc => ({ canvasId: doc.id, digest: this.restartDigest(token, doc, this.data.canvases) }))
-    saveJson(this.appRestartPath, { markers, desktop: desktopProof(token, build, markers) })
-  }
-
-  prepareAppRestart(requests: AppRestartRequest[], build: DesktopBuild) {
-    if (existsSync(this.appRestartPath)) return
-    const targets = new Map<string, CanvasDoc>()
-    for (const { canvasId } of requests) {
-      const doc = this.data.canvases.find(c => c.id === canvasId)
-      if (!doc?.run || doc.usageAttempts?.some(a => a.status === 'running')) return
-      const expected = pendingAppRestarts(doc.run)
-      if (!expected.length || expected.length !== requests.filter(r => r.canvasId === canvasId).length ||
-        !expected.every(r => requests.some(request => isDeepStrictEqual(r, request)))) return
-      this.workspace(canvasId)
-      targets.set(canvasId, settled(doc))
-    }
-    // A Quick Chat request has no graph targets. Other running canvases must
-    // have drained before publishing either kind of restart.
-    if (this.data.canvases.some(c => c.run?.status === 'running' && !targets.has(c.id))) return
-    const canvases = this.recover(this.data.canvases.map(doc => targets.get(doc.id) ?? doc), true)
-    for (const [canvasId, doc] of targets) {
-      if (!isDeepStrictEqual(doc, canvases.find(c => c.id === canvasId)) || !canRelaunchApp(doc)) return
-    }
-    // Publish permission last. No request is consumed by building or launching.
-    for (const doc of targets.values()) this.write(doc, this.canvas(doc.id))
-    const token = randomUUID()
-    this.bindAppRestart(token, build, [...targets.values()])
-    return token
-  }
-
-  discardAppRestart() {
-    rmSync(this.appRestartPath, { force: true })
-  }
-
-  cancelAppRestart() {
-    this.discardAppRestart()
-    for (const { id, run } of this.data.canvases) if (run) this.failAppRestart(id, run.dispatchId)
-  }
-
-  failAppRestart(id: string, dispatchId: string) {
-    const canvas = this.canvas(id)
-    if (canvas.run?.dispatchId !== dispatchId || !pendingAppRestarts(canvas.run).length) return
-    const doc = settled(canvas)
-    const run = doc.run!
-    const appRestarts = run.appRestarts!.map(record => record.state === 'pending'
-      ? { ...record, state: 'failed' as const } : record)
-    const updated = { ...run, appRestarts }
-    this.write({ ...doc, run: updated }, canvas)
-    return updated
-  }
-
-  takeAppRestart(token?: string, build?: DesktopBuild, report?: (message: string) => void): CanvasDoc[] {
-    const { canvases, tabs, activeId } = this.data
-    const ready: CanvasDoc[] = []
-    const opened = new Set<string>()
-    // A signed 0.1.28 restart that bypassed the bridge has no verified
-    // replacement. Only downgrade receipts that this token can authenticate.
-    if (token && this.restartOriginals.size) this.legacyAppRestart(token)
-    const pending = canvases.filter(doc => doc.run && pendingAppRestarts(doc.run).length)
-    const saved = existsSync(this.appRestartPath)
-    if (!saved && !pending.length && !token) return []
-    let failed = false
-    try {
-      const envelope = readOptional(this.appRestartPath) as { desktop: string; markers: RestartMarker[] } | undefined
-      // Retire the permission before dispatch, including on an ordinary launch.
-      this.discardAppRestart()
-      if (!token || !build || !Array.isArray(envelope?.markers) ||
-          envelope.desktop !== desktopProof(token, build, envelope.markers)) {
-        failed = true
-      } else {
-        for (const marker of envelope.markers) {
-          const doc = pending.find(c => c.id === marker.canvasId)
-          if (!doc || opened.has(doc.id) || !this.matchesRestart(token, doc, marker) || !canRelaunchApp(doc)) {
-            failed = true
-            continue
-          }
-          try {
-            this.workspace(doc.id)
-            const run = doc.run!
-            const appRestarts = run.appRestarts!.map(record => record.state === 'pending'
-              ? { ...record, state: 'consumed' as const } : record)
-            this.write({ ...doc, run: { ...run, appRestarts } }, doc)
-            opened.add(doc.id)
-            if (canContinueAppRestart(doc)) ready.push(doc)
-          } catch (error) {
-            failed = true
-            console.error(error)
-          }
-        }
-      }
-    } catch (error) {
-      failed = true
-      console.error(error)
-      this.discardAppRestart()
-    }
-    this.restartOriginals.clear()
-    for (const doc of pending) {
-      if (opened.has(doc.id)) continue
-      this.failAppRestart(doc.id, doc.run!.dispatchId)
-      failed = true
-    }
-    if (opened.size) {
-      const [first] = opened
-      this.setTabs([...new Set([...tabs, ...opened])], opened.has(activeId) ? activeId : first)
-    }
-    if (failed) report?.('Graphit could not confirm the expected desktop build and checkpoint. ' +
-      (pending.length ? 'Choose Resume to retry the restart.' : 'Automatic resume was cancelled.'))
-    return ready
-  }
-
   pendingDecision(id: string, dispatchId: string, decision: PendingDecision) {
     const canvas = this.canvas(id)
     const { run } = canvas
@@ -886,10 +668,6 @@ export class LibraryStore {
   stop(id: string, dispatchId?: string) {
     const canvas = this.canvas(id)
     if (accepts(canvas, dispatchId)) this.write(settled(canvas, true), canvas)
-    else if (canvas.run && canvas.run.dispatchId === dispatchId && pendingAppRestarts(canvas.run).length) {
-      // The launcher is waiting for the replacement process to verify itself.
-      this.write({ ...canvas, run: settleRun(canvas.run, true) }, canvas)
-    }
   }
 
   interrupt(id: string, dispatchId?: string) {

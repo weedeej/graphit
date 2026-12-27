@@ -156,7 +156,6 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
     const { id, instruction } = node
     const old = nodes.get(id)
     if (!old || old.instruction !== instruction) continue
-    if ((old.restartApp === true) !== (node.restartApp === true)) continue
     if (!sameResultEvidence(old.resultEvidence, node.resultEvidence)) continue
     if (!sameChildNeeds(old.needs, node.needs)) continue
     // A manual Default, a reset and an inherited selection are distinct edits.
@@ -177,7 +176,7 @@ export function completedOutput(event?: Progress) {
   if (event?.status === 'completed' && event.output?.trim()) return event.output
 }
 
-export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode, continuingRetry = false) {
+export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode) {
   if (hasPending(graph)) throw new Error('Review all pending nodes before running this canvas.')
   const plan = reachable(graph)
   if (!plan.order.length) {
@@ -212,9 +211,7 @@ export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode, co
       }
       // Resume schedules unfinished steps, retaining the last checkpoint even
       // if the run stops before this ready task starts again.
-      // A new Retry starts fresh. Continuing the interrupted Retry still owns
-      // only this task and must not repeat its completed turns.
-      if ((mode === 'resume' || (continuingRetry && node.id === retry)) && ready && event?.handoff) retained.push(event)
+      if (mode === 'resume' && ready && event?.handoff) retained.push(event)
       pending.push(node)
     }
   }

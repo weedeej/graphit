@@ -3,7 +3,7 @@
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
-.node-inspector > label:not(.app-restart-control) {
+.node-inspector > label {
   margin-bottom: var(--panel-gap);
   color: var(--ink);
   font-size: 13px;
@@ -95,7 +95,6 @@
   line-height: 1.5;
   color: var(--text);
 }
-.node-inspector.live .app-restart-control { margin-top: 6px; }
 .node-inspector.live .inspector-turn > h3 {
   margin-bottom: min(10px, var(--panel-gap));
   color: var(--accent);

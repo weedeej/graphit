@@ -41,7 +41,7 @@
   --feed-gap: 2px;
   padding-block: 4px;
 }
-.task.compact:is(.start, :has(> .node-restart-indicator)):has(> .task-activity + .task-questions) {
+.task.compact.start:has(> .task-activity + .task-questions) {
   padding-block: 10px 3px;
 }
 /* Keep the header compact while the live log and answer share a stacked card.

@@ -4,16 +4,14 @@ import { mkdirSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
-import { applyChatProgress, chatInstruction, chatRestartPending, type DesktopSession, type LiveChat } from './background'
+import { applyChatProgress, chatInstruction, type DesktopSession, type LiveChat } from './background'
 import { BrowserPreviews, previewScheme } from './browser-preview'
-import { BuildError } from './build-needs'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
 import { adoptExperiments, compareExperiments } from './comparison'
 import { steerActivity } from './codex-activity'
 import type { CodexResponder } from './codex-request'
-import { desktopBuilds, prepareDesktop, type DesktopBuild } from './desktop-builds'
-import { confirmDesktop, launchDesktop } from './desktop-restart'
+import { desktopBuilds } from './desktop-builds'
 import { completedEdits, nodeResultEdits, resultBranch } from './experiment'
 import { gitChanges, gitFile } from './git-changes'
 import { gitCommit, gitCommitPreview, validCommitAction, validCommitRequest } from './git-commit'
@@ -34,7 +32,7 @@ import { PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore } from './providers'
 import { validResultNotes } from './result-evidence'
 import { openResultSource } from './result-source'
-import { pendingAppRestarts, type AppRestartRequest, type RunState } from './run-state'
+import type { RunState } from './run-state'
 import { runGraph, runTask } from './runner'
 import { isManagedProvider, type Activity, type ChatProgress, type Mention, type Progress, type RunMode,
   type PromptRequest, type ResultOrigin, type SteerTarget, type UsageAttempt } from './shared'
@@ -46,7 +44,6 @@ const profile = app.commandLine.getSwitchValue('user-data-dir') || join(app.getP
 mkdirSync(profile, { recursive: true })
 app.setPath('userData', resolve(profile))
 const userData = app.getPath('userData')
-const restartSwitch = 'graphit-restart'
 
 protocol.registerSchemesAsPrivileged([{
   scheme: previewScheme,
@@ -144,7 +141,7 @@ function createWindow(previews: BrowserPreviews) {
 
 // One owner per locked profile. Windows subscribe to it and never start or
 // recover workers just by connecting.
-function startDesktop(build?: DesktopBuild) {
+function startDesktop() {
   const desktop = session.defaultSession
   const previews = new BrowserPreviews(origin => {
     void desktop.clearStorageData({ origin }).catch(error => console.error(error))
@@ -153,8 +150,6 @@ function startDesktop(build?: DesktopBuild) {
   desktop.webRequest.onBeforeRequest((request, done) => done({ cancel: !previews.allows(request) }))
   let window: BrowserWindow | undefined
   let quitting = false
-  let replacement: AbortController | undefined
-  let launching = false
   type Delivery = [channel: string, ...args: unknown[]]
   let connection: { frame: Electron.WebFrameMain; queue?: Delivery[] } | undefined
   let store: LibraryStore
@@ -194,12 +189,6 @@ function startDesktop(build?: DesktopBuild) {
           event.senderFrame !== view.mainFrame || event.senderFrame.url !== pathToFileURL(page).href) {
         throw new Error('Unknown Graphit window.')
       }
-      // A newly opened chat, run or write must drain before the desktop
-      // can change hands. A mutation during startup invalidates the marker.
-      if (replacement && (['open-chat', 'send-chat', 'run', 'branch-result', 'choose-workspace',
-        'git-review', 'git-stage', 'git-commit', 'adopt-experiments'].includes(channel) ||
-        (launching && ['save', 'set-canvas-groups', 'set-canvas-completed', 'change-pin', 'pin-result',
-          'save-result-notes', 'review-canvas', 'interact'].includes(channel)))) replacement.abort()
       try {
         return { value: await operation(...args) }
       } catch (error) {
@@ -261,7 +250,6 @@ function startDesktop(build?: DesktopBuild) {
       return store.openProject(result.filePaths[0])
     } finally {
       choosing = false
-      restartIfReady()
     }
   })
   handle('new-canvas', (projectId, settings) => {
@@ -401,8 +389,7 @@ function startDesktop(build?: DesktopBuild) {
     const { canvasId, dispatchId, status, buildDecisions } = run
     send('build-decisions', first ? run : { canvasId, dispatchId, status, buildDecisions })
   }
-  handle('run', (graph, id, mode) => runCanvas(graph, id, mode))
-  async function runCanvas(graph: unknown, id: unknown, requestedMode: unknown, continuingRetry = false) {
+  handle('run', async (graph, id, requestedMode) => {
     const canvas = store.canvas(id)
     const { id: canvasId, projectId } = canvas
     if (runs.has(canvasId)) throw new Error('This canvas is already running.')
@@ -410,18 +397,15 @@ function startDesktop(build?: DesktopBuild) {
     checkGraph(graph)
     // Bind the run to the saved project, never to whichever tab is currently visible.
     store.edit(canvasId, graph)
-    const progress = store.begin(canvasId, mode, continuingRetry)
+    const progress = store.begin(canvasId, mode)
     const { dispatchId, folder } = canvas.run!
     const controller = new AbortController()
     const run: ActiveRun = { controller, dispatchId, stopping: false }
     runs.set(canvasId, run)
-    if (canvas.run?.appRestarts?.length) sendBuildDecisions(canvas.run, true)
     const active = () => !controller.signal.aborted && store.isActive(canvasId, dispatchId)
     const emit = (event: Progress, attempt?: UsageAttempt) => {
       if (!active()) return
       const changedGraph = store.checkpoint(canvasId, event, dispatchId, attempt)
-      if (event.status === 'completed' && canvas.run?.appRestarts?.some(record =>
-        record.state === 'pending' && record.nodeId === event.nodeId)) sendBuildDecisions(canvas.run, true)
       if (attempt) send('usage', attempt, canvasId)
       send('progress', event, canvasId, changedGraph)
     }
@@ -454,8 +438,7 @@ function startDesktop(build?: DesktopBuild) {
         live: (nodeId: string, mentions: Mention[]) => liveTurn(projectId, { canvasId, nodeId }, mentions),
       }
       await runGraph(graph, folder, emit, controller.signal, respond, {
-        mode, progress, continuingRetry, onUsage, onActivity, mentionContext, resolveProvider: providers.resolve,
-        appRestart: { run: () => canvas.run! },
+        mode, progress, onUsage, onActivity, mentionContext, resolveProvider: providers.resolve,
         buildBackend: desktopBuilds(folder, GRAPHIT_SOURCE_ROOT, userData),
         onBuildDecisions(decisions) {
           if (!active()) return
@@ -464,15 +447,10 @@ function startDesktop(build?: DesktopBuild) {
         },
         ...taskCheckout(projectId, folder, nodeId => nodeResultEdits(store.canvas(canvasId), nodeId)),
         atomicCheckpoints: true,
-      }).then(() => {
-        // The scheduler has now drained in-flight siblings.
-        if (!active()) return
-        const requests = pendingAppRestarts(canvas.run!)
-        if (requests.length) return waitForRestart(run, requests)
       }).finally(() => settle(canvasId, run))
       // The invoke reply can reach the originating renderer before the last event.
       const saved = store.canvas(canvasId).run
-      if (saved?.buildDecisions || saved?.appRestarts) return saved
+      if (saved?.buildDecisions) return saved
     } catch (error) {
       failure = errorMessage(error)
       throw error
@@ -481,7 +459,7 @@ function startDesktop(build?: DesktopBuild) {
       send('run-ended', canvasId, dispatchId, failure)
       quitIfIdle()
     }
-  }
+  })
   handle('stop', id => {
     const canvas = store.canvas(id)
     const run = runs.get(canvas.id)
@@ -495,17 +473,14 @@ function startDesktop(build?: DesktopBuild) {
       const canvas = store.canvas(canvasId)
       if (!store.isActive(canvasId, dispatchId) && !stopping) return
       if (!stopping) {
-        // A sibling can throw after a checked task finished, before execution
-        // reached the launch barrier. Resume must still rebuild first.
-        if (!quitting && canvas.run && pendingAppRestarts(canvas.run).length) store.failAppRestart(canvasId, dispatchId)
-        else store.interrupt(canvasId, dispatchId)
-        return sendBuildDecisions(canvas.run, !!canvas.run?.appRestarts)
+        store.interrupt(canvasId, dispatchId)
+        return sendBuildDecisions(canvas.run)
       }
       const running = new Set(canvas.progress.filter(p => p.status === 'running').map(p => p.nodeId))
       const attempts = new Set(canvas.usageAttempts?.filter(a => a.status === 'running').map(a => a.attemptId))
       const before = canvas.graph
       store.stop(canvasId, dispatchId)
-      sendBuildDecisions(canvas.run, !!canvas.run?.appRestarts)
+      sendBuildDecisions(canvas.run)
       // The aborted runner can no longer publish. Send only the changes saved by Stop.
       for (const attempt of canvas.usageAttempts ?? []) {
         if (attempts.has(attempt.attemptId)) send('usage', attempt, canvasId)
@@ -546,7 +521,6 @@ function startDesktop(build?: DesktopBuild) {
   }
   const chats = new Map<string, Chat>()
   let chatTurns = 0
-  let closedChatRestart = false
   handle('compare-experiments', id => compareExperiments(store, chats, id))
   handle('adopt-experiments', (id, request) => gitWrite(() => adoptExperiments(store, id, request)))
   function chatFor(chatId: string, projectId: string) {
@@ -677,14 +651,12 @@ function startDesktop(build?: DesktopBuild) {
   function closeChat(id: string) {
     closeAfterBranch.delete(id)
     const chat = chats.get(id)
-    if (chatRestartPending(chat?.transcript.turns.at(-1))) closedChatRestart = true
     chat?.active?.controller.abort()
     chats.delete(id)
   }
   handle('close-chat', id => {
     checkChatId(id)
     closeChat(id)
-    restartIfReady()
   })
   handle('save-chat-result-notes', (id, index, output, notes) => {
     checkChatId(id)
@@ -712,21 +684,20 @@ function startDesktop(build?: DesktopBuild) {
       }
     })
   }
-  handleChat(async (chatId, projectId, message, settings, mentions, context, restartApp) => {
+  handleChat(async (chatId, projectId, message, settings, mentions, context) => {
     checkChatId(chatId)
     checkProjectId(projectId)
     if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a chat message.')
     if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
     if (!validRanges(message, mentions)) throw new Error('Invalid chat mentions.')
     if (!validContext(context)) throw new Error('Invalid chat context.')
-    if (restartApp !== undefined && typeof restartApp !== 'boolean') throw new Error('Invalid restart setting.')
     const state = chatFor(chatId, projectId)
     let chat = state.active
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
     const { transcript } = state
     transcript.settings = settings
     // Keep the original ranges and detached mentions for the reconnecting editor.
-    transcript.submitted = { draft: { text: message, mentions: mentions ?? [] }, context, restartApp }
+    transcript.submitted = { draft: { text: message, mentions: mentions ?? [] }, context }
     transcript.turns.push({ text: message.trim(), activity: [], reply: '', status: 'waiting' })
     const end = (status: 'completed' | 'error', reply: string) => {
       if (chats.get(chatId) !== state) return
@@ -759,7 +730,7 @@ function startDesktop(build?: DesktopBuild) {
       }
       const node = {
         id: chatId, title: '', x: 0, y: 0, context,
-        ...chatInstruction(transcript.submitted.draft, restartApp), modelSettings: settings,
+        ...chatInstruction(transcript.submitted.draft), modelSettings: settings,
       }
       const event = await runTask({
         node,
@@ -786,7 +757,6 @@ function startDesktop(build?: DesktopBuild) {
       const reply = event.handoff && event.output ? chat.session!.withoutCredentials(event.output) : event.output
       if (event.status !== 'completed' || !reply) throw new Error(reply || 'Codex returned no reply.')
       if (event.handoff) chat.session = undefined
-      if (node.restartApp === true) onActivity({ kind: 'app-restart', restart: { pending: true } })
       chat.busy = false
       end('completed', reply)
       return reply
@@ -797,73 +767,8 @@ function startDesktop(build?: DesktopBuild) {
       throw error
     }
   })
-  const waiting = new Map<ActiveRun, { requests: AppRestartRequest[]; fail: (error: unknown) => void }>()
-  function waitForRestart(run: ActiveRun, requests: AppRestartRequest[]) {
-    return new Promise<void>((resolve, reject) => {
-      waiting.set(run, { requests, fail: reject })
-      // Stop and ordinary Quit both withdraw a waiting request. A successful
-      // relaunch also goes through before-quit, after the checkpoint is settled.
-      run.controller.signal.addEventListener('abort', () => {
-        if (waiting.delete(run)) replacement?.abort()
-        resolve()
-      }, { once: true })
-      restartIfReady()
-    })
-  }
-  function restartIfReady() {
-    if (quitting || replacement || (!waiting.size && !closedChatRestart) || waiting.size !== runs.size ||
-        chats.size || chatTurns || creating.size || gitWrites || choosing || pendingPrompts.length) return
-    replacement = new AbortController()
-    void replaceDesktop(replacement.signal)
-  }
-  function restartFailure(message: string) {
-    dialog.showErrorBox('Graphit restart failed', message)
-  }
-  async function replaceDesktop(signal: AbortSignal) {
-    // Coalesce every checked success at the barrier. No child node may
-    // dispatch until the replacement has proven its own identity.
-    const requests = [...waiting.values()].flatMap(entry => entry.requests)
-    let failure = 'Graphit could not build and verify the replacement desktop.'
-    try {
-      const next = await prepareDesktop(GRAPHIT_SOURCE_ROOT, userData, signal)
-      signal.throwIfAborted()
-      failure = 'Graphit could not verify the restart checkpoint.'
-      const token = store.prepareAppRestart(requests, next)
-      if (!token) throw new Error(failure)
-      failure = 'Graphit could not launch and confirm the replacement desktop.'
-      launching = true
-      await launchDesktop(next, userData, token, signal)
-      signal.throwIfAborted()
-      app.releaseSingleInstanceLock()
-      app.quit()
-    } catch (error) {
-      if (launching) {
-        try { store.discardAppRestart() } catch (cleanupError) { console.error(cleanupError) }
-      }
-      // Stop withdraws only the stopped canvas. New work must drain before
-      // retrying any remaining requests against the latest sources.
-      if (signal.aborted) return
-      for (const [id, run] of runs) {
-        try { sendBuildDecisions(store.failAppRestart(id, run.dispatchId), true) }
-        catch (saveError) { console.error(saveError) }
-      }
-      // A package or compiler process can embed the command, user paths
-      // and source text in its error. Only expose Graphit's own diagnostics.
-      if (error instanceof BuildError) failure = error.message
-      if (requests.length) failure += ' Choose Resume to retry the restart.'
-      if (closedChatRestart || !connection) restartFailure(failure)
-      closedChatRestart = false
-      for (const entry of waiting.values()) entry.fail(new Error(failure))
-      waiting.clear()
-    } finally {
-      launching = false
-      replacement = undefined
-      quitIfIdle()
-    }
-  }
   function quitIfIdle() {
-    restartIfReady()
-    if (!quitting && !replacement && !window && !runs.size && !chats.size && !chatTurns && !creating.size && !gitWrites) app.quit()
+    if (!quitting && !window && !runs.size && !chats.size && !chatTurns && !creating.size && !gitWrites) app.quit()
   }
   function openCanvas() {
     if (quitting) return
@@ -913,7 +818,6 @@ function startDesktop(build?: DesktopBuild) {
   app.on('window-all-closed', quitIfIdle)
   app.once('before-quit', () => {
     quitting = true
-    replacement?.abort()
     connection = undefined
     for (const id of chats.keys()) closeChat(id)
     for (const [id, run] of runs) {
@@ -924,33 +828,7 @@ function startDesktop(build?: DesktopBuild) {
   })
   Menu.setApplicationMenu(null)
   openCanvas()
-  // Only this process's startup can claim a restart. Reconnecting a window
-  // snapshots the live dispatch and cannot initiate or repeat it.
-  try {
-    const token = app.commandLine.getSwitchValue(restartSwitch)
-    for (const canvas of library().takeAppRestart(token, build, restartFailure)) {
-      const { mode } = canvas.run!
-      const retry = typeof mode === 'object'
-      void runCanvas(canvas.graph, canvas.id, retry ? mode : 'resume', retry).catch(error => {
-        if (!connection) restartFailure(errorMessage(error))
-      })
-    }
-  } catch (error) {
-    restartFailure(errorMessage(error))
-  }
 }
 
-function start(build?: DesktopBuild) {
-  if (!app.requestSingleInstanceLock()) {
-    if (build) dialog.showErrorBox('Graphit restart failed', 'Another Graphit process opened this profile. Automatic resume was cancelled.')
-    app.quit()
-  } else void app.whenReady().then(() => startDesktop(build))
-}
-
-const replacement = confirmDesktop(GRAPHIT_SOURCE_ROOT, userData, app.commandLine)
-if (replacement) void replacement.then(start, error => {
-  // The launching desktop remains the profile owner and reports the failure.
-  console.error(error)
-  app.quit()
-})
-else start()
+if (app.requestSingleInstanceLock()) void app.whenReady().then(startDesktop)
+else app.quit()

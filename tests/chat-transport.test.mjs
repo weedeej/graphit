@@ -1,4 +1,4 @@
-// Run node tests/chat-restart-transport.test.mjs with GRAPHIT_TEST_DIST pointing to the desktop bundle.
+// Run node tests/chat-transport.test.mjs with GRAPHIT_TEST_DIST pointing to the desktop bundle.
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -7,7 +7,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { _electron } from 'playwright-core'
 
-// Echo the actual worker input without invoking any tools or requesting a relaunch.
+// Echo the actual worker input without invoking any tools.
 async function appServer() {
   const send = packet => console.log(JSON.stringify(packet))
   const threadId = 'temporary'
@@ -28,8 +28,8 @@ async function appServer() {
   }
 }
 
-test('Quick Chat keeps each restart choice on reconnect without rewriting the user message', async t => {
-  const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-chat-restart-')))
+test('Quick Chat preserves user wording across reconnect without injecting desktop commands', async t => {
+  const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-chat-transport-')))
   t.after(() => rmSync(profile, { recursive: true, force: true, maxRetries: 10 }))
   const workspace = join(profile, 'Project')
   mkdirSync(workspace)
@@ -45,29 +45,23 @@ test('Quick Chat keeps each restart choice on reconnect without rewriting the us
     assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
     const page = await app.firstWindow()
     await page.getByRole('tab', { selected: true }).waitFor()
-    const send = (message, restartApp) => page.evaluate(async ({ message, restartApp }) => {
+    const send = message => page.evaluate(async message => {
       const { graphit } = window
       const projectId = (await graphit.load()).projects[0].id
-      const reply = restartApp === undefined
-        ? await graphit.sendChat('chat', projectId, message)
-        : await graphit.sendChat('chat', projectId, message, undefined, [], undefined, restartApp)
+      const reply = await graphit.sendChat('chat', projectId, message)
       const { submitted } = (await graphit.connect()).live.chats[0]
       return { input: JSON.parse(reply), submitted }
-    }, { message, restartApp })
+    }, message)
 
-    await assert.rejects(send('Review the change.', 'false'), /Invalid restart setting/)
-    for (const [message, override] of [
-      ['Review the change.', true],
-      ['Restart Graphit and continue.', false],
-      ['Restart Graphit and continue.', undefined],
-    ]) {
-      const { input, submitted } = await send(message, override)
-      assert.equal(submitted.restartApp, override)
+    for (const message of ['Review the change.', 'Restart Graphit and continue.']) {
+      const { input, submitted } = await send(message)
       assert.equal(submitted.draft.text, message)
       assert.equal(input[0], message)
       assert.equal(input.filter(text => text === message).length, 1)
-      assert.equal(input.some(text => text.includes('"state":"requested"')), override === true)
+      assert.doesNotMatch(input.join('\n'), /graphit_app_restart_ready|Graphit desktop app restart/i)
     }
+    await page.evaluate(() => window.graphit.closeChat('chat'))
+    assert.equal(await page.evaluate(async () => (await window.graphit.connect()).live.chats.length), 0)
   } finally {
     await app.close()
   }

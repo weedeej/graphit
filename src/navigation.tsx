@@ -5,11 +5,7 @@ import {
 } from 'lucide-react'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { AgentReply } from './agent-reply'
-import { AppRestartControl } from './app-restart-control'
-import { appRestartLabel } from './app-restart-view'
-import {
-  applyChatProgress, chatRestartPending, type ChatTurn, type DesktopSession, type LiveChat,
-} from './background'
+import { applyChatProgress, type ChatTurn, type DesktopSession, type LiveChat } from './background'
 import { Status, waitingLabel } from './canvas'
 import { useCanvasMenu } from './canvas-menu'
 import type { Draft } from './canvas-mentions'
@@ -21,7 +17,6 @@ import { GitButton } from './git-inspector'
 import { interactionTime, minute } from './interaction-time'
 import { followModelSettings, lastModelSettings } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
-import { RestartBadge } from './node-restart-indicator'
 import { ProjectPinsButton } from './pin-editor'
 import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
@@ -134,7 +129,6 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   const [turns, setTurns] = useState<ChatTurn[]>(restored?.turns ?? [])
   const [closing, setClosing] = useState(false)
   const [composer, setComposer] = useState<ComposerState>({ text: '', mentions: [] })
-  const [restartApp, setRestartApp] = useState<boolean>()
   const [settings, setSettings] = useState(() => lastModelSettings(project.id, restored))
   useLayoutEffect(() => followModelSettings(project.id, { id, update: setSettings }), [project.id, id])
   const [submitted, setSubmitted] = useState(restored?.submitted)
@@ -142,8 +136,6 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
-  const restartOnClose = chatRestartPending(current)
-  const restartStep = { restartApp: waiting ? submitted?.restartApp : restartApp }
   const attempt = current?.usageAttempts?.at(-1)
   const liveAttempt = waiting && (!attempt || attempt.status === 'running')
   const prompts = !liveAttempt ? noPrompts : workspace.prompts.filter(request => {
@@ -179,7 +171,6 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   }
 
   useLayoutEffect(() => {
-    // Defer a desktop restart even before the first send. Drafts stay in this window.
     if (!restored) window.graphit.openChat?.(id, project.id).catch(e => warn(message(e)))
   }, [id, project.id, restored, warn])
 
@@ -237,7 +228,6 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
     retryOnFailure.current = false
     setComposer(submitted.draft)
     setContext(submitted.context)
-    setRestartApp(submitted.restartApp)
   }, [current?.status, submitted])
 
   // The previous window owned the send promise for this turn.
@@ -253,11 +243,10 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
     retryOnFailure.current = true
     const index = turns.length
     const text = draft.text.trim()
-    setSubmitted({ draft, context, restartApp })
-    setRestartApp(undefined)
+    setSubmitted({ draft, context })
     setTurns(prev => [...prev, { text, activity: [], reply: '', status: 'waiting' }])
     try {
-      const reply = await window.graphit.sendChat(id, project.id, draft.text, settings, draft.mentions, context, restartApp)
+      const reply = await window.graphit.sendChat(id, project.id, draft.text, settings, draft.mentions, context)
       finish(index, 'completed', reply)
     } catch (e) {
       finish(index, 'error', message(e))
@@ -266,7 +255,6 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
 
   return (
     <section ref={panel} id={'quick-chat-' + id} className="quick-chat" aria-label={'Quick Chat for ' + label} hidden={!visible}>
-      {restartOnClose && <RestartBadge state="pending" />}
       <div className="inspector-head">
         {prompts.length ? <Status waiting /> : <MessageCircleMore />}
         <h2 title={project.folder}>{label}</h2>
@@ -278,8 +266,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
           onChange={setContext} disabled={waiting} />}
         {visible && <ModelSettingsButton projectId={project.id} value={settings} onChange={setSettings} disabled={waiting} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
-        <button title="Close chat" aria-label="Close chat" aria-description={restartOnClose ? appRestartLabel.pending : undefined}
-          disabled={closing} onClick={close}><X /></button>
+        <button title="Close chat" aria-label="Close chat" disabled={closing} onClick={close}><X /></button>
       </div>
       <ActivityFeed activity={current?.activity ?? noActivity} className="chat-messages activity-feed"
         role="log" aria-label="Activity" tabIndex={0}
@@ -329,8 +316,6 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
           }}
           send={waiting ? undefined : send} steerId={steerId} />
       )}
-      <AppRestartControl step={restartStep} chat={waiting ? current.restart : undefined} disabled={waiting}
-        onChange={setRestartApp} />
     </section>
   )
 }

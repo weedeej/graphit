@@ -10,7 +10,6 @@ import {
 } from 'lucide-react'
 import type { Activity, CanvasGroupState, Edge, Graph, Progress, Step } from './shared'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
-import { appRestartLabel } from './app-restart-view'
 import type { BuildDecision } from './build-needs'
 import { CanvasGroup, GroupSelectionButton, type CanvasGroupNode } from './canvas-group-node'
 import { useCanvasGroups } from './canvas-groups'
@@ -25,10 +24,8 @@ import './dependency-trace.css'
 import { executionOrder, runPath, startNodeId } from './plan'
 import { arrangeGraph, width, height, rowSpacing } from './layout'
 import { inheritedSelection, lastModelSettings } from './model-preferences'
-import { NodeRestartIndicator, nodeRestarts, type RestartState } from './node-restart-indicator'
 import { NodeResultPreview, nodeResultPreviewText } from './node-result-preview'
 import { RevealQuestions } from './question-overview'
-import type { RunState } from './run-state'
 
 const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
 const toolbarClearance = 74
@@ -59,7 +56,6 @@ export function Status({ event, rejected, waiting, decorative }: {
 
 type TaskNode = Node<{
   projectId: string
-  restart?: RestartState
   step: Step; start: boolean; number?: number; blockedReason?: string; event?: Progress; waiting: boolean; dismiss?: () => void
   activity?: readonly Activity[]
   questions?: ReactNode
@@ -91,7 +87,7 @@ const TaskActivity = memo(function TaskActivity({ activity, active, title }: {
   )
 })
 
-function Task({ data: { projectId, step, start, number, blockedReason, event, waiting, dismiss, activity, questions, revealQuestions, maxHeight, restart }, isConnectable }: NodeProps<TaskNode>) {
+function Task({ data: { projectId, step, start, number, blockedReason, event, waiting, dismiss, activity, questions, revealQuestions, maxHeight }, isConnectable }: NodeProps<TaskNode>) {
   const detail = useStore(selectCardDetail)
   const overview = detail === 'overview'
   const addition = !!step.additionOf
@@ -115,7 +111,6 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
     >
       {start && !startTitle && <span className="start-label"><Play fill="currentColor" />Start Node</span>}
       {step.pending && <span className="pending-badge">Pending</span>}
-      {restart && <NodeRestartIndicator state={restart} />}
       <Handle type="target" position={Position.Left} isConnectable={isConnectable} title={addition ? undefined : 'Input'} />
       <div className="task-title">
         <span className="task-icon" title={disconnected ?? number?.toString()}>
@@ -178,7 +173,6 @@ type Props = {
   graph: Graph
   groups: CanvasGroupState[]
   onGroupsChange: (groups: CanvasGroupState[]) => void
-  run?: RunState
   buildDecisions?: BuildDecision[]
   events: Map<string, Progress>
   liveActivity: ReadonlyMap<string, readonly Activity[]>
@@ -213,7 +207,7 @@ function ZoomControls({ onAdjust, onFit, onActualSize }: { onAdjust: () => void;
   )
 }
 
-export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, run, buildDecisions, events, liveActivity,
+export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, buildDecisions, events, liveActivity,
   waiting, questions, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
   initialViewport, onViewportChange, fitRequest }: Props) {
   const frame = useRef<HTMLDivElement>(null)
@@ -238,7 +232,6 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, r
   const additionCount = graph.nodes.length - tasks.size
   const selectedId = typeof selection === 'string' ? selection : undefined
   const statuses = useMemo(() => connectionStatuses(graph, numbers, buildDecisions), [graph, numbers, buildDecisions])
-  const restarts = useMemo(() => nodeRestarts(graph, run), [graph, run])
   const trace = useMemo(() => dependencyTrace(path, selectedId, { graph, events, statuses, locked }),
     [path, selectedId, graph, events, statuses, locked])
   // A question can arrive before the running node's first log entry.
@@ -252,8 +245,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, r
   }, (a, b) => a.size === b.size && [...a].every(([id, value]) => b.has(id) && b.get(id) === value))
   const fullDetail = useStore(state => selectCardDetail(state) === 'full')
   const fullHeights = useRef(cardHeights)
-  // Leave room for the badge above the answer when the map reaches the
-  // centered card. Only move the map beside it if the full form won't fit.
+  // Move the map beside the centered card only if the form won't fit below it.
   const map = miniMapSize(panelWidth, panelHeight, mapPlacement?.maxWidth)
   const mapCorner = mapPosition(panelWidth, mapPlacement)
   const aboveAnswer = mapCorner !== 'bottom-right' && (panelWidth - width) / 2 < map.width + map.margin
@@ -279,9 +271,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, r
     })
   }
   function description(step: Step) {
-    const restart = restarts.get(step.id)
-    const status = waiting(step.id) ? waitingLabel : step.pending ? 'Pending' : step.rejected ? 'Rejected' : undefined
-    return [status, restart && appRestartLabel[restart]].filter(Boolean).join('. ') || undefined
+    return waiting(step.id) ? waitingLabel : step.pending ? 'Pending' : step.rejected ? 'Rejected' : undefined
   }
   const nodes: TaskNode[] = graph.nodes.map((step) => ({
     id: step.id,
@@ -294,7 +284,6 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, r
     connectable: step.additionOf ? false : undefined,
     data: {
       projectId, step, start: step.id === startId, number: numbers.get(step.id), event: events.get(step.id), activity: liveActivity.get(step.id),
-      restart: restarts.get(step.id),
       questions: waiting(step.id) ? questions?.(step.id) : undefined,
       blockedReason: unavailableProducer.has(step.id) ? 'Blocked by a required producer outside the start path'
         : blocked.has(step.id) ? 'Blocked by a rejected node' : undefined,
@@ -476,7 +465,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, r
       // React Flow's keyboard selection alone does not open the inspector.
       if (!(event.target instanceof HTMLElement) || !event.target.matches('.react-flow__node:has(> .task)')) return
       if ((event.key === 'Enter' && !event.target.matches(':has(.task.addition)')) ||
-        (event.key === ' ' && event.target.matches(':has(.task.pending, .task.rejected, .task.waiting, .node-restart-indicator)'))) {
+        (event.key === ' ' && event.target.matches(':has(.task.pending, .task.rejected, .task.waiting)'))) {
         event.preventDefault()
         event.target.click()
       }

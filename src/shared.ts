@@ -61,10 +61,6 @@ export type Step = {
   id: string
   title: string
   instruction: string
-  // Only an explicitly checked task can restart the desktop.
-  restartApp?: boolean
-  // Legacy proposal metadata. It never affects the checkbox.
-  peerRestart?: true
   needs?: ChildNeed[]
   resultEvidence?: ResultEvidence
   modelSettings?: ModelSettings
@@ -175,10 +171,8 @@ export type Activity = {
   editedPaths?: string[]
   gitEvidence?: import('./git-evidence').GitEvidence[]
 }
-export type ChatRestartState = { pending: boolean }
 export type ChatProgress = Omit<Activity, 'nodeId'> | { kind: 'answer'; text: string }
   | { kind: 'usage'; attempt: UsageAttempt }
-  | { kind: 'app-restart'; restart: ChatRestartState }
 export type RunMode = 'run' | 'resume' | { retry: string }
 export type ResultOrigin = ({ canvasId: string; nodeId: string } | { chatId: string; projectId: string; turn: number }) & {
   attemptId?: string
@@ -302,7 +296,7 @@ export interface Graphit {
   saveProvider(input: ProviderInput): Promise<Provider[]>
   deleteProvider(id: string): Promise<Provider[]>
   sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[],
-    context?: ContextLinks, restartApp?: boolean): Promise<string>
+    context?: ContextLinks): Promise<string>
   openChat?(chatId: string, projectId: string): Promise<void>
   closeChat(chatId: string): Promise<void>
   saveChatResultNotes?(chatId: string, index: number, output: string, notes: ResultNote[]): Promise<void>

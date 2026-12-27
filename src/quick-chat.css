@@ -11,7 +11,7 @@
 }
 .workbench .quick-chat button.run:focus-visible { outline-offset: 1px; }
 
-/* The feed and long prompts scroll independently of the header and restart control. */
+/* The feed and long prompts scroll independently of the header. */
 .quick-chat > .composer-error {
   max-height: min(5lh, 12vh);
   overflow-y: auto;

@@ -1,0 +1,299 @@
+// node tests/desktop-continuity.test.mjs
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import {
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync,
+} from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { pathToFileURL } from 'node:url'
+import { compileFunction } from 'node:vm'
+import { build } from 'esbuild'
+
+// Run the desktop entry point in memory. Substitute Electron and Codex.
+const require = createRequire(import.meta.url)
+const { outputFiles } = await build({
+  entryPoints: ['src/main.ts'], bundle: true, write: false, platform: 'node',
+  external: ['electron'],
+  define: { 'process.env.GRAPHIT_CODEX': 'process.execPath' },
+})
+const start = compileFunction(outputFiles[0].text, ['require', '__dirname', 'GRAPHIT_SOURCE_ROOT', 'setInterval'])
+const waitForWorker = (t, check) => t.waitFor(check, { timeout: 30_000 })
+
+async function appServer() {
+  const input = require('node:readline').createInterface({ input: process.stdin })[Symbol.asyncIterator]()
+  const send = packet => console.log(JSON.stringify(packet))
+  const record = text => require('node:fs').appendFileSync('events', text + '\n')
+  const threadId = String(process.pid)
+  let turn = 0, turnId
+  const event = (method, data, id) => send({ method, id, params: { threadId, turnId, ...data } })
+  for await (const line of input) {
+    const { method, id, params } = JSON.parse(line)
+    if (id === undefined) continue
+    if (method === 'thread/start') {
+      if (params.dynamicTools?.some(tool => tool.name === 'graphit_app_restart_ready')) record('restart tool')
+      send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
+    } else if (method === 'turn/start') {
+      const prompt = params.input[0].text
+      if (params.input.slice(1).some(({ text }) => /restart checkbox|Graphit desktop app restart|graphit_app_restart_ready/i.test(text))) {
+        record('restart instruction')
+      }
+      const task = params.outputSchema ? JSON.parse(prompt).currentNode : undefined
+      const node = task?.id ?? 'chat'
+      const steering = node === 'repeat' || prompt === 'Private repeat'
+      record(node)
+      turnId = String(++turn)
+      send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
+      if (prompt === 'Private proposal') {
+        event('item/tool/call', {
+          callId: 'proposal', tool: 'graphit_propose_canvas', arguments: {
+            title: 'Proposed work', nodes: [{ id: 'task', title: 'Review', instruction: 'Restart Graphit.' }], edges: [],
+          },
+        }, 'proposal')
+        const { result } = JSON.parse((await input.next()).value)
+        record(result.success ? 'proposed' : 'proposal failed')
+      }
+      if (node === 'review' || node === 'verify') {
+        event('item/tool/requestUserInput', {
+          questions: [{ id: 'field', question: 'Private question', isSecret: true }],
+        }, 'ask')
+        const { result } = JSON.parse((await input.next()).value)
+        record(result.answers.field.answers[0] === 'Private answer' ? 'answered' : 'unexpected answer')
+      } else if (['stopped', 'failed'].includes(node) || steering) {
+        event('item/tool/call', {
+          callId: 'ready', tool: 'graphit_app_restart_ready', arguments: {},
+        }, 'ready')
+        const { result } = JSON.parse((await input.next()).value)
+        record(result.success ? 'accepted' : 'rejected')
+        if (node === 'stopped') continue
+        if (steering) {
+          const steer = JSON.parse((await input.next()).value)
+          const message = steer.params.input[0].text
+          if (steer.method !== 'turn/steer') throw new Error('Expected user steering')
+          record(message.includes('restart Graphit') || message.includes('Restart Graphit') ? 'steered' : 'unexpected guidance')
+          await new Promise(resolve => {
+            const watcher = require('node:fs').watch('.', { persistent: false }, (_, file) => {
+              if (file !== 'finish') return
+              watcher.close()
+              resolve()
+            })
+            send({ id: steer.id, result: { turnId } })
+          })
+        }
+      }
+      const status = node === 'failed' ? 'failed' : 'completed'
+      const text = node === 'chat' ? 'Private reply' : JSON.stringify({ status, output: node + ' result', additions: [] })
+      event('item/completed', { item: { id: 'reply', type: 'agentMessage', phase: 'final_answer', text } })
+      event('turn/completed', { turn: { id: turnId, status: 'completed' } })
+    } else send({ id, result: {} })
+  }
+}
+
+function graph(first = 'edit') {
+  const ids = first === 'edit' ? [first, 'verify'] : [first]
+  return {
+    title: first,
+    nodes: ids.map((id, x) => ({
+      id, title: id, instruction: id === 'edit' ? 'Update the notes.' : id,
+      // A pre-removal canvas can still arrive from an older client.
+      restartApp: id === first, x, y: 0,
+    })),
+    edges: ids.slice(1).map(target => ({ source: first, target })),
+  }
+}
+
+async function fixture(t) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-desktop-continuity-')))
+  const profile = join(root, 'profile')
+  const workspace = join(root, 'project')
+  const cleanup = []
+  t.after(async () => {
+    for (const close of cleanup) close()
+    await rm(root, { recursive: true, force: true, maxRetries: 10 })
+  })
+  mkdirSync(profile)
+  mkdirSync(workspace)
+  writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace }))
+  writeFileSync(join(workspace, 'app-server'), '(' + appServer.toString() + ')()')
+  writeFileSync(join(workspace, 'events'), '')
+  const events = () => readFileSync(join(workspace, 'events'), 'utf8').trim().split('\n')
+  const canvasPath = id => join(profile, 'canvases', id, 'canvas.json')
+  const saved = id => JSON.parse(readFileSync(canvasPath(id), 'utf8'))
+  function checkPrivate() {
+    for (const file of readdirSync(profile, { recursive: true, withFileTypes: true })) {
+      if (file.isFile()) assert.doesNotMatch(readFileSync(join(file.parentPath, file.name), 'utf8'), /Private /)
+    }
+  }
+
+  const handlers = new Map()
+  const app = Object.assign(new EventEmitter(), {
+    commandLine: { getSwitchValue: name => name === 'user-data-dir' ? profile : '' },
+    setPath() {}, getPath: () => profile, requestSingleInstanceLock: () => true, whenReady: async () => {},
+    quit() { this.emit('before-quit'); this.emit('quit') },
+  })
+  cleanup.push(() => app.emit('before-quit'))
+  const quit = t.mock.fn()
+  app.on('quit', quit)
+  const sender = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false, isCrashed: () => false, setWindowOpenHandler() {},
+    session: {
+      setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, async clearStorageData() {},
+      protocol: { handle() {} }, webRequest: { onBeforeRequest() {} },
+    },
+    mainFrame: { isDestroyed: () => false, send() {} },
+  })
+  class BrowserWindow extends EventEmitter {
+    webContents = sender
+    isDestroyed() { return false }
+    async loadFile(file) { sender.mainFrame.url = pathToFileURL(file).href }
+  }
+  const electron = {
+    app, BrowserWindow,
+    protocol: { registerSchemesAsPrivileged() {} }, session: { defaultSession: sender.session },
+    ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, Menu: { setApplicationMenu() {} },
+  }
+  start(name => name === 'electron' ? electron : require(name), root, root, (...args) => {
+    const timer = setInterval(...args)
+    cleanup.push(() => clearInterval(timer))
+    return timer
+  })
+  await t.waitFor(() => assert.ok(handlers.has('connect')))
+  async function invoke(channel, ...args) {
+    const reply = await handlers.get(channel)({ sender, senderFrame: sender.mainFrame }, ...structuredClone(args))
+    if (reply.error) throw new Error(reply.error)
+    return structuredClone(reply.value)
+  }
+  async function connect() {
+    sender.emit('did-navigate')
+    const session = await invoke('connect')
+    await invoke('connected')
+    return session
+  }
+  const { activeId: id, projects: [{ id: project }] } = await connect()
+  const answer = ({ id, attemptId }) =>
+    invoke('answer-prompt', id, attemptId, { action: 'send', values: { field: 'Private answer' } })
+  const chat = (message, legacyFlag) => invoke('send-chat', 'turn', 'chat', project, message,
+    undefined, [], undefined, legacyFlag)
+  function checkDesktop() {
+    assert.equal(quit.mock.callCount(), 0)
+    assert.equal(existsSync(join(profile, 'app-restart.json')), false)
+    assert.equal(existsSync(join(profile, 'intermediate-builds')), false)
+  }
+  return { id, project, invoke, connect, answer, chat, events, saved, checkPrivate, checkDesktop, workspace }
+}
+
+test('a legacy checkbox never delays a child for another canvas’s question or an open chat', async t => {
+  const { id, project, invoke, connect, answer, events, saved, checkPrivate, checkDesktop } = await fixture(t)
+  const peer = await invoke('new-canvas', project)
+  await invoke('open-chat', 'chat', project)
+  const review = invoke('run', graph('review'), peer.id, 'run')
+  await waitForWorker(t, () => assert.equal(saved(peer.id).run?.pendingDecisions.length, 1))
+  const request = invoke('run', graph(), id, 'run')
+  await waitForWorker(t, () => assert.equal(saved(id).run?.pendingDecisions.length, 1))
+  const { run } = saved(id)
+  const { live } = await connect()
+  assert.deepEqual(live.chats[0].turns, [])
+  assert.deepEqual((await connect()).live.prompts, live.prompts)
+  assert.deepEqual(events(), ['review', 'edit', 'verify'])
+  checkPrivate()
+  await answer(live.prompts.find(p => p.nodeId === 'verify'))
+  await request
+  assert.equal(saved(id).run.status, 'completed')
+  assert.equal(saved(id).run.dispatchId, run.dispatchId)
+  assert.equal(saved(id).run.appRestarts, undefined)
+  assert.deepEqual(saved(id).progress.map(p => p.output), ['edit result', 'verify result'])
+  assert.equal(saved(peer.id).run.pendingDecisions.length, 1)
+  await answer(live.prompts.find(p => p.canvasId === peer.id))
+  await review
+  assert.equal(saved(peer.id).run.status, 'completed')
+  await invoke('close-chat', 'chat')
+  assert.deepEqual(events(), ['review', 'edit', 'verify', 'answered', 'answered'])
+  checkPrivate()
+  checkDesktop()
+})
+
+test('Stop and Resume preserve the completed parent without waiting for Quick Chat to close', async t => {
+  const { id, chat, connect, invoke, saved, events, answer, checkPrivate, checkDesktop } = await fixture(t)
+  assert.equal(await chat('Private message', true), 'Private reply')
+  const request = invoke('run', graph(), id, 'run')
+  await waitForWorker(t, () => assert.equal(saved(id).run?.pendingDecisions.length, 1))
+  assert.equal((await connect()).live.chats[0].turns[0].reply, 'Private reply')
+  await invoke('stop', id)
+  await request
+  const stopped = saved(id)
+  assert.equal(stopped.run.status, 'stopped')
+  assert.deepEqual(events(), ['chat', 'edit', 'verify'])
+  const resume = invoke('run', stopped.graph, id, 'resume')
+  await waitForWorker(t, async () => assert.equal((await connect()).live.prompts.length, 1))
+  await answer((await connect()).live.prompts[0])
+  await resume
+  assert.equal(saved(id).run.id, stopped.run.id)
+  assert.equal(saved(id).run.status, 'completed')
+  assert.deepEqual(events(), ['chat', 'edit', 'verify', 'verify', 'answered'])
+  await invoke('close-chat', 'chat')
+  checkPrivate()
+  checkDesktop()
+})
+
+test('Quick Chat ignores the retired argument and keeps the transcript private until close', async t => {
+  const { chat, invoke, connect, events, checkPrivate, checkDesktop } = await fixture(t)
+  assert.equal(await chat('Private request', true), 'Private reply')
+  const [chatState] = (await connect()).live.chats
+  assert.equal(chatState.submitted.restartApp, undefined)
+  assert.equal(chatState.turns[0].restart, undefined)
+  assert.equal(await chat('Restart Graphit.', true), 'Private reply')
+  await invoke('close-chat', 'chat')
+  assert.deepEqual((await connect()).live.chats, [])
+  assert.deepEqual(events(), ['chat', 'chat'])
+  checkPrivate()
+  checkDesktop()
+})
+
+test('accepting a proposed task preserves its instruction without requesting a desktop build', async t => {
+  const { chat, invoke, events, saved, checkDesktop } = await fixture(t)
+  await chat('Private proposal')
+  assert.deepEqual(events(), ['chat', 'proposed'])
+  await invoke('close-chat', 'chat')
+  const { id } = (await invoke('load')).canvases.find(doc => doc.graph.title === 'Proposed work')
+  const { graph } = await invoke('review-canvas', id, 'accept')
+  assert.equal(graph.nodes[0].instruction, 'Restart Graphit.')
+  assert.equal(graph.nodes[0].restartApp, undefined)
+  await invoke('run', graph, id, 'run')
+  assert.equal(saved(id).run.status, 'completed')
+  assert.equal(saved(id).run.appRestarts, undefined)
+  checkDesktop()
+})
+
+for (const status of ['stopped', 'failed']) {
+  test('a ' + status + ' attempt rejects the retired readiness tool', async t => {
+    const { id, invoke, saved, checkDesktop, events } = await fixture(t)
+    const request = invoke('run', graph(status), id, 'run')
+    await waitForWorker(t, () => assert.deepEqual(events(), [status, 'rejected']))
+    if (status === 'stopped') await invoke('stop', id)
+    await request
+    assert.equal(saved(id).run.status, status)
+    assert.equal(saved(id).progress[0].status, status)
+    checkDesktop()
+  })
+}
+
+for (const task of ['repeat', 'chat']) {
+  const target = task === 'chat' ? 'Quick Chat' : 'node'
+  test(target + ' steering still works without a desktop restart tool or instruction', async t => {
+    const { id, invoke, chat, connect, events, workspace, checkDesktop, checkPrivate } = await fixture(t)
+    const request = task === 'chat' ? chat('Private repeat', true) : invoke('run', graph(task), id, 'run')
+    const before = [task, 'rejected']
+    await waitForWorker(t, () => assert.deepEqual(events(), before))
+    const [{ steerId }] = (await connect()).live.steers
+    await invoke('steer', steerId, 'Restart Graphit.', [])
+    assert.deepEqual(events(), [...before, 'steered'])
+    writeFileSync(join(workspace, 'finish'), '')
+    await request
+    if (task === 'chat') await invoke('close-chat', 'chat')
+    checkPrivate()
+    checkDesktop()
+  })
+}

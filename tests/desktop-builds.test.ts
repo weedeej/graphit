@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import type { BuildBackend } from '../src/build-needs'
-import { desktopBuilds, prepareDesktop, verifiedDesktop } from '../src/desktop-builds'
+import { desktopBuilds } from '../src/desktop-builds'
 
 const signal = new AbortController().signal
 const artifact = (target: string) => ({ kind: 'artifact' as const, target, producerIds: ['producer'], reason: 'Inspect it.' })
@@ -153,33 +153,34 @@ test('packaging can reuse a desktop, preserves the original version and verifies
   assert.equal((await backend.inspect(artifact('Graphit.exe'), signal)).verified, undefined)
 })
 
-test('a restart pins the verified desktop package, profile and input graph across a full process transfer', async t => {
-  const { root, profile, write } = await fixture(t)
-  const original = await prepareDesktop(root, profile, signal)
-  assert.equal(basename(original.path), 'Graphit.exe')
-  assert.deepEqual(await verifiedDesktop(root, profile, signal), original)
-  await assert.rejects(verifiedDesktop(root, join(profile, 'other'), signal), /could not be verified/)
+test('packaged artifacts stay bound to their profile and current input graph', async t => {
+  const { backend, root, profile, write } = await fixture(t)
+  const request = artifact('Graphit.exe')
+  const other = desktopBuilds(root, root, join(profile, 'other'))
+  const original = await build(backend, request.target)
+  assert.equal((await other.inspect(request, signal)).verified, undefined)
+  await writeFile(join(dirname(original.path), 'debug.log'), 'Crashpad: startup diagnostic')
+  assert.deepEqual((await backend.inspect(request, signal)).verified, original)
   await write('src/shared.ts', 'changed dependency')
-  await assert.rejects(verifiedDesktop(root, profile, signal), /could not be verified/)
-  const changed = await prepareDesktop(root, profile, signal)
+  const changed = await build(backend, request.target)
   assert.notEqual(changed.path, original.path)
-  assert.notEqual(changed.proof, original.proof)
   await write('src/shared.tsx', 'new source')
-  await assert.rejects(verifiedDesktop(root, profile, signal), /could not be verified/)
-  const added = await prepareDesktop(root, profile, signal)
+  const added = await build(backend, request.target)
   assert.notEqual(added.path, changed.path)
   await writeFile(join(dirname(added.path), 'resources', 'app', 'dist', 'renderer.js'), 'edited after verification')
-  await assert.rejects(verifiedDesktop(root, profile, signal), /could not be verified/)
+  assert.equal((await backend.inspect(request, signal)).verified, undefined)
 })
 
-test('a stopped or incomplete desktop cannot be offered for a restart', async t => {
-  const { root, profile } = await fixture(t, `
+test('a stopped or incomplete package cannot satisfy an artifact request', async t => {
+  const { backend, profile } = await fixture(t, `
     if (target === 'Graphit.exe') await writeFile(join(stage, 'Graphit', 'Graphit.exe'), '')
   `)
-  await assert.rejects(prepareDesktop(root, profile, AbortSignal.abort()), { name: 'AbortError' })
+  const request = artifact('Graphit.exe')
+  const { target } = await backend.inspect(request, signal)
+  await assert.rejects(backend.build(target, AbortSignal.abort()), { name: 'AbortError' })
   assert.equal(existsSync(profile), false)
-  await assert.rejects(prepareDesktop(root, profile, signal), /incomplete/)
-  await assert.rejects(verifiedDesktop(root, profile, signal), /could not be verified/)
+  await assert.rejects(backend.build(target, signal), /incomplete/)
+  assert.equal((await backend.inspect(request, signal)).verified, undefined)
 })
 
 test('concurrent desktop and packaged requests use the same compiled desktop', async t => {

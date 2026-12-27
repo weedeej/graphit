@@ -10,7 +10,7 @@ import { completedOutput, prepareRun, upstreamOf } from './plan'
 import { looksSensitive } from './project-pins'
 import { boundProvider, type ResolveProvider } from './providers'
 import type { Activity, CanvasDoc, Graph, Mention, Progress, RunMode, Step, UsageAttempt, WorkHandoff } from './shared'
-import { bindAppRestart, drainingForRestart, runTask, type AppRestartHost, type TaskCheckout } from './task-runner'
+import { runTask, type TaskCheckout } from './task-runner'
 
 export { runTask }
 
@@ -24,8 +24,6 @@ type Options = TaskCheckout & {
   onBuildDecisions?: (decisions: BuildDecision[]) => void
   resolveProvider?: ResolveProvider
   mode?: RunMode
-  continuingRetry?: boolean
-  appRestart?: AppRestartHost
   progress?: Progress[]
   onUsage?: (event: UsageAttempt) => void
   // Deliver terminal usage with its progress event so both can be committed together.
@@ -47,22 +45,11 @@ export async function runGraph(
   respond: CodexResponder,
   {
     mode = 'run', progress = [], onUsage, atomicCheckpoints, onActivity, mentionContext, resolveProvider,
-    resultRevisions, verifyExperiment, buildBackend, onBuildDecisions, appRestart, continuingRetry,
+    resultRevisions, verifyExperiment, buildBackend, onBuildDecisions,
   }: Options = {},
 ): Promise<void> {
-  // A run-level error cancels build work too. A desktop restart only closes
-  // admission so a replacement runtime already starting can finish verification.
-  const fatal = new AbortController()
-  const drain = new AbortController()
-  const dispatch = {
-    signal: AbortSignal.any([fatal.signal, drain.signal]),
-    abort: () => fatal.abort(),
-  }
-  const restart = bindAppRestart(appRestart)
-  // Resume retries a failed desktop replacement before any more workers
-  // or dependency builds can run in this process.
-  if (restart?.current()?.appRestarts?.some(record => record.state === 'pending')) return
-  const { tasks, order, parents, pending, retained, outputs } = prepareRun(graph, progress, mode, continuingRetry)
+  const dispatch = new AbortController()
+  const { tasks, order, parents, pending, retained, outputs } = prepareRun(graph, progress, mode)
   function checkpoint(event: Progress, attempt?: UsageAttempt) {
     if (atomicCheckpoints) emit(event, attempt)
     else {
@@ -73,14 +60,7 @@ export async function runGraph(
     // results share the same output map for readiness and prompt delivery.
     results.set(event.nodeId, event)
     const output = completedOutput(event)
-    if (!output) return
-    outputs.set(event.nodeId, output)
-    // Only final success can stop admission. A handed-off task must finish
-    // all its own steps. Its peers can pause at their next saved handoff.
-    if (restart?.current()?.appRestarts?.some(record =>
-      record.state === 'pending' && record.nodeId === event.nodeId)) {
-      drain.abort(drainingForRestart)
-    }
+    if (output) outputs.set(event.nodeId, output)
   }
 
   const userNodes = tasks.map(({ id, title }) => {
@@ -90,9 +70,9 @@ export async function runGraph(
   const results = new Map<string, Progress>()
   const resumable = new Map<string, WorkHandoff>()
   for (const event of retained) {
-    const continuing = mode === 'resume' || (continuingRetry && typeof mode === 'object' && mode.retry === event.nodeId)
-    if (continuing && event.handoff && event.status !== 'completed') resumable.set(event.nodeId, event.handoff)
-    else results.set(event.nodeId, event)
+    if (mode === 'resume' && event.handoff && event.status !== 'completed') {
+      resumable.set(event.nodeId, event.handoff)
+    } else results.set(event.nodeId, event)
   }
   let decisions: readonly BuildDecision[] = []
   function publishBuildDecisions(next: BuildDecision[]) {
@@ -100,7 +80,7 @@ export async function runGraph(
     onBuildDecisions?.(next)
   }
   const needs = pending.some(node => node.needs?.length)
-    ? new BuildNeeds(graph, pending, outputs, AbortSignal.any([signal, fatal.signal]), buildBackend, publishBuildDecisions)
+    ? new BuildNeeds(graph, pending, outputs, AbortSignal.any([signal, dispatch.signal]), buildBackend, publishBuildDecisions)
     : undefined
   const ancestors = upstreamOf(order, parents)
 
@@ -188,8 +168,7 @@ export async function runGraph(
     const resume = resumable.get(nodeId)
     await runTask({
       node, workspace, prompt, signal, respond, live, onUsage, resume,
-      admitRuntime, appRestart: restart,
-      resultRevisions, verifyExperiment,
+      admitRuntime, resultRevisions, verifyExperiment,
       onActivity(activity, source) {
         if (source === 'codex' && peers.length) {
           if (activity.kind === 'commentary') commentary.set(nodeId, activity.text)

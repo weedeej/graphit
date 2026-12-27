@@ -2,7 +2,7 @@ import type { Draft } from './canvas-mentions'
 import type { ContextLinks } from './node-context'
 import type { ResultNote } from './result-evidence'
 import {
-  updateUsage, type Activity, type ChatProgress, type ChatRestartState, type Library, type ModelSettings,
+  updateUsage, type Activity, type ChatProgress, type Library, type ModelSettings,
   type PromptRequest, type SteerTarget, type UsageAttempt,
 } from './shared'
 
@@ -13,7 +13,6 @@ export type ChatTurn = {
   text: string
   activity: Omit<Activity, 'nodeId'>[]
   steerId?: string
-  restart?: ChatRestartState
   reply: string
   status: 'waiting' | 'completed' | 'error'
 }
@@ -22,7 +21,7 @@ export type LiveChat = {
   id: string
   projectId: string
   turns: ChatTurn[]
-  submitted?: { draft: Draft; context?: ContextLinks; restartApp?: boolean }
+  submitted?: { draft: Draft; context?: ContextLinks }
   settings?: ModelSettings
 }
 
@@ -35,17 +34,11 @@ export type DesktopSession = Library & {
   }
 }
 
-export function chatInstruction(draft: Draft, restartApp?: boolean) {
-  return { instruction: draft.text, mentions: { instruction: draft.mentions }, restartApp }
-}
-
-// Only the latest successful reply can trigger a restart on Close chat.
-export function chatRestartPending(turn?: ChatTurn) {
-  return turn?.status === 'completed' && !!turn.restart?.pending
+export function chatInstruction(draft: Draft) {
+  return { instruction: draft.text, mentions: { instruction: draft.mentions } }
 }
 
 export function applyChatProgress(turn: ChatTurn, event: ChatProgress): ChatTurn {
-  if (event.kind === 'app-restart') return { ...turn, restart: event.restart }
   if (event.kind === 'usage') return { ...turn, usageAttempts: updateUsage(turn.usageAttempts, event.attempt) }
   if (event.kind === 'answer') return { ...turn, reply: event.text }
   if (event.kind === 'commentary' && !event.text) {

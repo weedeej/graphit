@@ -37,14 +37,6 @@ Within a node, simple tasks and closely related work stay in one thread. When a 
 
 Quick Chat uses the same handoff process in a temporary chat. After a handoff, your next message starts a fresh thread with the previous request, confirmed guidance and combined reply for context. Select any needed canvas references again.
 
-### Restart the Graphit desktop
-
-Check **Restart Graphit and resume automatically** on a node or before sending a Quick Chat message. Only the checkbox requests a desktop restart. Instructions, AI proposals, steering and handoffs cannot change it. In Quick Chat, the latest message controls the restart. Wait for its successful reply, then choose **Close chat**. Sending another message starts with a fresh checkbox.
-
-After the checked task and all its steps succeed, Graphit saves the result and waits for active work, decisions and open chats to finish. It builds and verifies an intermediate desktop from the current sources, leaving the release version unchanged. The new executable opens the same profile and confirms its build before unfinished graph work resumes. **Stop** cancels a pending restart for that canvas. If a desktop restart fails, fix the reported problem and choose **Resume** to retry from the saved checkpoint.
-
-For the first transfer from Graphit 0.1.28, copy the entire launcher folder locally. From this repository, run `node scripts/bridge-restart.mjs "C:\path\to\copy\Graphit.exe"` with the copy’s absolute path. The [bridge](scripts/bridge-restart.mjs) leaves the original desktop in use until it relaunches with a saved continuation. It checks that the completed task was checked and starts the verified new build before continuing the graph.
-
 ### Build on demand
 
 In **Needs**, choose **Source** when a child only needs its parents’ edits. For **Built artifact**, the Graphit project and its sibling `graphit-prototype` support the exact names `main.cjs`, `preload.cjs`, `renderer.js`, `Graphit` (desktop bundle) and `Graphit.exe` (Windows package). Only `Graphit.exe` requests packaging. Graphit waits for the listed producers and shares verified outputs under `intermediate-builds` in its profile. It rechecks inputs and outputs before dispatch. These builds leave `dist`, `release` and the release version unchanged.

@@ -13,7 +13,7 @@ const referenceTools = [
     name: 'graphit_canvas_progress',
     description: 'For a whole canvas explicitly referenced in this task, message or new user steering, ' +
       'refresh progress, node statuses, outputs, live activity and build decisions. Filter by nodeId. ' +
-      'Pending or rejected work is unauthorized. Decisions are informational. Only the scheduler handles build handoffs and restarts.',
+      'Pending or rejected work is unauthorized. Decisions are informational. Only the scheduler handles build handoffs.',
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['canvasId'], properties: referenceIds,
     },
@@ -38,7 +38,7 @@ const needFields = {
 const needs = {
   type: 'array',
   description: 'Explain why each input is needed. Use direct parent IDs as producers. ' +
-    'Name the built artifact or running app capability in target. Runtime needs never authorize restarts.',
+    'Name the built artifact or running app capability in target.',
   items: {
     anyOf: [
       {

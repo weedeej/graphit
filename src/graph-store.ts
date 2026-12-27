@@ -23,9 +23,6 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
       (node.resultEvidence === undefined || (node.additionOf === undefined && validResultEvidence(node.resultEvidence))) &&
       (node.pending === undefined || (node.pending === true && node.additionOf === undefined && !node.rejected)) &&
       (node.rejected === undefined || (node.rejected === true && node.additionOf === undefined)) &&
-      (node.restartApp === undefined || (typeof node.restartApp === 'boolean' &&
-        node.additionOf === undefined && !node.pending && !node.rejected)) &&
-      (node.peerRestart === undefined || (node.peerRestart === true && node.additionOf === undefined && !node.pending)) &&
       typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y) &&
       validModelSettings(node.modelSettings) && validMentions(node) &&
       (node.inheritedModelSettings === null || validModelSettings(node.inheritedModelSettings))
@@ -47,6 +44,14 @@ export function migrateSavedGraph(graph: Graph) {
   for (const node of graph.nodes) {
     if ('writeScope' in node) {
       delete node.writeScope
+      changed = true
+    }
+    if ('restartApp' in node) {
+      delete node.restartApp
+      changed = true
+    }
+    if ('peerRestart' in node) {
+      delete node.peerRestart
       changed = true
     }
     const inherited = node.inheritedModelSettings

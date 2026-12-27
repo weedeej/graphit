@@ -11,7 +11,7 @@ const { outputFiles } = await build({
   bundle: true, write: false, outdir: '.', loader: { '.woff2': 'dataurl' },
 })
 
-async function openQuestions(t, { compact, narrow = compact, restartApp }) {
+async function openQuestions(t, { compact, narrow = compact }) {
   const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
   t.after(() => browser.close())
   const page = await browser.newPage(narrow
@@ -21,7 +21,7 @@ async function openQuestions(t, { compact, narrow = compact, restartApp }) {
     title: 'Release',
     nodes: [
       { id: 'draft', title: 'Draft', instruction: 'Write notes.', x: 0, y: 0 },
-      { id: 'review', title: 'Review', instruction: 'Review notes. Verify links and publication dates.', restartApp, x: 2400, y: 0 },
+      { id: 'review', title: 'Review', instruction: 'Review notes. Verify links and publication dates.', x: 2400, y: 0 },
       { id: 'check', title: 'Check', instruction: 'Check links.', x: 2400, y: compact ? 156 : 256 },
     ],
     edges: [{ source: 'draft', target: 'review' }, { source: 'draft', target: 'check' }],
@@ -93,23 +93,22 @@ async function openQuestions(t, { compact, narrow = compact, restartApp }) {
   return { page, button, review, check, log, zoom, fit, focused }
 }
 
-test('zooming to a full-height answer from Fit keeps the restart badge clear of the minimap', async t => {
-  const { page, review, zoom, focused } = await openQuestions(t, { compact: false, narrow: true, restartApp: true })
+test('zooming to a full-height answer from Fit keeps the card clear of the minimap', async t => {
+  const { page, review, zoom, focused } = await openQuestions(t, { compact: false, narrow: true })
   await zoom('Title?').press('Enter')
   await focused(review.getByRole('textbox', { name: 'Custom answer' }))
-  const badge = await review.getByRole('img', { name: 'Graphit restart requested' }).boundingBox()
+  const card = await review.boundingBox()
   const map = await page.getByTestId('rf__minimap').boundingBox()
-  assert.ok(badge.x + badge.width <= map.x || map.x + map.width <= badge.x ||
-    badge.y + badge.height <= map.y || map.y + map.height <= badge.y, 'The minimap obscures the restart badge')
+  assert.ok(card.x + card.width <= map.x || map.x + map.width <= card.x ||
+    card.y + card.height <= map.y || map.y + map.height <= card.y, 'The minimap obscures the card')
 })
 
-test('a compact card with a restart badge shows the later field, its label and focus ring together', async t => {
-  const { page, review, zoom, focused } = await openQuestions(t, { compact: true, restartApp: true })
+test('a compact card shows the later field, its label and focus ring together', async t => {
+  const { page, review, zoom, focused } = await openQuestions(t, { compact: true })
   await zoom('Page link?').press('Enter')
   const field = review.getByRole('textbox', { name: 'Page link?' })
   await focused(field, review.getByText('Page link?', { exact: true }))
   assert.equal(await page.getByTitle('Actual size').innerText(), '100%')
-  assert.ok(await review.getByRole('img', { name: 'Graphit restart requested' }).isVisible())
   const ring = await field.evaluate(element => {
     const style = getComputedStyle(element)
     return parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset)
@@ -119,8 +118,8 @@ test('a compact card with a restart badge shows the later field, its label and f
   assert.ok(ring > 0 && box.y - ring >= viewport.y && box.y + box.height + ring <= viewport.y + viewport.height)
 })
 
-test('a compact live card keeps the single answer and its focus ring in view below the restart badge', async t => {
-  const { page, button, review, zoom, focused } = await openQuestions(t, { compact: true, restartApp: true })
+test('a compact live card keeps the single answer and its focus ring in view below the log', async t => {
+  const { page, button, review, zoom, focused } = await openQuestions(t, { compact: true })
   await zoom('Title?').press('Enter')
   const answer = review.getByRole('textbox', { name: 'Custom answer' })
   const heading = review.getByRole('heading', { name: 'Title?' })

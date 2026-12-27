@@ -40,7 +40,7 @@ test('a wide canvas keeps zoom at bottom left, actions centered and the minimap 
 })
 
 for (const surface of ['canvas', 'minimap']) {
-  test(surface + ' zoom restores card details, the reading position and connected ports', async t => {
+  test(surface + ' zoom keeps live logs, the reading position and ports visible as result details change', async t => {
     const page = await open(t)
     const draft = page.getByRole('button', { name: 'Draft', exact: true })
     const review = page.getByRole('button', { name: 'Review', exact: true })
@@ -101,10 +101,16 @@ for (const surface of ['canvas', 'minimap']) {
       return { width: card.width, title: title.height / card.width, state: state.width / card.width }
     }
 
-    async function checkHeaders() {
+    async function checkCards() {
       assert.ok(await instructions.isVisible(), 'Running node instructions stay visible')
       assert.ok(await draftInstructions.isVisible(), 'Completed node instructions stay visible')
       await header(review, 'Review', 'In progress', instructions)
+      assert.ok(await log.isVisible(), 'The live log stays visible')
+      const [notes, feed, card, entry] = await Promise.all([
+        instructions.boundingBox(), log.boundingBox(), review.boundingBox(), log.getByText('Checking reference 1', { exact: true }).boundingBox(),
+      ])
+      assert.ok(feed.y >= notes.y + notes.height && feed.y + feed.height <= card.y + card.height)
+      assert.ok(feed.height >= entry.height, 'At least one entry fits below the instructions')
       return header(draft, 'Draft', 'Completed', draftInstructions)
     }
 
@@ -113,7 +119,7 @@ for (const surface of ['canvas', 'minimap']) {
     await instructions.waitFor()
     await t.waitFor(checkPreview)
     await t.waitFor(checkConnection)
-    const initial = await checkHeaders()
+    const initial = await checkCards()
     const paused = await log.evaluate(element => new Promise(resolve => {
       if (!element.scrollTop) return resolve(0)
       element.addEventListener('scroll', () => resolve(element.scrollTop), { once: true })
@@ -135,29 +141,29 @@ for (const surface of ['canvas', 'minimap']) {
     let turns = 0
     const step = 60
     let distant = initial
-    while (await log.isVisible() || distant.title <= initial.title || distant.state <= initial.state) {
+    while (await preview.isVisible() || distant.title <= initial.title || distant.state <= initial.state) {
       await wheel(step)
-      distant = await checkHeaders()
+      distant = await checkCards()
       turns++
     }
-    assert.equal(await log.isVisible(), false)
     assert.equal(await preview.isVisible(), false)
     assert.ok(distant.width < initial.width)
     assert.ok(distant.title > initial.title && distant.state > initial.state)
     await t.waitFor(checkConnection)
     await page.evaluate(() => window.appendActivity('References checked.'))
+    await log.getByText('References checked.').waitFor()
+    assert.equal(await log.evaluate(element => element.scrollTop), paused)
 
-    let sawInstructionsOnly = false
+    let sawHiddenResult = false
     for (let i = 0; i < turns; i++) {
       await wheel(-step)
-      assert.ok(await instructions.isVisible())
-      if (!await log.isVisible()) {
-        sawInstructionsOnly = true
-        assert.equal(await preview.isVisible(), false)
+      await checkCards()
+      if (!await preview.isVisible()) {
+        sawHiddenResult = true
         await t.waitFor(checkConnection)
       }
     }
-    assert.ok(sawInstructionsOnly, 'Instructions remain visible before the log and preview return')
+    assert.ok(sawHiddenResult, 'Instructions and live activity stay visible before the result returns')
     assert.ok(await instructions.isVisible())
     assert.ok(await preview.isVisible())
     await t.waitFor(checkPreview)
@@ -166,7 +172,7 @@ for (const surface of ['canvas', 'minimap']) {
     await t.waitFor(checkConnection)
 
     if (surface === 'minimap') {
-      // Once the reader returns to the end, keep following even while hidden.
+      // Once the reader returns to the end, keep following through overview.
       const atBottom = async () => assert.ok(await log.evaluate(element =>
         element.scrollTop + element.clientHeight === element.scrollHeight))
       await log.press('End')
@@ -175,19 +181,35 @@ for (const surface of ['canvas', 'minimap']) {
       await target.hover()
       const pageHeight = (await page.getByRole('application').boundingBox()).height
       await wheel(pageHeight)
-      await log.waitFor({ state: 'hidden' })
-      const overview = await checkHeaders()
+      const overview = await checkCards()
       assert.ok(overview.width < distant.width)
       assert.equal(await instructions.isVisible(), true)
       assert.equal(await preview.isVisible(), false)
       await t.waitFor(checkConnection)
       await page.evaluate(() => window.appendActivity('Preparing summary.'))
-      await wheel(-pageHeight)
       await log.getByText('Preparing summary.').waitFor()
+      await t.waitFor(atBottom)
+      await wheel(-pageHeight)
       await t.waitFor(atBottom)
       await t.waitFor(checkPreview)
       await t.waitFor(checkConnection)
+      await page.evaluate(() => window.appendActivity('Summary ready.'))
+      await t.waitFor(atBottom)
       assert.ok(await log.evaluate(element => element.scrollTop) > previousBottom)
+
+      // A taller log can momentarily show the end even if the reader
+      // paused near it. Preserve that position when the next entry arrives.
+      await wheel(pageHeight)
+      await t.waitFor(atBottom)
+      const nearEnd = await log.evaluate(element => new Promise(resolve => {
+        element.addEventListener('scroll', () => resolve(element.scrollTop), { once: true })
+        element.scrollTop -= 4
+      }))
+      await wheel(-pageHeight)
+      await t.waitFor(atBottom)
+      await page.evaluate(() => window.appendActivity('Review complete.'))
+      await log.getByText('Review complete.').waitFor()
+      assert.equal(await log.evaluate(element => element.scrollTop), nearEnd)
     }
   })
 }

@@ -59,7 +59,6 @@
 .quick-chat .inspector-head { margin: 0 -5px 0 2px; gap: 8px; }
 .quick-chat .inspector-head > .lucide { color: var(--accent); }
 .quick-chat .inspector-head h2 {
-  font-size: 13px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -183,16 +182,15 @@
   padding-inline: 8px;
   margin-left: 0;
   gap: 9px;
-  font-size: 16px;
+  font-size: var(--section-heading-size);
   font-weight: 570;
   letter-spacing: -.04em;
 }
 .canvas-page header .workspace .lucide-chevron-down { width: 15px; height: 15px; stroke-width: 2.2; }
-.path-separator { margin-inline: 4px; font-size: 21px; font-weight: 370; color: var(--soft); opacity: .65; }
+.path-separator { margin-inline: 4px; font-size: 19px; font-weight: 370; color: var(--soft); opacity: .65; }
 .canvas-page .graph-title {
   border-radius: 8px;
   color: var(--ink);
-  font-size: 18px;
   font-weight: 675;
   letter-spacing: -.04em;
   max-width: 30vw;
@@ -244,7 +242,7 @@
 .node-inspector, .activity-panel { animation: reveal-panel 135ms ease-out; }
 @keyframes reveal-panel { from { transform: translateX(8px); opacity: 0; } }
 .workspace-body .inspector-head { margin: -2px -5px 18px 0; }
-.workspace-body .inspector-head h2 { font-size: 15px; }
+.workspace-body .inspector-head h2 { font-size: var(--compact-heading-size); }
 .node-inspector label { font-size: 12px; }
 .node-inspector input, .node-inspector label textarea { font-size: 13px; margin-top: 6px; }
 .node-inspector h3 { font-weight: 620; }

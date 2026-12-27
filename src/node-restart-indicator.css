@@ -48,13 +48,14 @@
   padding: 0;
   border-width: calc(var(--restart-size) / 24);
 }
-/* A short title can put the question form above the card midpoint.
-   Keep the badge on the top border in that case. */
-.task:is([data-detail=title], [data-detail=overview]):not(:has(> .task-questions)) > .node-restart-indicator {
+/* A live log or question can start above the card midpoint. Keep the badge
+   and its hover target out of both scrolling areas. */
+.task[data-detail=overview]:not(:has(> p)):is(.running, .waiting) { --restart-size: var(--icon-size); }
+.task:is([data-detail=title], [data-detail=overview]):not(.running:has(> .task-activity), .waiting) > .node-restart-indicator {
   top: calc((var(--task-height) - var(--restart-size)) / 2);
 }
 /* Let the whole reserved column reveal the label on the smallest cards. */
-.task[data-detail=overview]:not(:has(> .task-questions)) > .node-restart-indicator::before {
+.task[data-detail=overview]:not(.running:has(> .task-activity), .waiting) > .node-restart-indicator::before {
   content: '';
   position: absolute;
   inset: -50% 0;
@@ -73,7 +74,7 @@
   margin: 6px 0;
   color: var(--ink);
 }
-.task:is([data-detail=title], [data-detail=overview]):not(:has(> .task-questions)) > .node-restart-tooltip {
+.task:is([data-detail=title], [data-detail=overview]):not(.running:has(> .task-activity), .waiting) > .node-restart-tooltip {
   position-anchor: --restart-card;
   position-area: bottom;
 }

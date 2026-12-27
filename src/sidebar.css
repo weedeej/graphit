@@ -34,7 +34,7 @@
   height: 76px;
   padding-left: 3px;
   gap: 12px;
-  font-size: 22px;
+  font-size: 19px;
   font-weight: 680;
   letter-spacing: -.05em;
 }
@@ -80,7 +80,7 @@
   height: 100%;
   padding-left: 2px;
   justify-content: flex-start;
-  font-size: 16px;
+  font-size: var(--section-heading-size);
   font-weight: 625;
   letter-spacing: -.026em;
   color: var(--ink);
@@ -118,7 +118,7 @@
   position: relative;
   padding: 9px 11px;
   border-radius: 10px;
-  font-size: 15px;
+  font-size: var(--compact-heading-size);
   color: var(--ink);
 }
 .sidebar .canvas-entry.completed { color: var(--text); }

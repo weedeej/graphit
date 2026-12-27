@@ -49,7 +49,7 @@
   scrollbar-color: var(--outline) transparent;
   padding: var(--inset);
 }
-.settings-layout h3 { margin: 0 0 18px; font-size: 18px; font-weight: 620; letter-spacing: -.03em; }
+.settings-layout h3 { margin: 0 0 18px; font-size: var(--section-heading-size); font-weight: 620; letter-spacing: -.03em; }
 .settings-layout h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
 .providers-list h4 { margin: 24px 0 10px; }
 .providers-list button, .cli-status {

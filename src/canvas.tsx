@@ -6,7 +6,7 @@ import {
 } from '@xyflow/react'
 import {
   Check, Circle, CircleAlert, CircleQuestionMark, CircleStop, LoaderCircle, Maximize, Minus,
-  Network, NotepadText, PanelTop, Play, Plus, Redo2, Undo2, Unlink2, ZoomIn,
+  Network, NotepadText, PanelTop, Play, Plus, Redo2, Undo2, Unlink2,
 } from 'lucide-react'
 import type { Activity, CanvasGroupState, Edge, Graph, Progress, Step } from './shared'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
@@ -27,6 +27,7 @@ import { arrangeGraph, width, height, rowSpacing } from './layout'
 import { inheritedSelection, lastModelSettings } from './model-preferences'
 import { NodeRestartIndicator, nodeRestarts, type RestartState } from './node-restart-indicator'
 import { NodeResultPreview, nodeResultPreviewText } from './node-result-preview'
+import { RevealQuestions } from './question-overview'
 import type { RunState } from './run-state'
 
 const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
@@ -75,7 +76,7 @@ const TaskActivity = memo(function TaskActivity({ activity, active, title }: {
   activity: readonly Activity[]; active: boolean; title: string
 }) {
   return (
-    <ActivityFeed activity={activity} className="task-activity nowheel nodrag nopan nokey"
+    <ActivityFeed activity={activity} preservePositionOnResize className="task-activity nowheel nodrag nopan nokey"
       role="region" aria-label={title + ' activity'} tabIndex={0}
       onClick={event => event.stopPropagation()}
       onKeyDown={event => {
@@ -93,7 +94,6 @@ const TaskActivity = memo(function TaskActivity({ activity, active, title }: {
 function Task({ data: { projectId, step, start, number, blockedReason, event, waiting, dismiss, activity, questions, revealQuestions, maxHeight, restart }, isConnectable }: NodeProps<TaskNode>) {
   const detail = useStore(selectCardDetail)
   const overview = detail === 'overview'
-  const form = useRef<HTMLDivElement>(null)
   const addition = !!step.additionOf
   const title = taskTitle(step, start)
   const disconnected = !addition && !step.rejected && number === undefined
@@ -131,14 +131,9 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
       )}
       <NodeResultPreview projectId={projectId} event={event} />
       {questions && (
-        <div ref={form} className="task-questions nowheel nodrag nopan nokey" tabIndex={overview ? -1 : 0}
+        <div className="task-questions nowheel nodrag nopan nokey" tabIndex={overview ? -1 : 0}
           onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-          {questions}
-          {overview && <button type="button" className="reveal-questions" aria-label="Zoom to answer"
-            onClick={() => {
-              revealQuestions?.()
-              form.current?.focus({ preventScroll: true })
-            }}><ZoomIn /></button>}
+          <RevealQuestions value={overview ? revealQuestions : undefined}>{questions}</RevealQuestions>
         </div>
       )}
       {!addition && <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />}
@@ -370,8 +365,8 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, r
     if (!flow.viewportInitialized || !panelWidth || !panelHeight) return
     // A reopened canvas may already have live cards. Wait for their first measurement before fitting.
     if (groups.viewportNodes.some(node => node.measured?.height === undefined)) return
-    // Fitting to shorter cards after zoom hides a log could bring it right back
-    // under the toolbar. Keep the last full measurements for fitting only.
+    // Fit must leave room for completed results and question forms that
+    // reappear when zooming in. Keep the last full measurements for fitting only.
     if (fullDetail) fullHeights.current = cardHeights
     const last = lastMeasure.current
     lastMeasure.current = measure

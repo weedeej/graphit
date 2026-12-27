@@ -4,6 +4,7 @@ import { MessageField } from './chat-composer'
 import type { CodexField, CodexPrompt } from './codex-request'
 import { PinOptions } from './pin-options'
 import { canPinField, looksSensitive } from './project-pins'
+import { QuestionOverview } from './question-overview'
 import type { ChoicePin } from './shared'
 import type { PendingPrompt, Workspace } from './workspace'
 
@@ -259,7 +260,8 @@ export function CodexPromptForm({ request, view = 'chat', answerPrompt, stop, st
         }
       }}
     >
-      {!question && <h3 id={titleId}>{title}</h3>}
+      {view === 'card' && <QuestionOverview prompt={request.prompt} form={form} />}
+      {!question && <h3 id={titleId} tabIndex={view === 'card' ? -1 : undefined}>{title}</h3>}
       {detail && <div className="output">{detail}</div>}
       {question ? (
         <>

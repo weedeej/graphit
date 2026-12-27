@@ -37,7 +37,7 @@
 .canvas-group-toggle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .canvas-group.collapsed .canvas-group-controls { padding-inline: 12px; }
 .canvas-group.collapsed button { height: 32px; }
-.canvas-group.collapsed .canvas-group-toggle { flex: 1; font-size: 15px; }
+.canvas-group.collapsed .canvas-group-toggle { flex: 1; font-size: var(--compact-heading-size); }
 .canvas-group .react-flow__handle {
   transform: none;
   border: 2px solid var(--wire);

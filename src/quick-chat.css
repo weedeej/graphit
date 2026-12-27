@@ -9,7 +9,6 @@
 .quick-chat:has(> .chat-composer.steer, > .chat-prompts) {
   height: calc(100vh - var(--tabs-height, 48px) - var(--header-height, 57px) - 24px);
 }
-.quick-chat .inspector-head h2 { font-size: 17px; }
 .quick-chat .chat-messages { font-size: var(--activity-text-size); }
 .quick-chat .chat-messages > :not(:first-child) { margin-top: var(--activity-gap); }
 .quick-chat .chat-messages > .output.user {

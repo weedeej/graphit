@@ -3,18 +3,18 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
 
-async function openLiveGraph(t, options) {
+async function openLiveGraph(t, options, initial = {}) {
   const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
   t.after(() => browser.close())
   const page = await browser.newPage(options)
-  await page.addInitScript(() => {
+  await page.addInitScript(({ review, check, entries }) => {
     const project = { id: 'project', folder: 'C:\\Projects\\Example' }
     const graph = {
       title: 'Release',
       nodes: [
         { id: 'draft', title: 'Draft', instruction: 'Draft notes.', x: 0, y: 128 },
-        { id: 'review', title: 'Review', instruction: 'Review notes.', x: 414, y: 0 },
-        { id: 'check', title: 'Check', instruction: 'Check links.', x: 414, y: 256 },
+        { id: 'review', title: 'Review', instruction: 'Review notes.', x: 414, y: 0, ...review },
+        { id: 'check', title: 'Check', instruction: 'Check links.', x: 414, y: 256, ...check },
       ],
       edges: [{ source: 'draft', target: 'review' }, { source: 'draft', target: 'check' }],
     }
@@ -24,10 +24,10 @@ async function openLiveGraph(t, options) {
     const canvas = {
       id: run.canvasId, projectId: project.id, graph, run,
       progress: [
-        { nodeId: 'draft', status: 'completed' },
+        { nodeId: 'draft', status: 'completed', output: 'Release notes drafted.' },
         { nodeId: 'review', status: 'running' }, { nodeId: 'check', status: 'running' },
       ],
-      activity: [{ ...message, id: 'old:review:message', text: 'Earlier draft' }, message, tool],
+      activity: entries ?? [{ ...message, id: 'old:review:message', text: 'Earlier draft' }, message, tool],
     }
     let activity, progress, ended
     window.graphit = {
@@ -58,7 +58,7 @@ async function openLiveGraph(t, options) {
       ended(canvas.id, run.dispatchId)
     }
     window.retryEntry = () => activity({ ...message, id: 'retry:review:message', text: 'Rechecking' }, canvas.id)
-  })
+  }, initial)
   await page.goto(new URL('../dist/index.html', import.meta.url).href)
   const button = name => page.getByRole('button', { name, exact: true })
   return { page, button }
@@ -291,6 +291,72 @@ test('a secret question and a structured request keep their own fields and actio
 // Fit the graph at full detail with both the sidebar and Activity open.
 const openCardGraph = t => openLiveGraph(t, { viewport: { width: 1920, height: 1080 } })
 
+test('Fit and minimum zoom show each first live entry and keep activity clear of questions and restart badges', async t => {
+  const { page, button } = await openLiveGraph(t, { viewport: { width: 1024, height: 768 }, colorScheme: 'dark' }, {
+    review: { restartApp: true }, check: { y: 156 }, entries: [],
+  })
+  const review = button('Review')
+  const check = button('Check')
+  const log = review.getByRole('region', { name: 'Review activity' })
+  const other = check.getByRole('region', { name: 'Check activity' })
+  const scale = page.getByTitle('Actual size')
+  await review.getByLabel('In progress').waitFor()
+  await button('Fit graph').click()
+  await t.waitFor(async () => assert.ok(parseInt(await scale.innerText(), 10) < 100))
+  const fitted = await scale.innerText()
+  assert.equal(await log.count(), 0)
+  assert.equal(await other.count(), 0)
+
+  async function visibleEntry(feed, text) {
+    const entry = feed.getByText(text, { exact: true })
+    await entry.waitFor()
+    const box = await feed.boundingBox()
+    const line = await entry.boundingBox()
+    assert.ok(line.y >= box.y && line.y + line.height <= box.y + box.height, text + ' fits inside the log')
+  }
+  await page.evaluate(() => {
+    window.commentary({ nodeId: 'review', id: 'live:review:message', text: 'Reading references.' })
+    window.commentary({ nodeId: 'check', id: 'live:check:command', kind: 'tool', status: 'running', text: 'npm test' })
+  })
+  await visibleEntry(log, 'Reading references.')
+  await visibleEntry(other, 'npm test')
+  assert.equal(await scale.innerText(), fitted)
+  assert.equal(await page.getByRole('complementary', { name: 'Node' }).count(), 0)
+  assert.doesNotMatch(await log.innerText(), /npm test/)
+  assert.doesNotMatch(await other.innerText(), /Reading references/)
+  const badge = await review.getByRole('img', { name: 'Graphit restart requested' }).boundingBox()
+  const feed = await log.boundingBox()
+  assert.ok(badge.y + badge.height < feed.y)
+  await page.mouse.click(badge.x + badge.width / 2, feed.y + feed.height / 2)
+  assert.ok(await log.evaluate(element => element === document.activeElement), 'The log receives clicks below the badge')
+
+  while (await scale.innerText() !== '10%') {
+    const before = await scale.innerText()
+    await button('Zoom out').click()
+    await t.waitFor(async () => assert.notEqual(await scale.innerText(), before))
+  }
+  await visibleEntry(log, 'Reading references.')
+  await visibleEntry(other, 'npm test')
+  await page.evaluate(() => window.showPrompts(['Page?', 'Title?', 'Link?', 'Owner?'].map((label, id) => ({
+    id, canvasId: 'canvas', nodeId: 'review', attemptId: 'reading',
+    prompt: {
+      title: 'Codex needs your input', fields: [{ id: 'field', label, type: 'text', required: true }],
+      actions: [{ id: 'send', label: 'Send', primary: true }],
+    },
+  }))))
+  const question = review.getByRole('button', { name: 'Zoom to answer Page?' })
+  await question.waitFor()
+  await visibleEntry(log, 'Reading references.')
+  await page.evaluate(() => window.updateEntries())
+  await visibleEntry(log, 'Check the examples too.')
+  await visibleEntry(other, 'npm test')
+  const [notes, viewport, prompt, upper, lower] = await Promise.all([
+    review.getByText('Review notes.').boundingBox(), log.boundingBox(), question.boundingBox(), review.boundingBox(), check.boundingBox(),
+  ])
+  assert.ok(viewport.y >= notes.y + notes.height && viewport.y + viewport.height <= prompt.y)
+  assert.ok(prompt.y < upper.y + upper.height && upper.y + upper.height < lower.y)
+})
+
 test('a live card keeps its log usable and shares one pending reply with the inspector across retries', async t => {
   const { page, button } = await openCardGraph(t)
   const review = button('Review')
@@ -417,7 +483,7 @@ test('collapsing a live group preserves a pending answer and a paused log as act
   assert.equal(await log.evaluate(element => element.scrollTop), paused)
   assert.equal(await field.inputValue(), 'Migration guide')
 
-  // Fill the lower card so hiding its log changes the expanded group's height.
+  // Fill the lower card so the expanded group has to fit its growing log.
   await page.evaluate(() => {
     window.showPrompts([])
     window.commentary({

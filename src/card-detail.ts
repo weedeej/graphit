@@ -3,7 +3,7 @@ import type { Transform } from '@xyflow/react'
 // Compare the projected title and instruction sizes with the compact type
 // used for card labels and tool entries in editor.css and shell.css.
 const titleSize = 16
-const enlargedTitleSize = 28
+const enlargedTitleSize = 24
 const instructionSize = 14
 const compactSize = 12
 

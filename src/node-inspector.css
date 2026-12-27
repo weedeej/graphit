@@ -35,7 +35,7 @@
   flex: 1;
   min-width: 0;
   margin-right: 8px;
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 705;
   line-height: 1.25;
   letter-spacing: -.045em;
@@ -76,7 +76,7 @@
 .node-inspector.live .inspector-content > :where(section) > h3 {
   margin: 0;
   color: var(--ink);
-  font-size: 16px;
+  font-size: var(--section-heading-size);
   font-weight: 645;
   letter-spacing: -.025em;
 }
@@ -147,7 +147,7 @@
 .node-inspector.live .inspector-tools > .dropdown[popover] { position-area: top span-left; }
 
 @media (max-width: 1000px) {
-  .node-inspector.live .inspector-head > h2,
+  .node-inspector.live .inspector-head > h2 { font-size: 18px; }
   .node-inspector.live .answer-question { font-size: 19px; }
   .node-inspector.live .answer-prompt { gap: 10px; }
   .node-inspector.live .answer-prompt .message-field > textarea { min-height: 1lh; }

@@ -2,38 +2,51 @@
   display: none;
 }
 
-/* Keep the log's scroll range measurable for live updates while it is hidden.
-   Keep its normal width so entries wrap at the same places. */
-.task[data-detail]:not([data-detail=full]) > .task-activity {
+/* Only completed history folds away with the result. Keep it mounted at
+   its normal width to preserve the reading position when zooming back in. */
+.task.completed:not([data-detail=full]) > .task-activity {
   visibility: hidden;
   position: absolute;
   inset-inline: var(--card-inset);
   height: 0;
 }
 
-.task[data-detail]:not([data-detail=full]):not(:has(> .task-questions)) {
+.task.completed:not([data-detail=full]) {
   justify-content: center;
 }
 
 /* Reserve space below the enlarged title for the node's own instructions.
    Cards without instructions can still use the entire height for the title. */
 .task[data-detail=title] { --title-lines: 3; }
-.task[data-detail=title] .task-title { font-size: 28px; }
+.task[data-detail=title] .task-title { font-size: 24px; }
 .task[data-detail=overview] { --title-lines: 2; }
-.task[data-detail=overview] .task-title { font-size: 42px; }
+.task[data-detail=overview] .task-title { font-size: 32px; }
 .task:is([data-detail=overview], [data-detail=title]):has(> p) {
   padding: 12px;
   --title-gap: 6px;
   --title-lines: 2;
 }
+/* Keep the log width stable across zoom so wrapped lines stay in place. */
+.task:is(.running, .waiting):has(> .task-activity) { padding-inline: var(--card-inset); }
 .task:is([data-detail=overview], [data-detail=title]) > p {
   font-size: 18px;
   line-height: 1.25;
   -webkit-line-clamp: 2;
 }
-.task[data-detail=overview]:has(> p) .task-title { font-size: 32px; }
+.task[data-detail=overview]:has(> p) .task-title { font-size: 28px; }
 .task[data-detail=overview] > p { font-size: 24px; -webkit-line-clamp: 1; }
-.task.compact:has(> .task-questions) .task-title { --title-lines: 1; }
+.task.compact.running:has(> .task-activity) .task-title,
+.task:has(> .task-questions) .task-title { --title-lines: 1; }
+.task.compact[data-detail]:has(> .task-activity + .task-questions) {
+  --feed-gap: 2px;
+  padding-block: 4px;
+}
+.task.compact:is(.start, :has(> .node-restart-indicator)):has(> .task-activity + .task-questions) {
+  padding-block: 10px 3px;
+}
+.task[data-detail=overview] > .task-activity:has(+ .task-questions) {
+  flex: 1 0 1lh;
+}
 .task:is([data-detail=overview], [data-detail=title]) .task-title h2 {
   line-height: 1.15;
 }
@@ -42,30 +55,41 @@
   height: 1em;
 }
 
-/* Keep the original forms mounted while the overview shows just the question.
-   The whole amber strip is a target for returning to the inline form. */
-.task[data-detail=overview]:has(> .task-questions) .task-title { --title-lines: 1; }
+/* Keep a one-line question and its input together in tightly stacked cards. */
+.task.compact .task-questions { scroll-padding-block: 2px; }
+.task.compact .task-questions .codex-prompt { gap: 2px; padding-block: 2px; }
+.task.compact .task-questions .message-field:has(> textarea) { padding-block: 2px; }
+.task.compact .task-questions label :is(input:not([type=checkbox]), select) {
+  margin-top: 2px;
+  padding-block: 2px;
+}
+
+/* Keep drafts mounted while the scrollable overview links to each question.
+   Snap to a whole row when coming back from an in-progress answer. */
 .task[data-detail=overview] .task-questions {
-  position: relative;
-  overflow: clip;
+  --question-row: 30px;
+  min-height: var(--question-row);
+  scroll-padding-block: 0;
+  scroll-snap-type: y mandatory;
+  scrollbar-color: var(--amber) transparent;
+}
+.task[data-detail=overview] .task-questions .codex-prompt {
+  padding: 0;
+  margin: 0;
+  gap: 0;
+  border: 0;
+}
+.task[data-detail=overview] .task-questions .codex-prompt > :not(.reveal-question) { display: none; }
+.task-questions .reveal-question {
+  height: var(--question-row);
+  scroll-snap-align: start;
+  justify-content: space-between;
+  font-size: 18px;
+  line-height: 1.25;
+  font-weight: 620;
   color: var(--amber);
 }
-.task[data-detail=overview] .task-questions .codex-prompt + .codex-prompt,
-.task[data-detail=overview] .task-questions .codex-prompt > :not(h3) { display: none; }
-.task[data-detail=overview] .task-questions .codex-prompt h3 {
-  padding-right: 30px;
-  font-size: 24px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.task-questions .reveal-questions {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  justify-content: flex-end;
-}
-.task-questions .reveal-questions .lucide { width: 24px; height: 24px; }
-.task-questions .reveal-questions:hover:not(:disabled) { background: var(--halo); }
-.task-questions .reveal-questions:focus-visible { outline-offset: -2px; }
+.task-questions .reveal-question span { overflow: hidden; text-overflow: ellipsis; }
+.task-questions .reveal-question .lucide { width: 1em; height: 1em; }
+.task-questions .reveal-question:hover:not(:disabled) { background: var(--halo); }
+.task-questions .reveal-question:focus-visible { outline-offset: -2px; }

@@ -8,20 +8,29 @@ import './activity-entry.css'
 type ActivityFeedProps = HTMLAttributes<HTMLDivElement> & {
   activity: readonly Omit<Activity, 'nodeId'>[]
   progress?: readonly Progress[]
+  preservePositionOnResize?: boolean
 }
 
-export function ActivityFeed({ activity, progress, ...props }: ActivityFeedProps) {
+export function ActivityFeed({ activity, progress, preservePositionOnResize, ...props }: ActivityFeedProps) {
   const feed = useRef<HTMLDivElement>(null)
-  const previousBottom = useRef(0)
+  const position = useRef({ top: 0, bottom: 0, height: 0 })
   const followLatest = useCallback(() => {
     const element = feed.current
     // A minimized chat has no viewport. Keep the last visible bottom for restore.
     if (!element?.clientHeight) return
-    // The reader can reach the old bottom before the browser delivers the scroll event.
-    const bottom = element.scrollHeight - element.clientHeight
-    if (Math.abs(element.scrollTop - previousBottom.current) <= 1) element.scrollTop = bottom
-    previousBottom.current = bottom
-  }, [])
+    const previous = position.current
+    const height = element.scrollHeight
+    const bottom = height - element.clientHeight
+    // A taller viewport can temporarily clamp a paused reader to the end.
+    // Restore their position when it fits again. A user scroll can also
+    // arrive before its event, so trust a different offset immediately.
+    const clamped = Math.min(previous.top, previous.bottom, bottom)
+    const restore = preservePositionOnResize && height >= previous.height && element.scrollTop === clamped
+    const top = restore ? previous.top : element.scrollTop
+    const target = Math.abs(top - previous.bottom) <= 1 ? bottom : top
+    if (element.scrollTop !== target) element.scrollTop = target
+    position.current = { top: target, bottom, height }
+  }, [preservePositionOnResize])
   useLayoutEffect(followLatest, [activity, progress, followLatest])
   // A question can resize the log without changing its entries.
   useLayoutEffect(() => {
@@ -30,7 +39,14 @@ export function ActivityFeed({ activity, progress, ...props }: ActivityFeedProps
     return () => resize.disconnect()
   }, [followLatest])
 
-  return <div {...props} ref={feed} />
+  return <div {...props} ref={feed} onScroll={!preservePositionOnResize ? props.onScroll : event => {
+    const element = event.currentTarget
+    const { top, bottom } = position.current
+    if (element.scrollHeight - element.clientHeight === bottom && element.scrollTop !== Math.min(top, bottom)) {
+      position.current.top = element.scrollTop
+    }
+    props.onScroll?.(event)
+  }} />
 }
 
 type ActivityEntryProps = {

@@ -22,6 +22,9 @@
   --red: #c03753;
   --fail: #fff0f2;
   --shadow: 0 1px 3px #2123470a, 0 4px 12px #21234708;
+  --heading-size: 16px;
+  --section-heading-size: 15px;
+  --compact-heading-size: 14px;
   font-family: "Inter Variable", "Segoe UI", sans-serif;
   font-size: 14px;
   letter-spacing: -.015em;
@@ -99,7 +102,7 @@ header i { margin: 0 16px; }
   max-width: 34vw;
   border: none;
   background: transparent;
-  font-size: 15px;
+  font-size: var(--heading-size);
   font-weight: 590;
   padding: 7px;
   border-radius: 6px;
@@ -260,7 +263,7 @@ button.run svg { width: 15px; }
   flex: none;
   align-items: center;
   gap: var(--title-gap);
-  font-size: 18px;
+  font-size: var(--heading-size);
 }
 .task-title h2 {
   flex: 1;
@@ -324,23 +327,31 @@ button.run svg { width: 15px; }
 }
 .task-activity:focus-visible, .task-questions:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 /* Keep the rule outside the scroller so the side gutters still drag the card. */
-.task[data-detail=full]:has(> .task-activity)::after {
+.task:is(.running, .waiting, [data-detail=full]):has(> .task-activity)::after {
   content: '';
   flex: none;
   margin: var(--feed-gap, 12px) calc(-1 * var(--card-inset));
   border-top: 1px solid var(--line);
 }
 .task > :is(.task-activity, .task-questions, .node-result-preview) { order: 1; }
-.task-activity { font-size: var(--activity-action-size, 15px); }
+.task-activity {
+  font-size: var(--activity-action-size, 15px);
+  /* ActivityFeed controls the scroll position across zoom and entry changes. */
+  overflow-anchor: none;
+}
 .task-activity > :first-child { margin-top: 0; }
 .task-activity > :last-child { margin-bottom: 0; }
 /* Reserve space for the feed above the result or independently scrolling form. */
 .task[data-detail=full]:not(.compact):has(> .task-activity + .node-result-preview) > p {
   -webkit-line-clamp: 2;
 }
-.task[data-detail=full]:has(> .task-questions) { --feed-gap: 4px; padding-block: 12px 6px; }
-.task[data-detail=full]:has(> .task-questions) > p { -webkit-line-clamp: 1; }
-.task-activity:has(+ .task-questions) { flex: none; max-height: 1lh; }
+.task[data-detail]:has(> .task-questions) { --feed-gap: 4px; padding-block: 12px 6px; }
+.task[data-detail]:has(> .task-questions) > p { -webkit-line-clamp: 1; }
+/* Keep a full line of text visible, even when the latest entry is a reply bubble. */
+.task-activity:has(+ .task-questions) { flex: 0 0 1lh; }
+.task:is(.running, .waiting) .task-activity > .output.steer:first-child { padding-top: 0; }
+.task:is(.running, .waiting) .task-activity > .output.steer:last-child { padding-bottom: 0; }
+.task:is(.running, .waiting) .task-activity > .output.steer:last-child > strong:only-child { margin-bottom: 0; }
 .task-questions {
   margin-top: var(--feed-gap, 8px);
   background: var(--attention);
@@ -421,7 +432,7 @@ aside {
   border-left: 1px solid var(--line);
 }
 .inspector-head { display: flex; align-items: center; margin: -3px -6px 22px 0; color: var(--text); }
-.inspector-head h2 { margin: 0 auto 0 0; font-weight: 660; font-size: 17px; color: var(--ink); letter-spacing: -.03em; }
+.inspector-head h2 { margin: 0 auto 0 0; font-weight: 660; font-size: var(--heading-size); color: var(--ink); letter-spacing: -.03em; }
 .inspector-head button.delete:hover:not(:disabled) { background: var(--fail); color: var(--red); }
 aside label, aside h3, :is(.codex-dialog, .codex-prompt) label { display: block; margin: 0 0 18px; font-weight: 600; font-size: 13px; color: var(--text); }
 aside h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
@@ -461,7 +472,7 @@ aside section { margin-top: 22px; border-top: 1px solid var(--line); padding-top
 }
 .codex-dialog[open] { display: flex; flex-direction: column; }
 .codex-dialog::backdrop { background: #11132966; }
-.codex-dialog h2 { margin: 20px 22px 0; font-size: 17px; font-weight: 660; letter-spacing: -.03em; }
+.codex-dialog h2 { margin: 20px 22px 0; font-size: var(--heading-size); font-weight: 660; letter-spacing: -.03em; }
 .codex-dialog form { padding: 16px 22px 20px; overflow-y: auto; }
 .codex-dialog form:empty { padding: 8px 0; }
 :is(.codex-dialog, .codex-prompt) label { line-height: 1.5; white-space: pre-wrap; }

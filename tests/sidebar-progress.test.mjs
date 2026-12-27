@@ -22,6 +22,7 @@ async function sidebar(t, canvases, runs = [], prompts = []) {
         canvases: canvases.map(canvas => ({ projectId: project.id, progress: [], activity: [], ...canvas })),
         live: { runs, prompts, steers: [], chats: [] },
       }),
+      save: async () => {},
       setTabs: async () => {},
       onPrompt: callback => { window.prompts = callback; return () => {} },
       onProgress: callback => { window.progress = callback; return () => {} },
@@ -86,8 +87,8 @@ test('waiting and running siblings select separate nodes and update while anothe
   assert.equal(await inspector.getByLabel('Instructions').inputValue(), 'Build layout')
 })
 
-test('entries show runnable progress, next task, interaction time and pending review for their own canvas', async t => {
-  const { row, inspector } = await sidebar(t, [{
+test('entries count all canvas tasks while keeping the next task, interaction time and review local to each canvas', async t => {
+  const { page, row, inspector } = await sidebar(t, [{
     id: 'keys', lastInteractedAt: now - 8 * 60_000,
     graph: {
       title: 'Shortcuts',
@@ -98,16 +99,23 @@ test('entries show runnable progress, next task, interaction time and pending re
       ],
       edges: ['test', 'skip', 'file'].map(target => ({ source: 'draft', target })),
     },
-    progress: [done('draft', 'Drafted shortcuts'), done('unused', 'Unrelated result')],
+    groups: [{ id: 'extras', ids: ['unused', 'skip'], collapsed: true }],
+    progress: [done('draft', 'Drafted shortcuts'), done('unused', 'Unrelated result'), done('file', 'Attached')],
   }, {
     id: 'welcome', lastInteractedAt: now - 2 * 60 * 60_000, graph: {
-      title: 'Onboarding', nodes: [{ ...node('test', 'Draft welcome flow'), pending: true }], edges: [],
+      title: 'Onboarding',
+      nodes: [
+        { ...node('plan', 'Plan onboarding'), rejected: true },
+        { ...node('test', 'Draft welcome flow', 414), pending: true },
+      ],
+      edges: [{ source: 'plan', target: 'test' }],
     },
   }, {
     id: 'empty', graph: { title: 'Scratch', nodes: [], edges: [] },
   }])
   const keys = row('Shortcuts')
-  await keys.getByText('1/2', { exact: true }).waitFor()
+  await button(page, 'Expand group').waitFor()
+  await keys.getByText('2/4', { exact: true }).waitFor()
   await keys.getByText('8m', { exact: true }).waitFor()
   assert.doesNotMatch(await keys.innerText(), /Pending|Unrelated result|Drafted shortcuts/)
   await row('Onboarding').getByText('Pending', { exact: true }).waitFor()
@@ -117,6 +125,36 @@ test('entries show runnable progress, next task, interaction time and pending re
   await keys.getByText('Test shortcuts').click()
   assert.equal(await inspector.getByLabel('Instructions').inputValue(), 'Test shortcuts')
   await keys.getByText('now', { exact: true }).waitFor()
+  await page.getByRole('tab', { name: 'Onboarding' }).click()
+  await row('Onboarding').getByText('0/2', { exact: true }).waitFor()
+  await keys.getByText('2/4', { exact: true }).waitFor()
+  await button(page, 'Close Shortcuts').click()
+  await button(keys, 'Shortcuts').click()
+  await button(page, 'Expand group').waitFor()
+  await keys.getByText('2/4', { exact: true }).waitFor()
+})
+
+test('the next task follows Start while the count tracks tasks added or deleted anywhere on the canvas', async t => {
+  const { page, row, inspector } = await sidebar(t, [{
+    id: 'release', graph: {
+      title: 'Release notes', startId: 'draft',
+      nodes: [node('draft', 'Draft notes'), node('review', 'Review notes', 414)],
+      edges: [{ source: 'draft', target: 'review' }],
+    },
+  }])
+  const entry = row('Release notes')
+  await button(entry, 'Select Draft notes').waitFor()
+  await entry.getByText('0/2', { exact: true }).waitFor()
+  await button(page, 'Review notes').click()
+  await button(inspector, 'Set as Start Node').click()
+  await button(entry, 'Select Review notes').waitFor()
+  await entry.getByText('0/2', { exact: true }).waitFor()
+  await button(page, 'Add node').click()
+  await entry.getByText('0/3', { exact: true }).waitFor()
+  await button(inspector, 'Delete node').click()
+  await entry.getByText('0/2', { exact: true }).waitFor()
+  await button(entry, 'Select Review notes').click()
+  assert.equal(await inspector.getByLabel('Instructions').inputValue(), 'Review notes')
 })
 
 test('Escape closes the compact sidebar immediately and reopening it allows task selection', async t => {

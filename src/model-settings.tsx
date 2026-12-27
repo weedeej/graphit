@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, Settings } from 'lucide-react'
 import { InspectorPopover } from './inspector-popover'
 import { initialEffort, rememberModelOptions, selectModel, supportedModelSettings } from './model-preferences'
@@ -26,18 +26,25 @@ function inherited(name?: string) {
 
 type Choice = { id: string; name: string }
 
-function SettingsFields({ projectId, value, onChange, disabled, catalog }: ModelSettingsProps & { catalog: ModelCatalog }) {
+function modelOptions(catalog: ModelCatalog, value?: ModelSettings) {
   const { models, defaults } = catalog
   const provider = value?.provider
   const defaultModel = models.find(item => item.model === defaults.model)
   const currentModel = value?.model ?? (provider && isManagedProvider(provider) ? defaultModel?.model : undefined)
   const model = currentModel ? models.find(item => item.model === currentModel) : provider ? undefined : defaultModel
   const effort = initialEffort(catalog, model)
-  const modelEffort = currentModel ? effort : undefined
-  const tier = model === defaultModel ? defaults.serviceTier ?? model?.defaultServiceTier : model?.defaultServiceTier
+  const tier = model && model === defaultModel ? defaults.serviceTier ?? model.defaultServiceTier : model?.defaultServiceTier
   const tiers = model?.serviceTiers ?? []
   const speeds = model && (!provider || tiers.length)
     ? [{ id: 'default', name: 'Standard' }, ...tiers.filter(t => t.id !== 'default')] : []
+  return { defaultModel, currentModel, model, effort, tier, speeds }
+}
+
+function SettingsFields({ projectId, value, onChange, disabled, catalog }: ModelSettingsProps & { catalog: ModelCatalog }) {
+  const { models, defaults } = catalog
+  const provider = value?.provider
+  const { defaultModel, currentModel, model, effort, tier, speeds } = modelOptions(catalog, value)
+  const modelEffort = currentModel ? effort : undefined
 
   function change(field: keyof ModelSettings, id: string) {
     if (field === 'model') {
@@ -86,6 +93,34 @@ function SettingsFields({ projectId, value, onChange, disabled, catalog }: Model
   )
 }
 
+// Switching canvases remounts the toolbar. Reuse successful Codex metadata for display
+// only. A picker still refreshes the catalog, or joins a discovery already in progress.
+const catalogs = new Map<string, ModelCatalog>()
+const pending = new Map<string, Promise<ModelCatalog>>()
+const listeners = new Set<() => void>()
+
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+function listModels(projectId: string, provider?: string) {
+  if (!window.graphit.listModels) return Promise.reject(new Error('No models available.'))
+  if (provider && isManagedProvider(provider)) return window.graphit.listModels(projectId, provider)
+  const key = JSON.stringify([projectId, provider])
+  const loading = pending.get(key)
+  if (loading) return loading
+  const request = window.graphit.listModels(projectId, provider).then(result => {
+    if (result.models.length) {
+      catalogs.set(key, result)
+      for (const listener of listeners) listener()
+    }
+    return result
+  }).finally(() => pending.delete(key))
+  pending.set(key, request)
+  return request
+}
+
 function useModelCatalog(projectId: string, provider: string | undefined, list: boolean,
   onLegacyDefault?: (settings: ModelSettings) => void) {
   const [catalog, setCatalog] = useState<ModelCatalog>()
@@ -102,7 +137,7 @@ function useModelCatalog(projectId: string, provider: string | undefined, list: 
     setError('')
     if (!list) return
     let active = true
-    window.graphit.listModels(projectId, provider).then(result => {
+    listModels(projectId, provider).then(result => {
       if (!active) return
       if (!result.models.length) return setError('No models available.')
       setCatalog(result)
@@ -135,7 +170,7 @@ function SettingsPanel({ projectId, value, inherited, onChange, disabled, headin
   const acceptLegacy = draft && managed && selected && !manual && !disabled && !current?.model
   const { catalog, error, retry } = useModelCatalog(projectId, provider, list, acceptLegacy ? update : undefined)
   useEffect(() => {
-    if (saved) return
+    if (saved || !window.graphit.listProviders) return
     window.graphit.listProviders().then(setLoaded).catch(e => setProviderError(message(e)))
   }, [saved])
   // A controlled value can change elsewhere while a model list is pending.
@@ -211,6 +246,39 @@ export function ModelSettingsPicker(props: PickerProps) {
 export function ModelSettingsButton(props: ModelSettingsProps) {
   return (
     <InspectorPopover label="Model settings" icon={<Settings />} className="model-settings" disabled={props.disabled}>
+      <ModelSettingsPicker {...props} />
+    </InspectorPopover>
+  )
+}
+
+function canvasSummary(value?: ModelSettings, catalog: ModelCatalog = { defaults: {}, models: [] }) {
+  const { model, effort, tier, speeds } = modelOptions(catalog, value)
+  const name = model?.displayName ?? value?.model ?? catalog.defaults.model ?? 'Default'
+  const reasoning = value?.effort ?? effort
+  const speed = value?.serviceTier ?? tier
+  const speedName = speeds.find(item => item.id === speed)?.name ?? (speed === 'default' ? 'Standard' : speed)
+  const cyber = value?.cyberAccessProgram
+  return [
+    name,
+    reasoning ? effortName(reasoning) : model?.efforts?.length ? 'Default' : undefined,
+    speedName ?? (model?.serviceTiers?.length ? 'Default' : undefined),
+    cyber ? cyberNames[cyber] : model?.cyber?.length ? 'Automatic' : undefined,
+  ].filter(Boolean).join(' · ')
+}
+
+export function CanvasModelSettingsButton(props: ModelSettingsProps) {
+  const { projectId, value } = props
+  const provider = value?.provider
+  const catalog = useSyncExternalStore(subscribe, () => catalogs.get(JSON.stringify([projectId, provider])))
+  useEffect(() => {
+    // Managed providers list IDs only. Never send credentials just to draw the toolbar.
+    if (catalog || (provider && isManagedProvider(provider)) || !window.graphit.listModels) return
+    listModels(projectId, provider).catch(() => { /* Show the saved choice. The picker offers Retry. */ })
+  }, [projectId, provider, catalog])
+  const summary = canvasSummary(value, catalog)
+  return (
+    <InspectorPopover label="Canvas model settings" description={summary} className="model-settings" disabled={props.disabled}
+      icon={<><Settings /><span className="canvas-model-summary">{summary}</span></>}>
       <ModelSettingsPicker {...props} />
     </InspectorPopover>
   )

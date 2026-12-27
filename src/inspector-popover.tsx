@@ -3,13 +3,14 @@ import './inspector-popover.css'
 
 type PopoverProps = {
   label: string
+  description?: string
   icon: ReactNode
   className: string
   disabled?: boolean
   children: ReactNode
 }
 
-export function InspectorPopover({ label, icon, className, disabled, children }: PopoverProps) {
+export function InspectorPopover({ label, description, icon, className, disabled, children }: PopoverProps) {
   const id = useId()
   const [open, setOpen] = useState(false)
   const panel = useRef<HTMLDivElement>(null)
@@ -19,7 +20,8 @@ export function InspectorPopover({ label, icon, className, disabled, children }:
 
   return (
     <>
-      <button type="button" className="inspector-popover-button" title={label} aria-label={label}
+      <button type="button" className="inspector-popover-button" aria-label={label}
+        title={description ? label + '\n' + description : label} aria-description={description}
         popoverTarget={id} aria-haspopup="dialog" aria-expanded={open} disabled={disabled}
         onKeyDown={event => { if (open) event.stopPropagation() }}>
         {icon}

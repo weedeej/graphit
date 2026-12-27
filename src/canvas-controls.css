@@ -5,6 +5,7 @@
 }
 
 .canvas > :is(.zoom, .toolbar) {
+  --button-size: 32px;
   position: absolute;
   z-index: 5;
   bottom: 25px;
@@ -14,19 +15,28 @@
   padding-inline: 6px;
   color: var(--text);
 }
-.canvas > .zoom { left: 24px; gap: 2px; }
-.canvas > .toolbar { left: 50%; transform: translateX(-50%); gap: 3px; }
-.canvas > :is(.zoom, .toolbar) button {
-  width: 32px;
+.canvas > .zoom { left: 24px; gap: 2px; anchor-name: --canvas-zoom; }
+.canvas > .toolbar {
+  left: 50%;
+  transform: translateX(-50%);
+  gap: 3px;
+  width: max-content;
+  /* Reserve the zoom strip, its inset and a gap on each side when centered. */
+  --zoom-space: calc(anchor-size(--canvas-zoom width) + 24px + 12px);
+  max-width: calc(100% - 2 * var(--zoom-space));
+}
+.canvas > :is(.zoom, .toolbar) > button {
+  flex: none;
+  width: var(--button-size);
   height: 32px;
   padding: 0;
 }
-.canvas > :is(.zoom, .toolbar) button:is(:hover, :focus-visible):enabled {
+.canvas > :is(.zoom, .toolbar) > button:is(:hover, :focus-visible):enabled {
   color: var(--ink);
   background: var(--hover);
 }
-.canvas > :is(.zoom, .toolbar) button:focus-visible { outline-offset: 0; }
-.canvas > :is(.zoom, .toolbar) button:active:not(:disabled) {
+.canvas > :is(.zoom, .toolbar) > button:focus-visible { outline-offset: 0; }
+.canvas > :is(.zoom, .toolbar) > button:active:not(:disabled) {
   background: var(--wash);
   color: var(--accent);
 }
@@ -39,8 +49,20 @@
   font-variant-numeric: tabular-nums;
 }
 .canvas > .toolbar i:last-of-type { width: 0; margin-inline: 2px; }
-.canvas > .toolbar .lucide { width: 18px; height: 18px; }
+.canvas > .toolbar > button > .lucide { width: 18px; height: 18px; }
 .canvas > .toolbar .lucide-network { width: 19px; height: 19px; }
+.canvas > .toolbar > .inspector-popover-button {
+  flex: 0 1 auto;
+  min-width: 0;
+  width: auto;
+  padding-inline: 7px;
+  gap: 6px;
+}
+.canvas-model-summary { overflow: hidden; text-overflow: ellipsis; }
+.canvas > .toolbar > .dropdown[popover] {
+  position-area: top;
+  width: min(340px, 100cqw - 24px);
+}
 .canvas > .toolbar .add {
   width: auto;
   padding-inline: 10px;
@@ -74,21 +96,30 @@
 /* Keep the two groups separate when there isn't room for a centered toolbar
    with a Group button. The map moves up at the same point in mapPosition. */
 @container (width < 744px) {
-  .canvas > .toolbar { left: auto; right: 24px; transform: none; }
+  .canvas > .toolbar {
+    left: auto;
+    right: 24px;
+    transform: none;
+    max-width: calc(100% - var(--zoom-space) - 24px);
+  }
+  .canvas > .toolbar > .dropdown[popover] { position-area: top span-left; }
+}
+/* Keep the model readable when the map or zoom strip crowds the toolbar. */
+@container (width < 624px) or (744px <= width < 816px) {
+  .canvas > .toolbar .add { width: var(--button-size); padding: 0; }
+  .canvas > .toolbar .add span { display: none; }
 }
 @container (width < 544px) {
   .canvas > .zoom { left: 12px; }
-  .canvas > .toolbar { right: 12px; }
-  .canvas > .toolbar .add { width: 32px; padding: 0; }
-  .canvas > .toolbar .add span { display: none; }
+  .canvas > .toolbar { right: 12px; max-width: none; }
+  .canvas > .toolbar > .inspector-popover-button { width: var(--button-size); padding: 0; }
+  .canvas-model-summary { display: none; }
 }
-@container (max-width: 435px) {
-  .canvas > :is(.zoom, .toolbar) { gap: 0; padding-inline: 6px; }
-  .canvas > :is(.zoom, .toolbar) button { width: 28px; }
+@container (max-width: 448px) {
+  .canvas > :is(.zoom, .toolbar) { --button-size: 28px; gap: 0; }
   .canvas > .zoom .percentage { width: 42px; }
-  .canvas > .toolbar .add { width: 28px; }
 }
-@container (max-width: 350px) {
+@container (max-width: 380px) {
+  .canvas > :is(.zoom, .toolbar) { --button-size: 7cqw; }
   .canvas > :is(.zoom, .toolbar) i { display: none; }
-  .canvas > :is(.zoom, .toolbar) button, .canvas > .toolbar .add { width: 7cqw; }
 }

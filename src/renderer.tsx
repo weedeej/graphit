@@ -13,6 +13,7 @@ import { Canvas, sameEdge, Status, waitingLabel, type Selection } from './canvas
 import { CanvasCompletionAction } from './canvas-menu'
 import { cardActivity } from './card-activity'
 import { CodexPromptForm, promptInput } from './codex-dialog'
+import { CanvasModelSettingsButton } from './model-settings'
 import { projectName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { progressAfterEdit, runOrder, startNodeId } from './plan'
@@ -340,6 +341,8 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
       <div className="workspace-body">
         <Canvas projectId={doc.projectId} graph={graph} locked={structureLocked} events={results} selection={selection}
           groups={doc.groups} onGroupsChange={groups => workspace.changeGroups(doc, groups)}
+          modelControl={<CanvasModelSettingsButton projectId={doc.projectId} value={graph.modelSettings}
+            disabled={locked} onChange={settings => workspace.setCanvasModel(doc, settings)} />}
           buildDecisions={doc.run?.buildDecisions} unread={doc.unread} dismissAddition={dismissAddition} waiting={waiting} questions={questions}
           liveActivity={liveActivity} initialViewport={viewports.get(id)} fitRequest={fitRequest}
           onViewportChange={viewport => viewport ? viewports.set(id, viewport) : viewports.delete(id)}

@@ -1,12 +1,12 @@
-.inspector-head:has(> [popover]) {
-  anchor-name: --inspector-head;
-  anchor-scope: --inspector-head;
+:is(.inspector-head, .toolbar):has(> [popover]) {
+  anchor-name: --popover-anchor;
+  anchor-scope: --popover-anchor;
 }
 .inspector-popover-button[aria-expanded=true] { color: var(--accent); background: var(--wash); }
-.inspector-head > [popover]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-.inspector-head > .dropdown[popover] {
+:is(.inspector-head, .toolbar) > [popover]:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+:is(.inspector-head, .toolbar) > .dropdown[popover] {
   position: fixed;
-  position-anchor: --inspector-head;
+  position-anchor: --popover-anchor;
   position-area: bottom span-left;
   position-try-fallbacks: flip-block;
   position-try-order: most-height;

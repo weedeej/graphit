@@ -183,6 +183,7 @@ type Props = {
   selection: Selection
   select: (selection: Selection) => void
   edit: (graph: Graph) => void
+  modelControl?: ReactNode
   undo?: () => void
   redo?: () => void
   remove: () => void
@@ -207,7 +208,7 @@ function ZoomControls({ onAdjust, onFit, onActualSize }: { onAdjust: () => void;
 }
 
 export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, buildDecisions, events, liveActivity,
-  waiting, questions, unread, dismissAddition, locked, selection, select, edit, undo, redo, remove, warn,
+  waiting, questions, unread, dismissAddition, locked, selection, select, edit, modelControl, undo, redo, remove, warn,
   initialViewport, onViewportChange, fitRequest }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const panelWidth = useStore(state => state.width)
@@ -520,6 +521,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
           <Network />
         </button>
         {groups.groupSelection && <GroupSelectionButton onGroup={groups.groupSelection} />}
+        {modelControl}
         <i />
         <button className="add" onClick={() => add()} aria-label="Add node" disabled={locked}><Plus /><span>Add node</span></button>
       </div>

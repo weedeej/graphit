@@ -1,6 +1,7 @@
 // node_modules/.bin/esbuild tests/run-references.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -15,7 +16,7 @@ function setup(t: TestContext) {
   const { id, projectId } = store.canvas(store.data.activeId)
   const source = store.newCanvas(projectId)
   store.edit(source.id, structuredClone(example))
-  return { store, open, id, source }
+  return { store, open, id, source, profile }
 }
 
 function complete(store: LibraryStore, id: string, nodeId: string, output = nodeId) {
@@ -63,7 +64,7 @@ test('changing live mention targets invalidates the task even with both snapshot
   assert.deepEqual(open().canvas(id).progress.map(p => p.output), ['files', 'structure'])
 })
 
-test('reopening keeps unrelated results but drops a changed node reference and its dependents', t => {
+test('reopening keeps a renamed linked node and its consumers until its output changes', t => {
   const { store, open, id, source } = setup(t)
   store.begin(source.id, 'run')
   complete(store, source.id, 'files', 'Original output')
@@ -75,15 +76,46 @@ test('reopening keeps unrelated results but drops a changed node reference and i
 
   const edited = structuredClone(source.graph)
   edited.title = 'Renamed'
+  edited.nodes[0].title = 'Inventory'
   edited.nodes[0].x += 10
   edited.nodes[1].instruction = 'Unrelated edit'
   store.edit(source.id, edited)
   const reopened = open()
+  assert.deepEqual(reopened.canvas(source.id).progress.map(p => p.output), ['Original output'])
   assert.deepEqual(reopened.canvas(id).progress.map(p => p.output), ['files', 'docs', 'structure', 'overview'])
 
   reopened.begin(source.id, { retry: 'files' })
   complete(reopened, source.id, 'files', 'Revised output')
   assert.deepEqual(open().canvas(id).progress.map(p => p.output), ['files', 'structure'])
+})
+
+test('a legacy linked checkpoint survives a later rename only if its original inputs still match', t => {
+  const { store, open, id, source, profile } = setup(t)
+  const graph = structuredClone(example)
+  const [files] = source.graph.nodes
+  graph.nodes[1].context = { references: [{ id: source.id, nodeId: files.id }] }
+  store.edit(id, graph)
+  run(store, id)
+
+  // Older profiles recorded the title along with the linked task's instruction.
+  const legacy = structuredClone(store.canvas(id))
+  const link = legacy.run!.nodes.find(n => n.nodeId === 'docs')!
+  const node = { id: files.id, title: files.title, instruction: files.instruction }
+  link.referenceKey = createHash('sha256').update(JSON.stringify([{ id: source.id, node }])).digest('hex')
+  const path = join(profile, 'canvases', id, 'canvas.json')
+  writeFileSync(path, JSON.stringify(legacy))
+  const upgraded = open()
+  const renamed = structuredClone(source.graph)
+  renamed.nodes[0].title = 'Inventory'
+  upgraded.edit(source.id, renamed)
+  assert.deepEqual(open().begin(id, 'resume').map(p => p.output), ['files', 'docs', 'structure', 'overview'])
+
+  // A source changed before the first upgrade cannot establish the old checkpoint's validity.
+  const changed = structuredClone(source.graph)
+  changed.nodes[0].instruction = 'List only the tracked files.'
+  upgraded.edit(source.id, changed)
+  writeFileSync(path, JSON.stringify(legacy))
+  assert.deepEqual(open().begin(id, 'resume').map(p => p.output), ['files', 'structure'])
 })
 
 test('resume checks the instructions of a canvas mentioned in the title even without any outputs', t => {
@@ -95,6 +127,7 @@ test('resume checks the instructions of a canvas mentioned in the title even wit
   run(store, id)
   const moved = structuredClone(source.graph)
   moved.nodes[1].y += 10
+  moved.nodes[1].title = 'Documentation'
   store.edit(source.id, moved)
   const reopened = open()
   assert.deepEqual(reopened.canvas(id).progress.map(p => p.output), ['files', 'docs', 'structure', 'overview'])
@@ -159,16 +192,17 @@ test('resume follows attached visual references but skips detached and unreachab
   assert.deepEqual(store.canvas(source.id).progress, [])
 })
 
-test('self references survive completion, generated additions and subsequent progress on the same canvas', t => {
+test('same-canvas references survive completion, additions and a rename around a title mention', t => {
   const { store, open, id } = setup(t)
   const graph = structuredClone(example)
-  const [first] = graph.nodes
+  const [first, docs] = graph.nodes
   first.title = '@Here'
   first.instruction = 'Review @Self'
   first.mentions = {
     title: [{ id, start: 0, end: 5 }],
     instruction: [{ id, nodeId: first.id, start: 7, end: 12 }],
   }
+  docs.context = { references: [{ id, nodeId: first.id }] }
   store.edit(id, graph)
   store.begin(id, 'run')
   store.checkpoint(id, { nodeId: first.id, status: 'running' })
@@ -177,6 +211,10 @@ test('self references survive completion, generated additions and subsequent pro
     additions: [{ title: 'Report', description: 'Generated by this task' }],
   })
   complete(store, id, 'docs')
+  const renamed = structuredClone(store.canvas(id).graph)
+  renamed.nodes[0].title = 'Review @Here'
+  renamed.nodes[0].mentions!.title = [{ id, start: 7, end: 12 }]
+  store.edit(id, renamed)
   const reopened = open()
   reopened.begin(id, 'resume')
   assert.deepEqual(reopened.canvas(id).progress.map(p => p.output), ['Ready', 'docs'])

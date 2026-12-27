@@ -100,9 +100,10 @@ export function interruptProgress(event: Progress): Progress {
 
 function sameMentions(before: Step, after: Step, field: 'title' | 'instruction') {
   const prior = before.mentions?.[field] ?? [], next = after.mentions?.[field] ?? []
+  // Renaming a node can move a title mention without changing its target.
   // Explicit mentions still determine live access when their snapshots are detached.
   return prior.length === next.length && prior.every((ref, i) =>
-    sameRef(ref, next[i]) && ref.start === next[i].start && ref.end === next[i].end &&
+    sameRef(ref, next[i]) && (field === 'title' || (ref.start === next[i].start && ref.end === next[i].end)) &&
     isDetached(ref, before.context) === isDetached(ref, after.context))
 }
 
@@ -143,7 +144,7 @@ function sameModelSettings(before?: ModelSettings, after?: ModelSettings) {
     before?.serviceTier === after?.serviceTier && before?.cyberAccessProgram === after?.cyberAccessProgram
 }
 
-// Layout, canvas names and reported additions don't change the work. Reuse a
+// Layout, titles and reported additions don't change the work. Reuse a
 // result only when the task, direct inputs and every upstream task still match.
 export function progressAfterEdit(before: Graph, after: Graph, progress: Progress[]): Progress[] {
   if (!progress.length) return progress
@@ -152,9 +153,9 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
   const nodes = new Map(previous.order.map(node => [node.id, node]))
   const valid = new Set<string>()
   for (const node of next.order) {
-    const { id, title, instruction } = node
+    const { id, instruction } = node
     const old = nodes.get(id)
-    if (!old || old.title !== title || old.instruction !== instruction) continue
+    if (!old || old.instruction !== instruction) continue
     if ((old.restartApp === true) !== (node.restartApp === true)) continue
     if (!sameResultEvidence(old.resultEvidence, node.resultEvidence)) continue
     if (!sameChildNeeds(old.needs, node.needs)) continue

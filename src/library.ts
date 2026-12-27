@@ -17,7 +17,7 @@ import { activityAfterEdit, interruptProgress, runOrder, settledActivity } from 
 import { checkPinDraft, checkProjectPins, validPinSource, type PinSource, type ProjectPin } from './project-pins'
 import { checkProposalEdit, proposedGraph, reviewedGraph } from './proposals'
 import { validResultEvidence, validResultNotes, type ResultEvidence } from './result-evidence'
-import { referenceKey } from './run-references'
+import { migrateReferenceKeys, referenceKey } from './run-references'
 import {
   advanceRun, beginRun, canContinueAppRestart, canRelaunchApp, pendingAppRestarts, recoverInputs, settleRun,
   validBuildDecisions, validDecision, validRun,
@@ -170,9 +170,11 @@ function migrateRestarts(doc: CanvasDoc) {
   return changed
 }
 
-function migrateSavedInputs({ graph, run }: CanvasDoc) {
+function migrateSavedInputs(doc: CanvasDoc, canvases: CanvasDoc[]) {
+  const { graph, run } = doc
   let changed = migrateSavedGraph(graph)
   if (run) {
+    if (migrateReferenceKeys(doc, canvases)) changed = true
     if (migrateSavedGraph(run.graph)) changed = true
     if ('preferences' in run) {
       delete run.preferences
@@ -270,6 +272,7 @@ export class LibraryStore {
     try { markers = readOptional(this.appRestartPath) } catch { /* Report a broken marker when claiming it. */ }
     const signed = Array.isArray(markers) ? markers : (markers as { markers?: unknown })?.markers
     const signedIds = new Set(Array.isArray(signed) ? signed.map(marker => marker?.canvasId) : [])
+    const originals = new Map<string, CanvasDoc>()
     const migrated = new Set<string>()
     const canvases = ids.map(id => {
       const path = join(this.folder(id), 'canvas.json')
@@ -278,7 +281,7 @@ export class LibraryStore {
         (doc.completed !== undefined && typeof doc.completed !== 'boolean') ||
         !Array.isArray(doc.progress) || !Array.isArray(doc.activity)) throw new Error('Invalid canvas at ' + path)
       checkGraph(doc.graph)
-      const original = signedIds.has(id) ? structuredClone(doc) : undefined
+      if (signedIds.has(id)) originals.set(id, structuredClone(doc))
       if (migrateRestarts(doc)) migrated.add(doc.id)
       if ((hasPending(doc.graph) && (doc.progress.length || doc.activity.length)) ||
         (doc.usageAttempts !== undefined && (!Array.isArray(doc.usageAttempts) ||
@@ -286,8 +289,6 @@ export class LibraryStore {
             (a.stepIndex === undefined || (Number.isSafeInteger(a.stepIndex) && a.stepIndex >= 0)) &&
             ['running', 'stopped', 'failed', 'completed'].includes(a.status)))) ||
         !validRun(doc)) throw new Error('Invalid checkpoint at ' + path)
-      if (migrateSavedInputs(doc)) migrated.add(doc.id)
-      if (original && (Array.isArray(markers) || migrated.has(id))) this.restartOriginals.set(id, original)
       const tasks = new Map((doc.run?.graph ?? doc.graph).nodes.filter(n => !n.additionOf && !n.rejected).map(n => [n.id, n]))
       if (!doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string') ||
         (doc.gitReviews !== undefined && (!Array.isArray(doc.gitReviews) ||
@@ -300,6 +301,12 @@ export class LibraryStore {
       if (!Number.isFinite(doc.lastInteractedAt)) doc.lastInteractedAt = statSync(path).mtime.getTime()
       return doc
     })
+    // Old reference keys can only be verified once every source canvas is loaded.
+    for (const doc of canvases) {
+      if (migrateSavedInputs(doc, canvases)) migrated.add(doc.id)
+      const original = originals.get(doc.id)
+      if (original && (Array.isArray(markers) || migrated.has(doc.id))) this.restartOriginals.set(doc.id, original)
+    }
     for (const project of projects) checkProjectPins(project, canvases)
     this.data = { projects, canvases, tabs, activeId, ...(autoCompleteDays !== undefined && { autoCompleteDays }) }
     const restored = this.recover(canvases.map(restoredCanvas), true)
@@ -672,7 +679,7 @@ export class LibraryStore {
   // The verified child receives the key over IPC. Bind it to this exact
   // checkpoint, project pins and the inputs of tasks still to dispatch.
   private restartDigest(token: string, doc: CanvasDoc, canvases: CanvasDoc[]) {
-    const references = runOrder(doc.graph).map(node => referenceKey(node, doc, canvases))
+    const references = runOrder(doc.graph).map(node => referenceKey(node, doc, canvases, 'full'))
     return createHmac('sha256', token).update(JSON.stringify([this.project(doc.projectId), doc, references])).digest('hex')
   }
 
@@ -684,7 +691,7 @@ export class LibraryStore {
     if (!original) return !legacy
     const expected = structuredClone(original)
     if (legacy) migrateRestarts(expected)
-    migrateSavedInputs(expected)
+    migrateSavedInputs(expected, this.data.canvases)
     return isDeepStrictEqual(expected, doc)
   }
 

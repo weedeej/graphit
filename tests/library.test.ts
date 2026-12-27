@@ -316,7 +316,7 @@ test('interrupted tabs with overlapping node IDs preserve their own results and 
   assert.deepEqual(open().canvas(left).activity.map(a => a.text), ['Inspecting ' + left, 'Reading'])
 })
 
-test('editing an upstream task invalidates results but keeps activity until its task is deleted', t => {
+test('an upstream rename preserves results and an instruction change clears them while retaining activity', t => {
   const { open } = setup(t)
   const store = open()
   const id = store.data.activeId
@@ -325,9 +325,17 @@ test('editing an upstream task invalidates results but keeps activity until its 
     store.activity(id, { nodeId, id: 'message', kind: 'commentary', text: 'Inspecting ' + nodeId })
     store.checkpoint(id, { nodeId, status: 'completed', output: nodeId })
   }
+  const saved = structuredClone(store.canvas(id).progress)
   const graph = structuredClone(store.canvas(id).graph)
   graph.nodes[0].title = 'Renamed'
   store.edit(id, graph)
+  const renamed = open()
+  assert.deepEqual(renamed.canvas(id).graph, graph)
+  assert.deepEqual(renamed.canvas(id).progress, saved)
+  assert.deepEqual(renamed.canvas(id).activity.map(a => a.text), ['Inspecting files', 'Inspecting docs'])
+
+  graph.nodes[0].instruction = 'List only the tracked files.'
+  renamed.edit(id, graph)
   const restored = open()
   assert.deepEqual(restored.canvas(id).progress, [])
   assert.deepEqual(restored.canvas(id).activity.map(a => a.text), ['Inspecting files', 'Inspecting docs'])

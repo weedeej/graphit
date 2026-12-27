@@ -61,7 +61,7 @@ If a task fails, independent branches keep running and start their next tasks as
 - **Retry node** reruns the entire selected task using its upstream results. Graphit clears results that depended on the previous attempt. Use **Resume** to continue downstream.
 - **Run** starts a fresh execution from Start.
 
-Editing a task's title, instructions, model settings or reachable inputs clears its checkpoint and affected downstream results. Moving cards or renaming the canvas preserves checkpoints. Each node keeps its activity log when you edit or rerun it.
+Renaming a node preserves its saved output, progress, retry state and downstream checkpoints. Moving cards or renaming the canvas also preserves checkpoints. Changing a task's instructions, model settings or inputs, including the targets of @mentions in its title, clears its checkpoint and affected downstream results. Each node keeps its activity log when you edit or rerun it.
 
 ## Starting folder and permissions
 

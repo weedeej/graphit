@@ -2,14 +2,18 @@
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { setImmediate as drain } from 'node:timers/promises'
+import { LibraryStore } from '../src/library'
 import { LiveCanvases } from '../src/live-canvases'
 import { progressAfterEdit } from '../src/plan'
 import { pinsFor, type ProjectPin } from '../src/project-pins'
 import { runGraph } from '../src/runner'
-import type { CanvasDoc, Graph, Progress, Step } from '../src/shared'
+import { example, type CanvasDoc, type Graph, type Progress, type Step } from '../src/shared'
 
 function node(id: string, instruction = 'Check ' + id): Step {
   return { id, title: id, instruction, x: 0, y: 0 }
@@ -102,6 +106,57 @@ function harness(t: TestContext, docs: CanvasDoc[] = [], pins: ProjectPin[] = []
       })
   return { run, turns, events, live }
 }
+
+test('renaming tasks during an interrupted retry resumes only unfinished steps with saved upstream output', async t => {
+  const profile = mkdtempSync(join(tmpdir(), 'graphit-rename-'))
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const open = () => new LibraryStore(profile, process.cwd())
+  const store = open()
+  const id = store.data.activeId
+  const graph = structuredClone(example)
+  const [files, docs, structure, overview] = graph.nodes
+  structure.instruction = 'Check modules. Check dependencies.'
+  store.edit(id, graph)
+  store.begin(id, 'run')
+  for (const { id: nodeId } of [files, docs]) {
+    store.checkpoint(id, { nodeId, status: 'completed', output: 'Saved ' + nodeId })
+  }
+  const nodeId = structure.id
+  store.checkpoint(id, { nodeId, status: 'failed', output: 'Interrupted' }, undefined,
+    { nodeId, attemptId: 'first', status: 'failed' })
+  store.begin(id, { retry: nodeId })
+  store.checkpoint(id, { nodeId, status: 'running', handoff: {
+    summary: 'Review structure.',
+    steps: [
+      { focus: 'Check modules.', status: 'completed', output: 'Modules verified.', attemptId: 'modules' },
+      { focus: 'Check dependencies.', status: 'pending' },
+    ],
+  } }, undefined, { nodeId, attemptId: 'modules', stepIndex: 0, status: 'completed' })
+  store.interrupt(id)
+  const saved = structuredClone(store.canvas(id))
+  const renamed = structuredClone(graph)
+  renamed.nodes[0].title = 'Inventory'
+  renamed.nodes[2].title = 'Structure review'
+  store.edit(id, renamed)
+  const restored = open()
+  const canvas = restored.canvas(id)
+  assert.deepEqual(canvas.progress, saved.progress)
+  assert.deepEqual(canvas.usageAttempts, saved.usageAttempts)
+  assert.deepEqual(canvas.run?.mode, { retry: nodeId })
+  assert.deepEqual(canvas.run?.nodes.find(n => n.nodeId === nodeId)?.attemptIds, ['first', 'modules'])
+
+  const { run, turns } = harness(t)
+  const resumed = run(canvas.graph, restored.begin(id, 'resume'))
+  await drain()
+  assert.equal(turns[0].currentNode.title, 'Structure review')
+  assert.equal(turns[0].step?.focus, 'Check dependencies.')
+  turns[0].finish()
+  await drain()
+  assert.deepEqual(turns.map(turn => turn.currentNode.id), [nodeId, overview.id])
+  assert.deepEqual(turns[1].upstream.map(input => input.output), ['Saved docs', 'Modules verified.\n\nResult of structure'])
+  turns[1].finish()
+  await resumed
+})
 
 test('removing one reference refreshes the next handoff with only the remaining selected content', async t => {
   const source = notes()

@@ -7,9 +7,9 @@ import { canHandoff, parseHandoff, validateHandoff } from './handoff'
 import { settingsForStep, taskModelOptions, type TaskPreference } from './model-preferences'
 import { selectedPins } from './node-context'
 import type { ResolveProvider } from './providers'
-import type { AppRestartRequest, RunState } from './run-state'
+import type { RunState } from './run-state'
 import type { Activity, ModelSettings, Progress, Step, UsageAttempt, UsageSnapshot, WorkHandoff } from './shared'
-import { appRestartDirective, appRestartSignal, type AppRestartSignal, type RestartSteering } from './worker-restart'
+import { appRestartDirective, appRestartSignal } from './worker-restart'
 import { worktreeBoundary } from './worktree-boundary'
 
 export type TaskCheckout = {
@@ -21,7 +21,6 @@ export const drainingForRestart = Symbol('Graphit app restart')
 
 export type AppRestartHost = {
   run: () => RunState
-  ready: (request: AppRestartRequest, conditionMet: boolean) => boolean
 }
 
 // Bind before waiting on parents or builds. The live reader may later
@@ -34,9 +33,6 @@ export function bindAppRestart(host?: AppRestartHost) {
       const run = host.run()
       if (run?.canvasId === canvasId && run.id === runId && run.dispatchId === dispatchId &&
           run.status === 'running') return run
-    },
-    ready(nodeId: string, attemptId: string, conditionMet: boolean) {
-      return host.ready({ canvasId, runId, dispatchId, nodeId, attemptId }, conditionMet)
     },
   }
 }
@@ -51,10 +47,6 @@ type Task = TaskCheckout & {
   // Stop queued work on a run failure without cancelling active siblings.
   dispatch?: AbortController
   appRestart?: AppRestartHost | RestartDispatch
-  chatRestart?: {
-    steering: () => RestartSteering | undefined
-    ready: (attemptId: string, conditionMet: boolean) => boolean
-  }
   admitRuntime?: () => NodeRuntime | undefined | false
   respond: CodexResponder
   live?: Live
@@ -131,7 +123,7 @@ export async function runTask(task: Task): Promise<Progress> {
 
 async function executeTask({
   node, workspace, prompt, signal, respond, live = {}, resolveProvider, onActivity, onUsage, checkpoint,
-  preferences, resume, chat: openChat, chatRestart, stepContext, dispatch, resultRevisions, verifyExperiment, admitRuntime,
+  preferences, resume, chat: openChat, stepContext, dispatch, resultRevisions, verifyExperiment, admitRuntime,
 }: Task, worktree: ReturnType<typeof worktreeBoundary> | undefined, restart: RestartDispatch, runtime?: NodeRuntime): Promise<Progress> {
   const { id: nodeId, title, instruction } = node
   // Pin the admitted worker for this node, including every fresh handoff thread.
@@ -143,7 +135,8 @@ async function executeTask({
   if (worktree) live.checkWrite = worktree.check
   if (verifyExperiment) live.verifyExperiment = verifyExperiment
   let chat: ReturnType<typeof createChat> | undefined
-  let pendingChat: { signal: AppRestartSignal; steering?: RestartSteering } | undefined
+  // Readiness is advisory. Only a saved, successful task can queue a restart.
+  let reportedReady = false
   const steering = () => [...(resume?.developerSteering ?? []), ...(live.developerSteering ?? [])]
   function publish(event: Progress, attempt?: UsageAttempt) {
     if (event.status === 'failed' && !worktree?.failed) dispatch?.abort()
@@ -163,29 +156,16 @@ async function executeTask({
     let active = true
     function appRestart() {
       if (!active || signal.aborted) return
-      if (!restart) {
-        // A new confirmed restart directive supersedes the temporary receipt,
-        // including a withdrawal followed by another request in the same turn.
-        const steering = chatRestart?.steering()
-        if (pendingChat?.steering !== steering) pendingChat = undefined
-        return pendingChat?.signal ?? appRestartDirective(node, steering)
-      }
+      if (!restart) return appRestartDirective(node)
       const current = restart.current()
       const task = current?.nodes.find(n => n.nodeId === nodeId)
       if (!current || task?.status !== 'running' || task.attemptIds.at(-1) !== attemptId ||
           (typeof current.mode === 'object' && current.mode.retry !== nodeId)) return
       return appRestartSignal(node, current)
     }
-    function ready(conditionMet: boolean) {
-      const request = appRestart()
-      if (!request || (request.state !== 'requested' && request.state !== 'conditional') ||
-          conditionMet !== (request.state === 'conditional')) return false
-      if (restart) return restart.ready(nodeId, attemptId, conditionMet)
-      if (!chatRestart?.ready(attemptId, conditionMet)) return false
-      pendingChat = {
-        steering: chatRestart.steering(),
-        signal: { state: 'pending', nodeId, attemptId, source: request.source },
-      }
+    function ready() {
+      if (reportedReady || appRestart()?.state !== 'requested') return false
+      reportedReady = true
       return true
     }
     try {
@@ -209,7 +189,7 @@ async function executeTask({
       // readiness to this attempt, even on a retained Quick Chat thread.
       const turnLive: Live = {
         ...live, get call() { return live.call }, appRestart,
-        appRestartReady: restart || chatRestart ? ready : undefined,
+        appRestartReady: !reportedReady && appRestart()?.state === 'requested' ? ready : undefined,
       }
       const options = { ...taskModelOptions(node, settings, preferences), live: turnLive, onUsage: usage.update }
       invokingWorker = !!runtime

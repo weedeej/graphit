@@ -66,14 +66,18 @@ function fixedInputs(root: string, target: string) {
   return paths
 }
 
-type Snapshot = { key: string; hashes: Map<string, string> }
+type Snapshot = { key: string; hashes: Map<string, string>; sourceNames?: string }
 
 // The first build discovers its dependency graph. Capture candidate files before
 // it starts, then compare only those that esbuild actually used.
 async function snapshot(root: string, target: string, signal: AbortSignal, paths?: string[]): Promise<Snapshot> {
   const required = fixedInputs(root, target)
+  // A newly added file can change how an existing import resolves even if
+  // every file in the previous dependency graph still has the same digest.
+  const full = target === desktop || target === executable
+  const names = full || !paths ? await files(join(root, 'src')) : []
   if (!paths) {
-    paths = [...new Set([...required, ...(await files(join(root, 'src'))).map(path => 'src/' + path)])].sort()
+    paths = [...new Set([...required, ...names.map(path => 'src/' + path)])].sort()
   } else if (!Array.isArray(paths) || required.some(path => !paths?.includes(path)) ||
     paths.some(path => typeof path !== 'string' || (!required.includes(path) &&
       (!/^(src|node_modules)\//.test(path) || /[\\:]/.test(path) || path.split('/').includes('..'))))) {
@@ -81,7 +85,8 @@ async function snapshot(root: string, target: string, signal: AbortSignal, paths
   }
   const inputs = await Promise.all(paths.map(async path =>
     [path, hash(await readFile(join(root, path), { signal }))] as const))
-  return { key: hash(JSON.stringify([root, target, inputs])), hashes: new Map(inputs) }
+  return { key: hash(JSON.stringify([root, target, inputs])), hashes: new Map(inputs),
+    sourceNames: full ? hash(JSON.stringify(names)) : undefined }
 }
 
 function layout(stage: string, target: string) {
@@ -143,7 +148,7 @@ async function verifyOutputs(root: string, stage: string, target: string, paths:
   return { capabilities, code, outputs: hash(JSON.stringify(hashes)), bundle: hash(JSON.stringify(bundle)) }
 }
 
-type Evidence = { directory: string; inputKey: string; paths: string[]; inputs: string; outputs: string }
+type Evidence = { directory: string; inputKey: string; paths: string[]; inputs: string; outputs: string; sourceNames?: string }
 
 async function verified(root: string, cache: string, target: string, signal: AbortSignal) {
   const folder = join(cache, target)
@@ -155,7 +160,8 @@ async function verified(root: string, cache: string, target: string, signal: Abo
     const paths = JSON.parse(await readFile(join(stage, 'inputs.json'), 'utf8'))
     if (JSON.stringify(paths) !== JSON.stringify(record.paths)) return
     const { capabilities, outputs, code } = await verifyOutputs(root, stage, target, record.paths, signal)
-    if (outputs !== record.outputs || (await snapshot(root, target, signal, record.paths)).key !== record.inputs) return
+    const current = await snapshot(root, target, signal, record.paths)
+    if (outputs !== record.outputs || current.key !== record.inputs || current.sourceNames !== record.sourceNames) return
     const proof = hash(JSON.stringify(record))
     return { stage, capabilities, outputs, code, paths: record.paths, inputKey: record.inputKey, proof }
   } catch {
@@ -177,8 +183,9 @@ async function lookup(root: string, cache: string, target: string, signal: Abort
   }
 }
 
-async function build(root: string, cache: string, target: string, before: Snapshot, signal: AbortSignal) {
-  if (await verified(root, cache, target, signal)) return
+async function build(root: string, cache: string, target: string, before: Snapshot, signal: AbortSignal, exclude?: string) {
+  const previous = await verified(root, cache, target, signal)
+  if (previous && (!exclude || relative(join(previous.stage, desktop, executable), exclude))) return
   let reuse
   if (target === executable) {
     await share(root, cache, desktop, await snapshot(root, desktop, signal), signal)
@@ -196,6 +203,7 @@ async function build(root: string, cache: string, target: string, before: Snapsh
   const paths: string[] = JSON.parse(await readFile(join(stage, 'inputs.json'), 'utf8'))
   const { outputs, bundle } = await verifyOutputs(root, stage, target, paths, signal)
   const after = await snapshot(root, target, signal, paths)
+  if (before.sourceNames !== after.sourceNames) throw new BuildError('The Graphit source files changed during the build.')
   if (reuse && (bundle !== reuse.outputs || reuse.paths.some(path => !after.hashes.has(path)))) {
     throw new BuildError('The packaged files do not match the verified Graphit desktop.')
   }
@@ -208,7 +216,8 @@ async function build(root: string, cache: string, target: string, before: Snapsh
   }
 
   // Publish only the pointer. Other runs can keep using their immutable outputs.
-  const record: Evidence = { directory: basename(stage), inputKey: before.key, paths, inputs: after.key, outputs }
+  const record: Evidence = { directory: basename(stage), inputKey: before.key, paths, inputs: after.key, outputs,
+    sourceNames: after.sourceNames }
   const manifest = join(stage, 'verified.json')
   await writeFile(manifest, JSON.stringify(record), { signal })
   signal.throwIfAborted()
@@ -230,11 +239,11 @@ function waitForJob(job: Promise<void>, signal: AbortSignal) {
 
 // An owner may stop independently of its waiters. Recheck its published
 // evidence inside the next job before deciding to invoke the recipe.
-async function share(root: string, cache: string, target: string, before: Snapshot, signal: AbortSignal) {
+async function share(root: string, cache: string, target: string, before: Snapshot, signal: AbortSignal, exclude?: string) {
   const id = join(cache, target)
   while (jobs.has(id)) await waitForJob(jobs.get(id)!, signal)
   signal.throwIfAborted()
-  const job = build(root, cache, target, before, signal)
+  const job = build(root, cache, target, before, signal, exclude)
   jobs.set(id, job)
   try {
     await job
@@ -243,8 +252,35 @@ async function share(root: string, cache: string, target: string, before: Snapsh
   }
 }
 
+export type DesktopBuild = { path: string; proof: string }
+
+function buildCache(root: string, userData: string) {
+  return join(userData, 'intermediate-builds', hash(root))
+}
+
+export async function verifiedDesktop(root: string, userData: string, signal: AbortSignal): Promise<DesktopBuild> {
+  signal.throwIfAborted()
+  await checkWorkspace(root, root)
+  const match = await lookup(root, buildCache(root, userData), executable, signal)
+  signal.throwIfAborted()
+  if (!match) throw new BuildError('The Graphit desktop package could not be verified.')
+  return { path: match.build.path, proof: match.proof }
+}
+
+export async function prepareDesktop(root: string, userData: string, signal: AbortSignal): Promise<DesktopBuild> {
+  signal.throwIfAborted()
+  await checkWorkspace(root, root)
+  const before = await snapshot(root, executable, signal)
+  // Never relaunch the current executable. If the inputs still match, reuse
+  // the compiled desktop but package it in a separate immutable directory.
+  await share(root, buildCache(root, userData), executable, before, signal, process.execPath)
+  const build = await verifiedDesktop(root, userData, signal)
+  if (!relative(process.execPath, build.path)) throw new BuildError('The replacement desktop is the current executable.')
+  return build
+}
+
 export function desktopBuilds(folder: string, root: string, userData: string): BuildBackend {
-  const cache = join(userData, 'intermediate-builds', hash(root))
+  const cache = buildCache(root, userData)
   const pending = new WeakMap<BuildTarget, Snapshot>()
   // A published decision describes a build, but only a fresh local inspection
   // can authorize execution. Pin its evidence even if the cache is rewritten.

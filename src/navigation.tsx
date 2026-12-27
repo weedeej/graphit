@@ -5,11 +5,10 @@ import {
 } from 'lucide-react'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { AgentReply } from './agent-reply'
-import { appRestartAfterEdit, setAppRestart } from './app-restart'
 import { AppRestartControl } from './app-restart-control'
 import { appRestartLabel } from './app-restart-view'
 import {
-  applyChatProgress, chatInstruction, chatRestartPending, type ChatTurn, type DesktopSession, type LiveChat,
+  applyChatProgress, chatRestartPending, type ChatTurn, type DesktopSession, type LiveChat,
 } from './background'
 import { Status, waitingLabel } from './canvas'
 import { useCanvasMenu } from './canvas-menu'
@@ -146,9 +145,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
   const restartOnClose = chatRestartPending(current)
-  const restartStep = waiting && submitted
-    ? chatInstruction(submitted.draft, submitted.restartApp)
-    : chatInstruction(composer, restartApp)
+  const restartStep = { restartApp: waiting ? submitted?.restartApp : restartApp }
   const attempt = current?.usageAttempts?.at(-1)
   const liveAttempt = waiting && (!attempt || attempt.status === 'running')
   const prompts = !liveAttempt ? noPrompts : workspace.prompts.filter(request => {
@@ -341,13 +338,12 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
           canvasName={canvasName} state={closing ? { ...composer, pending: true } : composer} change={draft => {
             if (waiting) retryOnFailure.current = false
             setComposer(draft)
-            setRestartApp(value => appRestartAfterEdit(chatInstruction(composer, value), chatInstruction(draft)).restartApp)
             if (context?.detachedMentions) setContext(contextForMentions(context, draft.mentions))
           }}
           send={waiting ? undefined : send} steerId={steerId} />
       )}
       <AppRestartControl step={restartStep} chat={waiting ? current.restart : undefined} disabled={waiting}
-        onChange={checked => setRestartApp(setAppRestart(restartStep, checked).restartApp)} />
+        onChange={setRestartApp} />
     </section>
   )
 }

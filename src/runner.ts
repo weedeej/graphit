@@ -56,6 +56,9 @@ export async function runGraph(
     abort: () => failed.abort(),
   }
   const restart = bindAppRestart(appRestart)
+  // Resume retries a failed desktop replacement before any more workers
+  // or dependency builds can run in this process.
+  if (restart?.current()?.appRestarts?.some(record => record.state === 'pending')) return
   const completed = new Set<string>()
   function checkpoint(event: Progress, attempt?: UsageAttempt) {
     results.set(event.nodeId, event)
@@ -65,10 +68,10 @@ export async function runGraph(
       if (attempt) onUsage?.(attempt)
       emit(event)
     }
-    // Only a saved result or handoff can pause dispatch. In-flight peers
-    // retain their own signals and finish at their next checkpoint.
-    if (attempt?.status === 'completed' && restart?.current()?.appRestarts?.some(record =>
-      record.state === 'pending' && record.nodeId === event.nodeId && record.attemptId === attempt.attemptId)) {
+    // Only final success can stop admission. A handed-off task must finish
+    // all its own steps. Its peers can pause at their next saved handoff.
+    if (event.status === 'completed' && restart?.current()?.appRestarts?.some(record =>
+      record.state === 'pending' && record.nodeId === event.nodeId)) {
       drain.abort(drainingForRestart)
     }
   }

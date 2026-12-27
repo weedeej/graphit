@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from 'react'
 import { ChevronDown, Ellipsis, Flag, NotepadText, PanelTop, Play, RotateCcw, Trash2, X } from 'lucide-react'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
-import { appRestartAfterEdit, setAppRestart } from './app-restart'
+import { setAppRestart } from './app-restart'
 import { AppRestartControl } from './app-restart-control'
 import { Status, waitingLabel } from './canvas'
 import type { Draft } from './canvas-mentions'
@@ -159,7 +159,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       updated.context = contextForMentions(node.context, [...(mentions.title ?? []), ...(mentions.instruction ?? [])])
       if (!updated.context) delete updated.context
     }
-    update(field === 'instruction' ? appRestartAfterEdit(node, updated) : updated, field)
+    update(updated, field)
   }
 
   const options = { source, readOnly: locked, excludeNodeId: node.id }

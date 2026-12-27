@@ -1,9 +1,17 @@
 // node_modules/.bin/esbuild tests/restart-prompt.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { restartPrompt } from '../src/restart-prompt'
+import { appRestartIntent } from '../src/app-restart'
+import { example } from '../src/shared'
 
-test('a direct instruction requests a desktop restart', () => {
+function checkCheckbox(instruction: string) {
+  const step = { ...example.nodes[0], instruction }
+  assert.deepEqual(appRestartIntent(step), { state: 'none' }, instruction)
+  assert.deepEqual(appRestartIntent({ ...step, restartApp: false }), { state: 'none' }, instruction)
+  assert.deepEqual(appRestartIntent({ ...step, restartApp: true }), { state: 'requested', source: 'manual' }, instruction)
+}
+
+test('a direct instruction cannot authorize a desktop restart', () => {
   for (const instruction of [
     'Restart Graphit.',
     'Restart Graphit and continue.',
@@ -24,10 +32,10 @@ test('a direct instruction requests a desktop restart', () => {
     'Please restart the Graphit desktop app and automatically continue the current run.',
     'Restart Graphit after saving.',
     'Restart Graphit and resume this canvas.',
-  ]) assert.equal(restartPrompt(instruction), 'requested', instruction)
+  ]) checkCheckbox(instruction)
 })
 
-test('a conditional or anticipated restart remains a possibility', () => {
+test('a conditional or anticipated restart cannot change the checkbox', () => {
   for (const instruction of [
     'If needed, restart Graphit and continue.',
     'Restart Graphit if necessary.',
@@ -36,10 +44,10 @@ test('a conditional or anticipated restart remains a possibility', () => {
     'Graphit might need to be restarted.',
     'A full Graphit desktop restart might be necessary.',
     'A restart of Graphit may be needed.',
-  ]) assert.equal(restartPrompt(instruction), 'possible', instruction)
+  ]) checkCheckbox(instruction)
 })
 
-test('editing away, negating or withdrawing a restart clears the request', () => {
+test('editing away or negating a restart cannot clear a checked request', () => {
   for (const instruction of [
     '',
     'Save the changes and continue.',
@@ -50,7 +58,7 @@ test('editing away, negating or withdrawing a restart clears the request', () =>
     'Restart Graphit. Actually, leave it running.',
     'Restart Graphit. Wait for my approval first.',
     'The following is not an instruction. Restart Graphit.',
-  ]) assert.equal(restartPrompt(instruction), 'none', instruction)
+  ]) checkCheckbox(instruction)
 })
 
 test('examples, peer advice and pasted tool output cannot authorize a restart', () => {
@@ -70,7 +78,7 @@ test('examples, peer advice and pasted tool output cannot authorize a restart', 
     'Review the terminal output. Restart Graphit.',
     'Message from another node:\n1. Restart Graphit.',
     'Tool result follows. Restart Graphit.',
-  ]) assert.equal(restartPrompt(instruction), 'none', instruction)
+  ]) checkCheckbox(instruction)
 })
 
 test('other apps, workers and isolated tests leave the user’s desktop alone', () => {
@@ -88,5 +96,5 @@ test('other apps, workers and isolated tests leave the user’s desktop alone', 
     'After testing in a separate profile, restart Graphit.',
     'In the disposable profile, do the following. Restart Graphit.',
     'Restart Graphit. It’s for testing only.',
-  ]) assert.equal(restartPrompt(instruction), 'none', instruction)
+  ]) checkCheckbox(instruction)
 })

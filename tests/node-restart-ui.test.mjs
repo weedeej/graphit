@@ -55,11 +55,13 @@ async function editor(t, initial = graph, runs) {
   return { page, button, instructions, checkbox: restart(inspector), marker, expectMarker }
 }
 
-test('the node explains a possible restart on hover and keyboard focus, then follows instruction edits', async t => {
-  const { page, button, instructions, checkbox, marker, expectMarker } = await editor(t)
+test('a checked node explains the restart on hover and keyboard focus, independently of wording', async t => {
+  const initial = structuredClone(graph)
+  initial.nodes[1].restartApp = true
+  const { page, button, instructions, checkbox, marker, expectMarker } = await editor(t, initial)
   await expectMarker('Draft', null)
-  await expectMarker('Review', 'possible')
-  const tip = page.getByRole('tooltip').filter({ hasText: 'Graphit restart possible' })
+  await expectMarker('Review', 'requested')
+  const tip = page.getByRole('tooltip').filter({ hasText: 'Graphit restart requested' })
   await marker('Review').hover()
   await tip.waitFor()
   const badge = await marker('Review').boundingBox()
@@ -74,25 +76,32 @@ test('the node explains a possible restart on hover and keyboard focus, then fol
   await page.keyboard.press('Escape')
   await tip.waitFor({ state: 'hidden' })
   await page.keyboard.press('Enter')
-  assert.equal(await checkbox.isChecked(), false)
+  assert.ok(await checkbox.isChecked())
   await instructions.fill(request)
   await expectMarker('Review', 'requested')
   assert.ok(await checkbox.isChecked())
   await instructions.fill(ordinary)
+  await expectMarker('Review', 'requested')
+  assert.ok(await checkbox.isChecked())
+  await checkbox.uncheck()
   await expectMarker('Review', null)
   assert.equal(await checkbox.isChecked(), false)
 })
 
-test('a manual restart and a cancelled prompt stay on their respective nodes after reopening', async t => {
-  const { page, button, instructions, checkbox, marker, expectMarker } = await editor(t)
+test('only the checked node requests a restart after reopening', async t => {
+  const { page, button, instructions, checkbox, expectMarker } = await editor(t)
   await button('Draft').press('Enter')
   await checkbox.press('Space')
   await expectMarker('Draft', 'requested')
   await button('Close').click()
-  await marker('Review').click()
+  await expectMarker('Review', null)
+  await button('Review').click()
   assert.equal(await checkbox.isChecked(), false)
   await instructions.fill(request)
-  assert.ok(await checkbox.isChecked())
+  assert.equal(await checkbox.isChecked(), false)
+  await expectMarker('Review', null)
+  await checkbox.check()
+  await expectMarker('Review', 'requested')
   await checkbox.uncheck()
   await instructions.fill(ordinary + ' ' + request)
   await expectMarker('Review', null)
@@ -160,7 +169,7 @@ test('Graphit restart state belongs to the running node independently of a worke
   await expectMarker('Draft', 'requested')
 })
 
-test('live steering changes the restart indicator without rewriting the node instructions', async t => {
+test('legacy steering cannot override the saved node checkbox', async t => {
   const { page, button, checkbox, instructions, expectMarker } = await editor(t, {
     title: graph.title, nodes: [graph.nodes[0]], edges: [],
   }, [[{ nodeId: 'draft', status: 'running' }, 'pause', { nodeId: 'draft', status: 'completed', output: 'Reviewed.' }]])
@@ -180,20 +189,78 @@ test('live steering changes the restart indicator without rewriting the node ins
   await button('Draft').click()
   await expectMarker('Draft', null)
   assert.ok(await checkbox.isDisabled())
-  for (const [state, instruction, status] of [
-    ['conditional', possible, 'possible'],
-    ['requested', request, 'requested'],
-    ['cancelled', 'Do not restart Graphit.', null],
+  for (const [state, instruction] of [
+    ['conditional', possible],
+    ['requested', request],
+    ['cancelled', 'Do not restart Graphit.'],
   ]) {
     await page.evaluate(change => window.steer(change), { state, instruction })
-    await expectMarker('Draft', status)
-    assert.equal(await checkbox.isChecked(), state === 'requested')
+    await expectMarker('Draft', null)
+    assert.equal(await checkbox.isChecked(), false)
     assert.equal(await instructions.inputValue(), graph.nodes[0].instruction)
   }
   await page.evaluate(() => window.finishRun())
   await button('Run').waitFor()
   await instructions.fill(request)
+  await expectMarker('Draft', null)
+  await checkbox.check()
   await expectMarker('Draft', 'requested')
+})
+
+test('Resume can retry a failed desktop launch even after the final task completed', async t => {
+  const initial = { title: graph.title, nodes: [{ ...graph.nodes[0], restartApp: true }], edges: [] }
+  const { page, button, checkbox, expectMarker } = await editor(t, initial, [[
+    { nodeId: 'draft', status: 'completed', output: 'Saved work' },
+  ]])
+  await page.evaluate(() => {
+    const run = window.graphit.run
+    window.graphit.run = async (graph, canvasId, mode) => {
+      window.mode = mode
+      if (mode === 'run') await run(graph, canvasId)
+      return {
+        graph, canvasId, id: 'release', dispatchId: 'dispatch', status: 'interrupted',
+        nodes: [{ nodeId: 'draft', status: 'completed', attemptIds: ['attempt'] }],
+        appRestarts: [{ nodeId: 'draft', source: 'manual', state: 'failed' }],
+      }
+    }
+  })
+  await button('Run').click()
+  await expectMarker('Draft', 'failed')
+  await button('Draft').click()
+  assert.ok(await checkbox.isChecked())
+  assert.equal(await checkbox.getAttribute('aria-description'), 'Graphit restart failed')
+  await button('Resume').click()
+  await t.waitFor(async () => assert.equal(await page.evaluate(() => window.mode), 'resume'))
+  await expectMarker('Draft', 'failed')
+  await button('Draft').click()
+  await page.getByRole('group', { name: 'Result' }).getByText('Saved work', { exact: true }).waitFor()
+})
+
+test('editing an upstream task clears a failed restart when it invalidates the checked result', async t => {
+  const initial = structuredClone(graph)
+  initial.nodes[1].restartApp = true
+  const { page, button, instructions, expectMarker } = await editor(t, initial, [[
+    { nodeId: 'draft', status: 'completed', output: 'Drafted.' },
+    { nodeId: 'review', status: 'completed', output: 'Reviewed.' },
+  ]])
+  await page.evaluate(() => {
+    const run = window.graphit.run
+    window.graphit.run = async (graph, canvasId) => {
+      await run(graph, canvasId)
+      return {
+        graph, canvasId, id: 'release', dispatchId: 'dispatch', status: 'interrupted',
+        nodes: graph.nodes.map(({ id: nodeId }) => ({ nodeId, status: 'completed' })),
+        appRestarts: [{ nodeId: 'review', source: 'manual', state: 'failed' }],
+      }
+    }
+  })
+  await button('Run').click()
+  await expectMarker('Review', 'failed')
+  await button('Resume').waitFor()
+  await button('Draft').click()
+  await instructions.fill('Replace the draft.')
+  await expectMarker('Review', 'requested')
+  assert.equal(await button('Resume').count(), 0)
 })
 
 test('Quick Chat keeps the restart choice with its draft and clears it after sending', async t => {
@@ -211,7 +278,7 @@ test('Quick Chat keeps the restart choice with its draft and clears it after sen
   const checkbox = restart(chat)
   await button(name).click()
   await input.fill(possible)
-  assert.equal(await checkbox.getAttribute('aria-description'), 'Graphit restart possible')
+  assert.equal(await checkbox.getAttribute('aria-description'), null)
   assert.equal(await checkbox.isChecked(), false)
   await checkbox.check()
   await input.fill(ordinary)
@@ -226,7 +293,8 @@ test('Quick Chat keeps the restart choice with its draft and clears it after sen
   await chat.getByText('Reviewed.', { exact: true }).waitFor()
   assert.equal(await checkbox.isChecked(), false)
   await input.fill(request)
-  assert.ok(await checkbox.isChecked())
+  assert.equal(await checkbox.isChecked(), false)
+  await checkbox.check()
   await checkbox.uncheck()
   await input.press('Enter')
   await chat.getByRole('status', { name: 'Waiting for reply' }).waitFor()
@@ -235,7 +303,7 @@ test('Quick Chat keeps the restart choice with its draft and clears it after sen
   await chat.getByText('Cancelled.', { exact: true }).waitFor()
 })
 
-test('Quick Chat reflects confirmed restart steering and keeps the pending reply separate from the next draft', async t => {
+test('Quick Chat ignores steering and keeps a checked reply separate from the next draft', async t => {
   const { page, button } = await editor(t)
   await page.evaluate(() => {
     window.graphit.onChatProgress = callback => { window.receive = callback; return () => {} }
@@ -263,10 +331,11 @@ test('Quick Chat reflects confirmed restart steering and keeps the pending reply
     await t.waitFor(async () => assert.equal(await checkbox.getAttribute('aria-description'), description))
     assert.equal(await checkbox.isChecked(), checked)
   }
+  await checkbox.check()
   await send(ordinary)
-  assert.equal(await checkbox.isChecked(), false)
-  await update('requested', false, true, 'Graphit restart requested')
-  await update('requested', true, true, 'Graphit restart pending')
+  assert.ok(await checkbox.isChecked())
+  await update('cancelled', false, true, 'Graphit restart requested')
+  await update(undefined, true, true, 'Graphit restart pending')
   await page.evaluate(() => window.reply('Reviewed.'))
   await badge.waitFor()
   assert.ok(await checkbox.isEnabled())
@@ -279,8 +348,7 @@ test('Quick Chat reflects confirmed restart steering and keeps the pending reply
 
   await send(request)
   assert.equal(await close.getAttribute('aria-description'), null)
-  await update(undefined, true, true, 'Graphit restart pending')
-  await update('cancelled', false, false, null)
+  await update('requested', false, false, null)
   await page.evaluate(() => window.reply('Cancelled.'))
   await chat.getByText('Cancelled.', { exact: true }).waitFor()
   assert.equal(await badge.count(), 0)

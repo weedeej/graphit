@@ -12,14 +12,11 @@ type Props = {
 }
 
 export function AppRestartControl({ step, run, chat, disabled, onChange }: Props) {
-  const { draft, intent, status } = appRestartView(step, run, chat)
-  // Steering applies to this run. Edits always target the saved node.
-  const checked = (disabled ? intent : draft).state === 'requested'
-  const state = status ?? intent.state
-  const description = state === 'none' ? undefined : appRestartLabel[state]
+  const state = appRestartView(step, run, chat)
+  const description = state && appRestartLabel[state]
   return (
     <label className="app-restart-control" data-state={state} title={description}>
-      <input type="checkbox" checked={checked} disabled={disabled}
+      <input type="checkbox" checked={!!state} disabled={disabled}
         aria-description={description} onChange={event => onChange(event.currentTarget.checked)} />
       Restart Graphit and resume automatically
     </label>

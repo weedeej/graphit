@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { hasFailedRestart } from './app-restart'
 import { restartRunAfterEdit } from './app-restart-view'
 import type { DesktopSession } from './background'
 import type { Selection } from './canvas'
@@ -352,7 +353,7 @@ export function useWorkspace(initial: DesktopSession) {
   function changeGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>) {
     if (doc.busy || doc.reviewing) return
     const progress = progressAfterEdit(doc.graph, graph, doc.progress)
-    let run = restartRunAfterEdit(doc.run, graph)
+    let run = restartRunAfterEdit(doc.run, graph, progress)
     if (run?.buildDecisions?.length) {
       // A blocked child can have a decision without a worker checkpoint.
       const children = run.buildDecisions.map(d => ({ nodeId: d.childId, status: 'running' as const }))
@@ -377,7 +378,9 @@ export function useWorkspace(initial: DesktopSession) {
     }
     let retained: Progress[] | undefined
     try {
-      const { retained: progress, pending } = prepareRun(doc.graph, doc.progress, mode)
+      // Retrying a failed desktop launch starts no workers in this process.
+      const { retained: progress, pending } = mode === 'resume' && hasFailedRestart(doc.run)
+        ? { retained: doc.progress, pending: [] } : prepareRun(doc.graph, doc.progress, mode)
       const tasks = new Set(pending)
       const preferences = taskPreferences(doc.projectId)
       const nodes = doc.graph.nodes.map(node => tasks.has(node) ? dispatchModel(node, preferences) : node)
@@ -397,7 +400,8 @@ export function useWorkspace(initial: DesktopSession) {
         .then(library => library.canvases.find(canvas => canvas.id === id)).catch(() => undefined)
       const known = new Set(doc.usageAttempts?.map(attempt => attempt.attemptId))
       const newAttempt = saved?.run && saved.run.dispatchId !== doc.run?.dispatchId &&
-        (saved.run.buildDecisions || saved.usageAttempts?.some(attempt => !known.has(attempt.attemptId)))
+        (saved.run.buildDecisions || saved.run.appRestarts?.length ||
+          saved.usageAttempts?.some(attempt => !known.has(attempt.attemptId)))
       update(id, prev => {
         // No committed event means dispatch may have failed before saving local edits.
         const started = retained && (prev.progress !== retained || newAttempt)

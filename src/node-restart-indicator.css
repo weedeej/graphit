@@ -22,11 +22,6 @@
   white-space: nowrap;
 }
 .node-restart-indicator svg { width: 17px; height: 17px; }
-.node-restart-indicator[data-state=possible] {
-  background: var(--attention);
-  color: var(--amber);
-  border: 1px dashed currentColor;
-}
 .node-restart-indicator[data-state=consumed] {
   background: var(--success);
   color: var(--green);

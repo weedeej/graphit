@@ -8,6 +8,7 @@ import '@fontsource-variable/inter'
 import '@xyflow/react/dist/style.css'
 import './editor.css'
 import './shell.css'
+import { hasFailedRestart } from './app-restart'
 import type { DesktopSession } from './background'
 import { Canvas, sameEdge, Status, waitingLabel, type Selection } from './canvas'
 import { CanvasCompletionAction } from './canvas-menu'
@@ -107,7 +108,8 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const liveActivity = useMemo(() => cardActivity({ activity, activityScope, progress, usageAttempts, run: doc.run }),
     [activity, activityScope, progress, usageAttempts, doc.run])
   const completed = order.filter(node => results.get(node.id)?.status === 'completed').length
-  const resumable = !!progress.length && completed < order.length
+  const restartFailed = hasFailedRestart(doc.run)
+  const resumable = (!!progress.length && completed < order.length) || restartFailed
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
   const waiting = (nodeId: string) => prompts.some(request => request.nodeId === nodeId)
   const questions = (nodeId: string, view: 'card' | 'inspector' = 'card') => {
@@ -366,7 +368,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
             close={() => select(null)} remove={pending ? undefined : remove}
             start={!pending && startNodeId(graph) !== selected.id
               ? singleClick(() => edit({ ...graph, startId: selected.id })) : undefined}
-            retry={results.has(selected.id) ? () => run({ retry: selected.id }) : undefined}
+            retry={!restartFailed && results.has(selected.id) ? () => run({ retry: selected.id }) : undefined}
             update={(updated, field) => {
               const nodes = graph.nodes.map(node => node === selected ? updated : node)
               edit({ ...graph, nodes }, field && field + ':' + selected.id)

@@ -92,17 +92,14 @@ function harness(t: TestContext, task: Intent | Graph, buildBackend?: BuildBacke
     })
     return Object.assign(new EventEmitter(), { stdin, stdout, stderr: new PassThrough(), kill: () => stdout.end() })
   })
-  function run(mode: RunMode = 'run', host = store, continuingRetry = false) {
-    const progress = host.begin(id, mode, [], continuingRetry)
+  function run(mode: RunMode = 'run', host = store) {
+    const progress = host.begin(id, mode)
     const { dispatchId } = host.canvas(id).run!
     return runGraph(graph, profile, (event, attempt) => host.checkpoint(id, event, dispatchId, attempt),
       controller.signal, async () => assert.fail('Unexpected Codex request'), {
-        mode, progress, continuingRetry, atomicCheckpoints: true, onUsage: event => host.usage(id, event, dispatchId),
+        mode, progress, atomicCheckpoints: true, onUsage: event => host.usage(id, event, dispatchId),
         buildBackend, onBuildDecisions: decisions => host.publishBuildDecisions(id, dispatchId, decisions),
-        appRestart: {
-          run: () => host.canvas(id).run!,
-          ready: (request, conditionMet) => host.requestAppRestart(request, conditionMet),
-        },
+        appRestart: { run: () => host.canvas(id).run! },
       })
   }
   function request(): AppRestartRequest {
@@ -110,40 +107,51 @@ function harness(t: TestContext, task: Intent | Graph, buildBackend?: BuildBacke
     const { nodeId, attemptIds } = nodes.find(n => n.nodeId === 'review')!
     return { canvasId: id, runId, dispatchId, nodeId, attemptId: attemptIds.at(-1)! }
   }
-  return { turns, run, store, open, id, request }
+  function restart() {
+    const build = { path: join(profile, 'Graphit.exe'), proof: 'verified' }
+    const token = store.prepareAppRestart([request()], build)
+    assert.ok(token)
+    const replacement = open()
+    replacement.takeAppRestart(token, build)
+    assert.equal(replacement.canvas(id).run!.appRestarts?.[0].state, 'consumed')
+    return replacement
+  }
+  return { turns, run, store, id, request, restart }
 }
 
-function checkRequest(turn: Turn, source: string, conditional = false) {
+function checkRequest(turn: Turn) {
   assert.ok(turn.tools.includes(ready))
   assert.match(turn.guidance, /desktop app restart/i)
   assert.match(turn.guidance, /resume/i)
-  assert.ok(turn.guidance.includes(ready + '(' + JSON.stringify({ conditionMet: conditional }) + ')'))
-  assert.ok(turn.guidance.includes('"state":"' + (conditional ? 'conditional' : 'requested') + '"'))
-  assert.ok(turn.guidance.includes('"source":"' + source + '"'))
+  assert.match(turn.guidance, /optional/i)
+  assert.ok(turn.guidance.includes(ready + '({})'))
+  assert.ok(turn.guidance.includes('"state":"requested"'))
+  assert.ok(turn.guidance.includes('"source":"manual"'))
   assert.ok(turn.guidance.includes('"nodeId":"' + turn.currentNode.id + '"'))
 }
 
-for (const [source, intent] of [
-  ['manual', manual], ['prompt', prompt], ['both', { ...prompt, restartApp: true }],
+for (const [reason, intent] of [
+  ['ordinary instruction', manual], ['restart wording', { ...prompt, restartApp: true }],
+  ['negative wording', { instruction: 'Do not restart Graphit.', restartApp: true }],
 ] as const) {
-  test('the worker receives one effective restart request from ' + source, async t => {
-    const { turns, run, store, id, request } = harness(t, intent)
+  test('a checked task needs no tool call for a restart with ' + reason, async t => {
+    const { turns, run, store, id, request, restart } = harness(t, intent)
     const job = run()
     await drain()
     const [worker] = turns
     assert.equal(worker.currentNode.instruction, intent.instruction)
-    checkRequest(worker, source)
-    assert.equal(await worker.call({ conditionMet: false }), true)
-    assert.equal(await worker.call({ conditionMet: false }), false)
+    checkRequest(worker)
     worker.finish()
     await job
     assert.equal(store.canvas(id).progress[0].status, 'completed')
-    assert.deepEqual(store.canvas(id).run!.appRestarts, [{ ...request(), state: 'pending', source }])
-    assert.equal(store.consumeAppRestart(request()), true)
+    assert.deepEqual(store.canvas(id).run!.appRestarts, [{ ...request(), state: 'pending', source: 'manual' }])
+    restart()
   })
 }
 
 for (const [reason, intent] of [
+  ['prompt only', prompt],
+  ['conditional instruction', { instruction: 'If needed, restart Graphit.' }],
   ['unchecked prompt', { ...prompt, restartApp: false }],
   ['peer suggestion', { ...prompt, peerRestart: true }],
   ['negation', { instruction: 'Do not restart Graphit.' }],
@@ -156,7 +164,8 @@ for (const [reason, intent] of [
     const job = run()
     await drain()
     const [worker] = turns
-    if ('restartApp' in intent) assert.match(worker.guidance, /"state":"cancelled"/)
+    assert.equal(worker.tools.includes(ready), false)
+    assert.equal(await worker.call({}), false)
     assert.doesNotMatch(worker.guidance, /"state":"(requested|conditional)"/)
     assert.equal(await worker.call({ conditionMet: false }), false)
     assert.equal(await worker.call({ conditionMet: true }), false)
@@ -166,23 +175,24 @@ for (const [reason, intent] of [
   })
 }
 
-test('conditional readiness requires confirmation and is bound to the active worker', async t => {
-  const { turns, run, store, id, request } = harness(t, { instruction: 'If the checks fail, restart Graphit.' })
+test('readiness is advisory and bound to the active checked worker', async t => {
+  const { turns, run, store, id, request } = harness(t, manual)
   const job = run()
   await drain()
   const [worker] = turns
-  checkRequest(worker, 'prompt', true)
+  checkRequest(worker)
   for (const fields of [{ threadId: 'foreign' }, { turnId: 'stale' }, { namespace: 'foreign' }]) {
-    assert.equal(await worker.call({ conditionMet: true }, fields), false)
+    assert.equal(await worker.call({}, fields), false)
   }
-  for (const args of [{}, { conditionMet: 'true' }, { conditionMet: true, nodeId: 'other' }, { conditionMet: false }]) {
+  for (const args of [{ conditionMet: 'true' }, { nodeId: 'other' }, { conditionMet: true }, { conditionMet: false }]) {
     assert.equal(await worker.call(args), false)
   }
+  assert.equal(await worker.call({}), true)
+  assert.equal(await worker.call({}), false)
   assert.deepEqual(store.canvas(id).run!.appRestarts ?? [], [])
-  assert.equal(await worker.call({ conditionMet: true }), true)
   worker.finish()
   await job
-  assert.equal(store.consumeAppRestart(request()), true)
+  assert.deepEqual(store.canvas(id).run!.appRestarts, [{ ...request(), state: 'pending', source: 'manual' }])
 })
 
 test('a superseded worker cannot submit readiness for its replacement', async t => {
@@ -192,20 +202,20 @@ test('a superseded worker cannot submit readiness for its replacement', async t 
   const replacement = run('resume')
   await drain()
   const [old, current] = turns
-  assert.equal(await old.call({ conditionMet: false }), false)
+  assert.equal(await old.call({}), false)
   old.finish()
   await previous
   assert.deepEqual(store.canvas(id).run!.appRestarts ?? [], [])
-  assert.equal(await current.call({ conditionMet: false }), true)
+  assert.equal(await current.call({}), true)
   current.finish('failed')
   await replacement
   assert.deepEqual(store.canvas(id).run!.appRestarts ?? [], [])
 })
 
-test('readiness stops new dispatch after the checkpoint while a sibling finishes independently', async t => {
+test('a checked success stops new dispatch after the checkpoint while a sibling finishes independently', async t => {
   const review = node('review', manual)
   const other = { instruction: 'Read the notes.' }
-  const { turns, run, store, id, request } = harness(t, {
+  const { turns, run, store, id, restart } = harness(t, {
     title: 'Review', nodes: [node('start', other), review, node('sibling', other), node('next', other)],
     edges: [{ source: 'start', target: 'review' }, { source: 'start', target: 'sibling' },
       { source: 'review', target: 'next' }],
@@ -216,10 +226,10 @@ test('readiness stops new dispatch after the checkpoint while a sibling finishes
   await drain()
   const sibling = turns.find(w => w.currentNode.id === 'sibling')!
   const worker = turns.find(w => w.currentNode.id === 'review')!
-  checkRequest(worker, 'manual')
+  checkRequest(worker)
   assert.doesNotMatch(sibling.guidance, /"state":"requested"/)
-  assert.equal(await sibling.call({ conditionMet: false }), false)
-  assert.equal(await worker.call({ conditionMet: false }), true)
+  assert.equal(await sibling.call({}), false)
+  assert.equal(await worker.call({}), true)
   worker.finish()
   await drain()
   assert.equal(store.canvas(id).progress.find(p => p.nodeId === 'review')?.status, 'completed')
@@ -227,16 +237,16 @@ test('readiness stops new dispatch after the checkpoint while a sibling finishes
   await job
   assert.equal(store.canvas(id).progress.find(p => p.nodeId === 'sibling')?.status, 'completed')
   assert.equal(turns.some(w => w.currentNode.id === 'next'), false)
-  assert.equal(store.consumeAppRestart(request()), true)
+  restart()
 })
 
-test('a worker replacement already starting can finish while desktop readiness pauses new tasks', async t => {
+test('a worker replacement already starting can finish while a desktop restart pauses new tasks', async t => {
   const check = node('check', { instruction: 'Check the preview.' })
   check.needs = [{ kind: 'runtime', producerIds: ['edit'], target: 'preview', reason: 'Exercise the preview.' }]
   const target = { target: 'preview', inputKey: 'updated', packaged: false }
   let finishLaunch!: () => void
   const launching = new Promise<void>(resolve => { finishLaunch = resolve })
-  const { turns, run, store, open, id, request } = harness(t, {
+  const { turns, run, store, id, restart } = harness(t, {
     title: 'Preview', nodes: [node('edit', { instruction: 'Edit the guide.' }), node('review', manual), check],
     edges: [{ source: 'edit', target: 'review' }, { source: 'edit', target: 'check' }],
   }, {
@@ -259,7 +269,7 @@ test('a worker replacement already starting can finish while desktop readiness p
   const decision = () => store.canvas(id).run!.buildDecisions?.find(d => d.childId === 'check')
   assert.equal(decision()?.state, 'restarting')
   const review = turns.find(turn => turn.currentNode.id === 'review')!
-  assert.equal(await review.call({ conditionMet: false }), true)
+  assert.equal(await review.call({}), true)
   review.finish()
   await drain()
   assert.equal(store.canvas(id).progress.find(p => p.nodeId === 'review')?.status, 'completed')
@@ -267,77 +277,100 @@ test('a worker replacement already starting can finish while desktop readiness p
   await job
   assert.equal(decision()?.state, 'satisfied')
   assert.ok(!store.canvas(id).usageAttempts?.some(a => a.nodeId === 'check'))
-  const token = store.prepareAppRestart([request()])
-  assert.ok(token)
-  assert.deepEqual(open().takeAppRestart(token).map(doc => doc.id), [id])
+  assert.equal(restart().canvas(id).run?.status, 'interrupted')
 })
 
 const steps = ['Review the guide.', 'Check the script.']
 const handoff = { independent: true, summary: 'Review both files.', steps }
 
-test('handoff readiness pauses at the saved step and stays consumed across resume and retry', async t => {
-  const { turns, run, store, open, id, request } = harness(t, { instruction: steps.join(' '), restartApp: true })
+test('a checked task restarts only after the last handoff step and stays consumed across resume and retry', async t => {
+  const { turns, run, store, id, request, restart } = harness(t, { instruction: steps.join(' '), restartApp: true })
   const job = run()
   await drain()
   const [source] = turns
   assert.equal(await source.call(handoff, { tool: 'graphit_handoff' }), true)
-  assert.equal(await source.call({ conditionMet: false }), false)
+  assert.equal(await source.call({}), false)
   source.finish()
   await drain()
   const first = turns[1]
   assert.equal(first.step?.focus, steps[0])
-  checkRequest(first, 'manual')
-  const handled = request()
-  assert.equal(await first.call({ conditionMet: false }), true)
+  checkRequest(first)
+  assert.equal(await first.call({}), true)
   first.finish()
+  await drain()
+  const last = turns[2]
+  assert.equal(last.step?.focus, steps[1])
+  assert.equal(await last.call({}), false)
+  assert.deepEqual(store.canvas(id).run!.appRestarts ?? [], [])
+  const handled = request()
+  last.finish()
   await job
-  assert.equal(turns.length, 2)
   const saved = store.canvas(id).progress[0]
-  assert.equal(saved.status, 'running')
-  assert.deepEqual(saved.handoff?.steps.map(s => s.status), ['completed', 'pending'])
-  assert.equal(store.consumeAppRestart(handled), true)
-
-  for (const mode of ['resume', { retry: 'review' }] as const) {
-    const reopened = open()
-    const continued = run(mode, reopened)
-    await drain()
-    const worker = turns.at(-1)!
-    assert.equal(worker.step?.focus, mode === 'resume' ? steps[1] : undefined)
-    assert.match(worker.guidance, /"state":"consumed"/)
-    assert.ok(worker.guidance.includes(handled.attemptId))
-    assert.equal(await worker.call({ conditionMet: false }), false)
-    worker.finish()
-    await continued
-    assert.equal(reopened.canvas(id).progress[0].status, 'completed')
-    assert.deepEqual(reopened.canvas(id).run!.appRestarts, [{ ...handled, source: 'manual', state: 'consumed' }])
-  }
+  assert.equal(saved.status, 'completed')
+  assert.deepEqual(saved.handoff?.steps.map(s => s.status), ['completed', 'completed'])
+  assert.deepEqual(store.canvas(id).run!.appRestarts, [{ ...handled, source: 'manual', state: 'pending' }])
+  const reopened = restart()
+  await run('resume', reopened)
+  assert.equal(turns.length, 3)
+  const retry = run({ retry: 'review' }, reopened)
+  await drain()
+  const worker = turns.at(-1)!
+  assert.match(worker.guidance, /"state":"consumed"/)
+  assert.ok(worker.guidance.includes(handled.attemptId))
+  assert.equal(await worker.call({}), false)
+  worker.finish()
+  await retry
+  assert.equal(reopened.canvas(id).progress[0].status, 'completed')
+  assert.deepEqual(reopened.canvas(id).run!.appRestarts, [{ ...handled, source: 'manual', state: 'consumed' }])
 })
 
-test('a retry interrupted by readiness resumes its handoff without repeating the parent', async t => {
-  const { turns, run, store, open, id, request } = harness(t, { instruction: steps.join(' '), restartApp: true })
+test('an unchecked handoff cannot authorize a desktop restart through any step', async t => {
+  const actions = [steps[0], prompt.instruction]
+  const { turns, run, store, id } = harness(t, { instruction: actions.join(' ') })
+  const job = run()
+  await drain()
+  const [source] = turns
+  assert.equal(await source.call({ ...handoff, steps: actions, summary: prompt.instruction }, { tool: 'graphit_handoff' }), true)
+  source.finish()
+  for (const action of actions) {
+    await drain()
+    const step = turns.at(-1)!
+    assert.equal(step.step?.focus, action)
+    assert.doesNotMatch(step.guidance, /"state":"requested"/)
+    assert.equal(await step.call({}), false)
+    step.finish()
+  }
+  await job
+  assert.equal(store.canvas(id).progress[0].status, 'completed')
+  assert.deepEqual(store.canvas(id).run!.appRestarts ?? [], [])
+})
+
+test('readiness cannot interrupt a checked retry or override a failed handoff', async t => {
+  const { turns, run, store, id, restart } = harness(t, { instruction: steps.join(' '), restartApp: true })
   const initial = run()
   await drain()
-  turns[0].finish('failed')
-  await initial
-  const retry = { retry: 'review' }
-  const job = run(retry)
+  assert.equal(await turns[0].call({}), true)
+  assert.equal(await turns[0].call(handoff, { tool: 'graphit_handoff' }), true)
+  turns[0].finish()
   await drain()
-  const source = turns[1]
-  checkRequest(source, 'manual')
-  assert.equal(await source.call({ conditionMet: false }), true)
+  turns[1].finish('failed')
+  await initial
+  assert.deepEqual(store.canvas(id).run!.appRestarts ?? [], [])
+  const job = run({ retry: 'review' })
+  await drain()
+  const source = turns[2]
+  checkRequest(source)
+  assert.equal(await source.call({}), true)
   assert.equal(await source.call(handoff, { tool: 'graphit_handoff' }), true)
   source.finish()
-  await job
-  assert.equal(store.consumeAppRestart(request()), true)
-  const reopened = open()
-  const continued = run(retry, reopened, true)
   for (const focus of steps) {
     await drain()
     const step = turns.at(-1)!
     assert.equal(step.step?.focus, focus)
-    assert.match(step.guidance, /"state":"consumed"/)
+    assert.match(step.guidance, /"state":"requested"/)
+    assert.deepEqual(store.canvas(id).run!.appRestarts ?? [], [])
     step.finish()
   }
-  await continued
-  assert.equal(reopened.canvas(id).progress[0].status, 'completed')
+  await job
+  assert.equal(restart().canvas(id).progress[0].status, 'completed')
 })

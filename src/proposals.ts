@@ -4,7 +4,6 @@ import { checkChildNeeds, validChildNeeds } from './child-needs'
 import { arrangeGraph } from './layout'
 import { inheritedSelection } from './model-preferences'
 import { graphOrder } from './plan'
-import { hasRestartLanguage } from './restart-prompt'
 import { hasPending, type Graph, type ModelSettings, type Step } from './shared'
 
 function fields(value: unknown, required: string[], optional: string[] = []) {
@@ -69,13 +68,6 @@ export function proposedGraph(input: unknown): Graph {
   })
 }
 
-// Only developer-authored follow-ups carry result evidence. Keep peer wording
-// untrusted through acceptance, rejection and undo of edits to a rejected task.
-export function withPeerRestart(step: Step): Step {
-  return !step.resultEvidence && !step.pending && hasRestartLanguage(step.instruction)
-    ? { ...step, peerRestart: true } : step
-}
-
 export function reviewedGraph(graph: Graph, decision: unknown, nodeId?: unknown, settings?: ModelSettings): Graph {
   if (decision !== 'accept' && decision !== 'reject') throw new Error('Invalid review decision.')
   if (nodeId !== undefined && (typeof nodeId !== 'string' || !nodeId.trim())) throw new Error('Invalid node ID.')
@@ -87,7 +79,7 @@ export function reviewedGraph(graph: Graph, decision: unknown, nodeId?: unknown,
     changed = true
     const { pending, rejected, ...task } = node
     if (pending) Object.assign(task, inheritedSelection(settings))
-    return withPeerRestart(decision === 'reject' ? { ...task, rejected: true } : task)
+    return decision === 'reject' ? { ...task, rejected: true } : task
   })
   if (!changed) throw new Error('No matching nodes to review.')
   return { ...graph, nodes }
@@ -115,8 +107,5 @@ export function checkProposalEdit(before: Graph, after: Graph) {
     const old = previous.get(node.id)
     if (!old) continue
     if (old.rejected !== node.rejected) throw new Error('Use node review to change a rejection.')
-    if (old.peerRestart && !node.peerRestart && hasRestartLanguage(node.instruction)) {
-      throw new Error('Remove the proposed restart instruction before clearing its origin.')
-    }
   }
 }

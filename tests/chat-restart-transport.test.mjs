@@ -1,8 +1,8 @@
-// After npm run build, run node tests/chat-restart-transport.test.mjs from the project root.
+// Run node tests/chat-restart-transport.test.mjs with GRAPHIT_TEST_DIST pointing to the desktop bundle.
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { _electron } from 'playwright-core'
@@ -37,8 +37,9 @@ test('Quick Chat keeps each restart choice on reconnect without rewriting the us
   writeFileSync(join(workspace, 'app-server'), '(' + appServer.toString() + ')()')
   const env = { ...process.env, GRAPHIT_CODEX: process.execPath }
   delete env.ELECTRON_RUN_AS_NODE
+  const entry = env.GRAPHIT_TEST_DIST ? resolve(env.GRAPHIT_TEST_DIST, 'main.cjs') : '.'
   const app = await _electron.launch({
-    cwd: fileURLToPath(new URL('..', import.meta.url)), env, args: ['.', '--user-data-dir=' + profile],
+    cwd: fileURLToPath(new URL('..', import.meta.url)), env, args: [entry, '--user-data-dir=' + profile],
   })
   try {
     assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
@@ -65,6 +66,7 @@ test('Quick Chat keeps each restart choice on reconnect without rewriting the us
       assert.equal(submitted.draft.text, message)
       assert.equal(input[0], message)
       assert.equal(input.filter(text => text === message).length, 1)
+      assert.equal(input.some(text => text.includes('"state":"requested"')), override === true)
     }
   } finally {
     await app.close()

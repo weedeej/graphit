@@ -9,14 +9,13 @@ export type RestartState = keyof typeof appRestartLabel
 export function nodeRestarts(graph: Graph, run?: RunState) {
   const states = new Map<string, RestartState>()
   for (const step of graph.nodes) {
-    const { intent, status } = appRestartView(step, run)
-    if (intent.state !== 'none') states.set(step.id, status ?? intent.state)
+    const state = appRestartView(step, run)
+    if (state) states.set(step.id, state)
   }
   return states
 }
 
 const captions = {
-  possible: 'May restart app',
   requested: 'Restart app',
   pending: 'Restart pending',
   consumed: 'Restart used',
@@ -31,7 +30,6 @@ export function RestartBadge({ state, ref }: { state: RestartState; ref?: Ref<HT
         <rect x="1.5" y="2" width="21" height="16" rx="3" />
         <path d="M12 18v4m-4 0h8" />
         {state === 'requested' && <path d="M8 7.5A5 5 0 1 1 7.5 12M8 5v3h3" />}
-        {state === 'possible' && <path d="M9 8a3 3 0 1 1 4.5 2.6Q12 11.4 12 12m0 2.5v.1" />}
         {state === 'pending' && <><circle cx="12" cy="10" r="5" /><path d="M12 7v3l2 1" /></>}
         {state === 'consumed' && <path d="m7.5 10 3 3 6-6" />}
         {state === 'failed' && <path d="m9 7 6 6m0-6-6 6" />}

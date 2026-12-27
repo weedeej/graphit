@@ -183,7 +183,7 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
     const { id, title, instruction } = node
     const old = nodes.get(id)
     if (!old || old.title !== title || old.instruction !== instruction) continue
-    if (old.restartApp !== node.restartApp || old.peerRestart !== node.peerRestart) continue
+    if ((old.restartApp === true) !== (node.restartApp === true)) continue
     if (!sameResultEvidence(old.resultEvidence, node.resultEvidence)) continue
     if (!sameChildNeeds(old.needs, node.needs)) continue
     // Rematching a preference at dispatch must not erase the attempt being retried.

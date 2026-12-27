@@ -9,7 +9,6 @@ import type { ContextLinks } from './node-context'
 import type { PinDraft, PinKind, PinOrigin, PinScope, ProjectPin } from './project-pins'
 import type { ResultEvidence, ResultNote } from './result-evidence'
 import type { RunState } from './run-state'
-import type { RestartSteering } from './worker-restart'
 
 export type Addition = { title: string; description: string }
 export type Mention = { id: string; nodeId?: string; start: number; end: number }
@@ -63,9 +62,9 @@ export type Step = {
   id: string
   title: string
   instruction: string
-  // Omitted follows the prompt. False cancels a prompt request, true is a manual request.
+  // Only an explicitly checked task can restart the desktop.
   restartApp?: boolean
-  // Reviewing a proposal does not authorize its restart instructions.
+  // Legacy proposal metadata. It never affects the checkbox.
   peerRestart?: true
   needs?: ChildNeed[]
   resultEvidence?: ResultEvidence
@@ -177,7 +176,7 @@ export type Activity = {
   editedPaths?: string[]
   gitEvidence?: import('./git-evidence').GitEvidence[]
 }
-export type ChatRestartState = { steering?: RestartSteering['state']; pending: boolean }
+export type ChatRestartState = { pending: boolean }
 export type ChatProgress = Omit<Activity, 'nodeId'> | { kind: 'answer'; text: string }
   | { kind: 'usage'; attempt: UsageAttempt }
   | { kind: 'app-restart'; restart: ChatRestartState }

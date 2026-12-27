@@ -163,7 +163,7 @@ async function fixture(t) {
     const answer = ({ id, attemptId }) =>
       invoke('answer-prompt', id, attemptId, { action: 'send', values: { field: 'Private answer' } })
     const chat = (message, restart) => invoke('send-chat', 'turn', 'chat', project, message,
-      undefined, [], undefined, undefined, undefined, undefined, restart)
+      undefined, [], undefined, undefined, undefined, restart)
     return { app, id, project, invoke, connect, answer, chat, relaunches, quit }
   }
   return { ...await launch(), launch, events, saved, checkPrivate, canvasPath, workspace }

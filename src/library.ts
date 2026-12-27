@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
 import type { BuildDecision } from './build-needs'
 import { commitId, verifyWorktree } from './git-worktree'
-import { checkGraph, loadGraph, saveJson, withSnapshot } from './graph-store'
+import { checkGraph, discardLegacyWriteScopes, loadGraph, saveJson, withSnapshot } from './graph-store'
 import type { GitReviewState } from './git-review'
 import { gitReviewKey, type GitReviewFile } from './git-types'
 import { validateHandoff } from './handoff'
@@ -239,6 +239,8 @@ export class LibraryStore {
             (a.stepIndex === undefined || (Number.isSafeInteger(a.stepIndex) && a.stepIndex >= 0)) &&
             ['running', 'stopped', 'failed', 'completed'].includes(a.status)))) ||
         !validRun(doc)) throw new Error('Invalid checkpoint at ' + path)
+      discardLegacyWriteScopes(doc.graph)
+      if (doc.run) discardLegacyWriteScopes(doc.run.graph)
       const tasks = new Map((doc.run?.graph ?? doc.graph).nodes.filter(n => !n.additionOf && !n.rejected).map(n => [n.id, n]))
       if (!doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string') ||
         (doc.gitReviews !== undefined && (!Array.isArray(doc.gitReviews) ||

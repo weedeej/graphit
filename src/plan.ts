@@ -122,9 +122,8 @@ function sameChildNeeds(before: ChildNeed[] = [], after: ChildNeed[] = []) {
   return keys(before).every((key, i) => key === next[i])
 }
 
-function sameSet(before?: string[], after?: string[]) {
+function sameSet(before: string[], after: string[]) {
   if (before === after) return true
-  if (!before || !after) return false
   const values = new Set(before)
   return values.size === new Set(after).size && after.every(value => values.has(value))
 }
@@ -187,7 +186,6 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
     if (old.restartApp !== node.restartApp || old.peerRestart !== node.peerRestart) continue
     if (!sameResultEvidence(old.resultEvidence, node.resultEvidence)) continue
     if (!sameChildNeeds(old.needs, node.needs)) continue
-    if (!sameSet(old.writeScope, node.writeScope)) continue
     // Rematching a preference at dispatch must not erase the attempt being retried.
     if (!sameSelection(old, node)) continue
     if (!sameContext(old, node)) continue

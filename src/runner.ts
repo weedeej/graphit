@@ -1,16 +1,24 @@
+import { relative } from 'node:path'
 import { agentBuildDecisions } from './agent-build-decisions'
 import { BuildNeeds, type BuildBackend, type BuildDecision } from './build-needs'
 import { stepReferences } from './canvas-mentions'
 import type { Live } from './codex'
+import { redact } from './codex-activity'
 import type { CodexResponder } from './codex-request'
 import type { TaskPreference } from './model-preferences'
 import { nodeReferences, sendsOutput } from './node-context'
 import { prepareRun, upstreamOf } from './plan'
+import { looksSensitive } from './project-pins'
 import { boundProvider, type ResolveProvider } from './providers'
 import type { Activity, CanvasDoc, Graph, Mention, Progress, RunMode, Step, UsageAttempt, WorkHandoff } from './shared'
 import { bindAppRestart, drainingForRestart, runTask, type AppRestartHost, type TaskCheckout } from './task-runner'
 
 export { runTask }
+
+function peerText(text: string) {
+  const visible = redact(text)
+  return looksSensitive(visible) ? '[redacted]' : visible
+}
 
 type Options = TaskCheckout & {
   buildBackend?: BuildBackend
@@ -68,7 +76,7 @@ export async function runGraph(
   const { tasks, order, parents, pending, retained } = prepareRun(graph, progress, mode, continuingRetry)
   const userNodes = tasks.map(({ id, title }) => {
     const inputs = parents.get(id)
-    return { id, title, parents: inputs ? [...inputs] : null }
+    return { id, title: peerText(title), parents: inputs ? [...inputs] : null }
   })
   const results = new Map<string, Progress>()
   const resumable = new Map<string, WorkHandoff>()
@@ -88,13 +96,26 @@ export async function runGraph(
     : undefined
   const ancestors = upstreamOf(order, parents)
 
-  // Siblings can reach their next tasks at different times. Include all peers
-  // that could overlap, even if they have not yet reached the front of a branch.
-  function peerStatus(id: string) {
+  const assignments = order.map(({ id, title, instruction }) => ({
+    id, title: peerText(title), instruction: peerText(instruction),
+  }))
+  // Track only this run's public commentary and confirmed edits. Logs can also
+  // contain earlier attempts, private guidance, prompt replies and step outputs.
+  const commentary = new Map<string, string>()
+  const edited = new Map<string, Set<string>>()
+  function peerProgress(assignment: Pick<Step, 'id' | 'title' | 'instruction'>) {
+    const { id } = assignment
     const event = results.get(id)
-    if (event) return event.status
-    if (typeof mode === 'object') return 'idle'
-    return 'waiting'
+    const focus = event?.handoff?.steps.find(step => step.status === 'running')?.focus
+    const latest = commentary.get(id)
+    const paths = edited.get(id)
+    return {
+      ...assignment,
+      status: event?.status ?? (typeof mode === 'object' ? 'idle' : 'waiting'),
+      focus: focus && peerText(focus),
+      commentary: latest && peerText(latest),
+      editedPaths: paths && [...paths],
+    }
   }
 
   async function execute(node: Step) {
@@ -103,9 +124,7 @@ export async function runGraph(
     const inputs = parents.get(nodeId)!
     if (signal.aborted || dispatch.signal.aborted) return
     if ([...inputs].some(id => !completed.has(id))) return
-    // Let siblings share a build before taking any of the child's write paths.
-    const buildsReady = needs && node.needs?.length ? () => needs.ready(nodeId) : undefined
-    if (buildsReady && (!(await buildsReady()) || signal.aborted || dispatch.signal.aborted)) return
+    if (needs && node.needs?.length && (!(await needs.ready(nodeId)) || signal.aborted || dispatch.signal.aborted)) return
     const admitRuntime = needs && node.needs?.some(need => need.kind === 'runtime') ? () => needs.admit(nodeId) : undefined
     const otherUserNodes = userNodes.filter(step => step.id !== nodeId)
     const siblings: string[] = []
@@ -120,10 +139,13 @@ export async function runGraph(
     const graphPosition = { startId: order[0].id, parents: [...inputs], siblings, children }
     const resultEvidence = node.context?.excludeEvidence ? undefined : node.resultEvidence
     let references: ReturnType<typeof nodeReferences> | undefined
-    const parallelTasks = () => order.filter(({ id }) => id !== nodeId && !upstream.has(id) && !ancestors.get(id)!.has(nodeId))
-      .map(({ id }) => ({ id, status: peerStatus(id) }))
+    // A sibling can advance while another branch is still running. Include
+    // reachable peers along both branches, never ancestors or descendants.
+    const peers = assignments.filter(({ id }) => id !== nodeId && !upstream.has(id) && !ancestors.get(id)!.has(nodeId))
+    const parallelTasks = () => peers.map(peerProgress)
     // Snapshot selection never changes live access from explicit mentions.
     const live = mentionContext?.live(nodeId, [...(node.mentions?.title ?? []), ...(node.mentions?.instruction ?? [])]) ?? {}
+    if (peers.length) live.parallelTasks = parallelTasks
     const readBuildDecisions = () => agentBuildDecisions(decisions, nodeId)
     if (readBuildDecisions().length) live.buildDecisions = readBuildDecisions
     const prompt = () => JSON.stringify({
@@ -145,13 +167,22 @@ export async function runGraph(
     const resume = resumable.get(nodeId)
     await runTask({
       node, workspace, prompt, signal, respond, live, onUsage, preferences, resume,
-      recheckBuildNeeds: buildsReady, admitRuntime, appRestart: restart,
+      admitRuntime, appRestart: restart,
       resultRevisions, verifyExperiment,
-      onActivity: onActivity && (activity => onActivity({ ...activity, nodeId })),
+      onActivity(activity, source) {
+        if (source === 'codex' && peers.length) {
+          if (activity.kind === 'commentary') commentary.set(nodeId, activity.text)
+          if (activity.kind === 'tool' && activity.status === 'completed' && activity.editedPaths?.length) {
+            const paths = edited.get(nodeId) ?? new Set<string>()
+            for (const path of activity.editedPaths) paths.add(peerText(relative(workspace, path)))
+            edited.set(nodeId, paths)
+          }
+        }
+        onActivity?.({ ...activity, nodeId })
+      },
       resolveProvider: boundProvider(resolveProvider), dispatch,
       checkpoint: (event, attempt) => {
-        // A queued writer may wait while its references change. Capture the
-        // prompt inputs at the same dispatch checkpoint that records their key.
+        // Capture prompt inputs at the dispatch checkpoint that records their key.
         if (event.status === 'running' && !results.has(nodeId) && mentionContext) {
           const selected = nodeReferences(node, mentionContext.canvases, mentionContext.projectId)
           if (selected.length) references = selected
@@ -171,7 +202,7 @@ export async function runGraph(
     })
   }
 
-  // Scope and build checks block dependent paths only. Other failures stop new dispatch
+  // Worktree boundary and build checks block dependent paths only. Other failures stop new dispatch
   // without abandoning any in-flight sibling or its checkpoint.
   try {
     if (needs) await needs.start()

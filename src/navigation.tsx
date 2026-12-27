@@ -34,7 +34,6 @@ import { canvasName, hasPending, type Project } from './shared'
 import { sidebarProgress } from './sidebar-progress'
 import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
-import { WriteScopeEditor } from './write-scope-editor'
 import './sidebar.css'
 import './quick-chat.css'
 
@@ -141,7 +140,6 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   const [restartApp, setRestartApp] = useState<boolean>()
   const [selection, setSelection] = useState(() =>
     restored ? chatSelection(restored) : inheritedSelection(lastModelSettings(project.id)))
-  const [writeScope, setWriteScope] = useState(restored?.writeScope)
   const [submitted, setSubmitted] = useState(restored?.submitted)
   const retryOnFailure = useRef(restored?.turns.at(-1)?.status === 'waiting')
   const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
@@ -271,7 +269,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
       const settings = continuing ? selection.modelSettings : settingsForStep(selection, text, preferences)
       if (preferences && !continuing) setSelection(chatSelection({ settings, defaults, manual: false }))
       const reply = await window.graphit.sendChat(id, project.id, draft.text, settings, draft.mentions,
-        preferences, defaults, writeScope, context, restartApp)
+        preferences, defaults, context, restartApp)
       finish(index, 'completed', reply)
     } catch (e) {
       const reply = turns.length ? 'Chat ended. ' + message(e) : message(e)
@@ -291,7 +289,6 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
         {visible && <ContextEditor source={{ workspace, projectId: project.id, canvasName }}
           draft={waiting ? submitted?.draft : composer} value={waiting ? submitted?.context : context}
           onChange={setContext} disabled={waiting} />}
-        {visible && <WriteScopeEditor value={writeScope} onChange={setWriteScope} disabled={waiting} />}
         {visible && <ModelSettingsButton projectId={project.id} value={selection.modelSettings}
           onChange={value => setSelection(chooseModel(selection, value))} disabled={waiting} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>

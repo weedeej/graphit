@@ -1,14 +1,15 @@
-// node_modules/.bin/esbuild tests/write-scope-chat.test.ts --bundle --platform=node | node
+// node_modules/.bin/esbuild tests/chat-concurrency.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { setImmediate as drain } from 'node:timers/promises'
 import { createChat } from '../src/codex'
 import { runGraph, runTask } from '../src/runner'
 
-test('Quick Chat waits only for overlapping graph edits and checks each turn against its own scope', async t => {
+test('Quick Chat and a node can edit the same files concurrently despite legacy path settings', async t => {
   const workspace = process.cwd()
   const previous = process.env.GRAPHIT_CODEX
   process.env.GRAPHIT_CODEX = process.execPath
@@ -20,9 +21,10 @@ test('Quick Chat waits only for overlapping graph edits and checks each turn aga
     else process.env.GRAPHIT_CODEX = previous
   })
 
-  // Hold the graph turn open while Quick Chat reuses one thread across scopes.
+  // Hold the graph turn open while Quick Chat reuses one thread.
   let finishGraph: () => void
   const turns: string[] = []
+  const inputs: string[][] = []
   let threads = 0
   t.mock.method(childProcess, 'spawn', () => {
     const stdin = new PassThrough()
@@ -36,6 +38,7 @@ test('Quick Chat waits only for overlapping graph edits and checks each turn aga
       if (method === 'thread/start') return send({ id, result: { thread: { id: threadId }, cwd: workspace } })
       if (method !== 'turn/start') return send({ id, result: {} })
       turns.push(params.outputSchema ? 'graph' : 'chat')
+      inputs.push(params.input.map(({ text }: { text: string }) => text))
       const turnId = String(turns.length)
       const event = (method: string, data: object) => send({ method, params: { threadId, turnId, ...data } })
       send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
@@ -77,22 +80,26 @@ test('Quick Chat waits only for overlapping graph edits and checks each turn aga
     event => { graphStatus = event.status }, signal, respond)
   await drain()
   let session: ReturnType<typeof createChat> | undefined
-  const chat = (prompt: string, writeScope: string[]) => runTask({
-    node: { id: 'chat', title: '', instruction: prompt, x: 0, y: 0, writeScope },
-    workspace, prompt, signal, respond, chat: () => session ??= createChat(workspace, signal, respond),
-  })
-  assert.equal((await chat('Edit the guide', ['docs'])).status, 'completed')
+  const edits: string[] = []
+  function chat(prompt: string, writeScope?: string[]) {
+    const node = { id: 'chat', title: '', instruction: prompt, x: 0, y: 0, writeScope }
+    return runTask({ node, workspace, prompt, signal, respond,
+      chat: () => session ??= createChat(workspace, signal, respond, {
+        onProgress(item) { if (item.kind === 'tool' && item.editedPaths) edits.push(...item.editedPaths) },
+      }),
+    })
+  }
+  assert.equal((await chat('Edit the guide', [])).status, 'completed')
   const edit = chat('Edit the page', ['src/page.ts'])
   await drain()
-  assert.deepEqual(turns, ['graph', 'chat'])
+  assert.deepEqual(turns, ['graph', 'chat', 'chat'])
+  assert.equal((await edit).output, 'Edited src/page.ts')
+  assert.equal(graphStatus, 'running')
   finishGraph!()
   await graph
   assert.equal(graphStatus, 'completed')
-  assert.equal((await edit).output, 'Edited src/page.ts')
-
-  assert.equal((await chat('Summarize the changes', [])).output, 'Summarized')
-  const review = await chat('Review the page', [])
-  assert.equal(review.status, 'failed')
-  assert.match(review.output!, /write scope/i)
-  assert.match(review.output!, /page\.ts/)
+  assert.equal((await chat('Summarize the changes')).output, 'Summarized')
+  assert.deepEqual(edits, [join(workspace, 'docs/guide.md'), join(workspace, 'src/page.ts')])
+  assert.doesNotMatch(inputs.flat().join('\n'), /write scope|writeScope|Do not write any files|Write only to/i)
+  assert.deepEqual(inputs.at(-1), ['Summarize the changes'])
 })

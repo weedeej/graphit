@@ -70,6 +70,7 @@ async function fixture(t, { pauseChat = false } = {}) {
   function input(turn) {
     const text = readFileSync(join(website, 'input-' + turn), 'utf8')
     assert.doesNotMatch(text, unrelated)
+    assert.doesNotMatch(text, /writeScope|Graphit write scope|Do not write any files/i)
     assert.equal(readFileSync(join(website, 'AGENTS.md'), 'utf8'), rule)
     return text
   }
@@ -77,6 +78,8 @@ async function fixture(t, { pauseChat = false } = {}) {
 }
 
 async function connectOutline(panel) {
+  await button(panel, 'Context').waitFor()
+  assert.equal(await button(panel, 'Write scope').count(), 0)
   await button(panel, 'Context').click()
   const context = panel.getByRole('dialog', { name: 'Context' })
   await context.getByText(/AGENTS\.md$/).click()
@@ -95,7 +98,7 @@ async function connectOutline(panel) {
   return context
 }
 
-test('a node can inspect and detach context without dropping its dependency or changing write permissions', async t => {
+test('a node with a legacy write scope can inspect and detach context without dropping its dependency', async t => {
   const { page, input } = await fixture(t)
   const inspector = page.getByRole('complementary', { name: 'Node' })
   async function run() {
@@ -106,7 +109,6 @@ test('a node can inspect and detach context without dropping its dependency or c
     const { currentNode, graphPosition, upstream } = JSON.parse(text.split('\n')[0])
     assert.equal(currentNode.instruction, 'Check the draft')
     assert.deepEqual(graphPosition.parents, ['draft'])
-    assert.match(text, /Do not write any files/)
     assert.ok(text.includes(decision))
     return { text, upstream }
   }
@@ -151,8 +153,6 @@ test('Quick Chat keeps context across a window reconnect and resets it on Close 
     await button(chat, 'Send message').waitFor()
     return input(turn)
   }
-  await button(chat, 'Write scope').click()
-  await button(chat, 'No writes').click()
   await connectOutline(chat)
   await send('Check the outline')
   await t.waitFor(() => assert.ok(existsSync(join(website, 'waiting'))))
@@ -174,14 +174,12 @@ test('Quick Chat keeps context across a window reconnect and resets it on Close 
   await send('Check the same source')
   const restored = await received(2)
   assert.match(restored, /Lead with changes/)
-  assert.match(restored, /Do not write any files/)
   await button(chat, 'Context').click()
   await button(context, 'Detach Outline').click()
   await button(context, 'Detach ' + decision).click()
   await send('Check again')
   const next = await received(3)
   assert.doesNotMatch(next, /Lead with changes|Use sentence case/)
-  assert.match(next, /Do not write any files/)
 
   await button(chat, 'Context').click()
   await button(context, 'Add reference').click()

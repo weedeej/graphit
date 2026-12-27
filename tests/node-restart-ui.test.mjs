@@ -199,7 +199,7 @@ test('live steering changes the restart indicator without rewriting the node ins
 test('Quick Chat keeps the restart choice with its draft and clears it after sending', async t => {
   const { page, button } = await editor(t)
   await page.evaluate(() => {
-    window.graphit.sendChat = (id, project, text, settings, mentions, preferences, defaults, scope, context, restartApp) =>
+    window.graphit.sendChat = (id, project, text, settings, mentions, preferences, defaults, context, restartApp) =>
       new Promise(resolve => {
         window.sent = { text, restartApp }
         window.reply = resolve

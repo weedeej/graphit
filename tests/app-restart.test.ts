@@ -74,7 +74,6 @@ test('reopening keeps each restart source and cancellation alongside the origina
   const [manual, direct, both, cancelled] = graph.nodes
   graph.startId = manual.id
   manual.modelSettings = { model: 'selected', effort: 'high', serviceTier: 'priority' }
-  manual.writeScope = ['docs']
   manual.context = { excludeEvidence: true }
   both.modelSettings = both.inheritedModelSettings = { model: 'inherited', effort: 'low' }
   direct.instruction = both.instruction = cancelled.instruction = request

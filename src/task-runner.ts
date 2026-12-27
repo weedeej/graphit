@@ -10,7 +10,7 @@ import type { ResolveProvider } from './providers'
 import type { AppRestartRequest, RunState } from './run-state'
 import type { Activity, ModelSettings, Progress, Step, UsageAttempt, UsageSnapshot, WorkHandoff } from './shared'
 import { appRestartDirective, appRestartSignal, type AppRestartSignal, type RestartSteering } from './worker-restart'
-import { reserveWrites } from './write-coordinator'
+import { worktreeBoundary } from './worktree-boundary'
 
 export type TaskCheckout = {
   resultRevisions?: (nodeId: string) => Promise<NonNullable<Progress['resultRevisions']>>
@@ -24,7 +24,7 @@ export type AppRestartHost = {
   ready: (request: AppRestartRequest, conditionMet: boolean) => boolean
 }
 
-// Bind before waiting on parents, builds or writes. The live reader may later
+// Bind before waiting on parents or builds. The live reader may later
 // point at a new dispatch of the same node, including a retry in the same run.
 export function bindAppRestart(host?: AppRestartHost) {
   if (!host) return
@@ -55,12 +55,11 @@ type Task = TaskCheckout & {
     steering: () => RestartSteering | undefined
     ready: (attemptId: string, conditionMet: boolean) => boolean
   }
-  recheckBuildNeeds?: () => Promise<boolean>
   admitRuntime?: () => NodeRuntime | undefined | false
   respond: CodexResponder
   live?: Live
   resolveProvider?: ResolveProvider
-  onActivity?: (event: Omit<Activity, 'nodeId'>) => void
+  onActivity?: (event: Omit<Activity, 'nodeId'>, source?: 'codex') => void
   onUsage?: (attempt: UsageAttempt) => void
   checkpoint?: (event: Progress, attempt?: UsageAttempt) => void
   preferences?: TaskPreference[]
@@ -89,10 +88,7 @@ function startUsage(nodeId: string, settings?: ModelSettings, emit?: Task['onUsa
   }
 }
 
-type Reservation = Awaited<ReturnType<typeof reserveWrites>>
-
-// Metadata is best-effort. A slow Git lookup must not keep a stopped task
-// holding its write reservation or publish a late result over Stop.
+// Metadata is best-effort. A slow Git lookup must not publish a late result over Stop.
 async function captureRevisions(read: NonNullable<Task['resultRevisions']>, nodeId: string, signal: AbortSignal) {
   let stop!: () => void
   const stopped = new Promise<undefined>(resolve => { stop = () => resolve(undefined) })
@@ -110,43 +106,33 @@ export async function runTask(task: Task): Promise<Progress> {
   const { workspace, node, dispatch, signal, resume, checkpoint } = task
   const restart = task.appRestart && 'current' in task.appRestart ? task.appRestart : bindAppRestart(task.appRestart)
   const nodeId = node.id
-  const queued = dispatch ? AbortSignal.any([signal, dispatch.signal]) : signal
-  let writes: Reservation | undefined
+  if (signal.aborted || dispatch?.signal.aborted) return { nodeId, status: 'stopped' }
+  let worktree: ReturnType<typeof worktreeBoundary> | undefined
   try {
-    try {
-      writes = await reserveWrites(workspace, node.writeScope, queued, !!task.verifyExperiment)
-      queued.throwIfAborted()
-      writes.check()
-    } catch (error) {
-      // A cancelled waiter never started. Leave its previous checkpoint alone.
-      if (queued.aborted) return { nodeId, status: 'stopped' }
-      const event: Progress = { nodeId, status: 'failed', ...(resume && { handoff: resume }),
-        output: error instanceof Error ? error.message : String(error) }
-      checkpoint?.(event)
-      return event
-    }
-    // A writer ahead of us may have changed the build inputs or live runtime.
-    // Keep the previous checkpoint intact until admission is confirmed.
-    if (writes.paths?.length && task.recheckBuildNeeds) {
-      const ready = await task.recheckBuildNeeds()
-      if (!ready || queued.aborted) return { nodeId, status: 'stopped' }
+    if (task.verifyExperiment) {
+      try {
+        worktree = worktreeBoundary(workspace)
+      } catch (error) {
+        const event: Progress = { nodeId, status: 'failed', ...(resume && { handoff: resume }),
+          output: error instanceof Error ? error.message : String(error) }
+        checkpoint?.(event)
+        return event
+      }
     }
     const runtime = task.admitRuntime?.()
-    if (runtime === false || queued.aborted) return { nodeId, status: 'stopped' }
-    return await executeTask(task, writes, restart, runtime)
+    if (runtime === false || signal.aborted || dispatch?.signal.aborted) return { nodeId, status: 'stopped' }
+    return await executeTask(task, worktree, restart, runtime)
   } catch (error) {
-    // A checkpoint write may throw. Cancel waiters before releasing their paths.
+    // A checkpoint write may throw. Prevent new dispatches in that run.
     dispatch?.abort()
     throw error
-  } finally {
-    writes?.release()
   }
 }
 
 async function executeTask({
   node, workspace, prompt, signal, respond, live = {}, resolveProvider, onActivity, onUsage, checkpoint,
   preferences, resume, chat: openChat, chatRestart, stepContext, dispatch, resultRevisions, verifyExperiment, admitRuntime,
-}: Task, writes: Reservation, restart: RestartDispatch, runtime?: NodeRuntime): Promise<Progress> {
+}: Task, worktree: ReturnType<typeof worktreeBoundary> | undefined, restart: RestartDispatch, runtime?: NodeRuntime): Promise<Progress> {
   const { id: nodeId, title, instruction } = node
   // Pin the admitted worker for this node, including every fresh handoff thread.
   const run = runtime ? runtime.runNode.bind(runtime) : runNode
@@ -154,16 +140,13 @@ async function executeTask({
   if (readPins && node.context?.excludedPins?.length) {
     live.projectPins = () => selectedPins(readPins(), node.context)
   }
-  if (writes.paths) {
-    live.writeScope = writes.paths
-    live.checkWrite = writes.check
-  }
+  if (worktree) live.checkWrite = worktree.check
   if (verifyExperiment) live.verifyExperiment = verifyExperiment
   let chat: ReturnType<typeof createChat> | undefined
   let pendingChat: { signal: AppRestartSignal; steering?: RestartSteering } | undefined
   const steering = () => [...(resume?.developerSteering ?? []), ...(live.developerSteering ?? [])]
   function publish(event: Progress, attempt?: UsageAttempt) {
-    if (event.status === 'failed' && !writes.failed) dispatch?.abort()
+    if (event.status === 'failed' && !worktree?.failed) dispatch?.abort()
     checkpoint?.(event, attempt)
     return event
   }
@@ -207,13 +190,13 @@ async function executeTask({
     }
     try {
       // Let other admitted peers register their running checkpoints before
-      // taking the prompt's snapshot. Conflicting waiters remain waiting.
+      // taking the prompt's snapshot.
       if (typeof input === 'function') {
         await Promise.resolve()
         input = input()
       }
       signal.throwIfAborted()
-      writes.check()
+      worktree?.check()
       verifyExperiment?.()
       if (!live.step) chat = openChat?.()
       // A retained Quick Chat session can serve a different attempt on every message.
@@ -221,7 +204,7 @@ async function executeTask({
       live.respond = (method, params, requestSignal) => respond(method, params, requestSignal, scope)
       // Codex item IDs can repeat on each new thread, including within a single node.
       const activity: Task['onActivity'] = onActivity && (item =>
-        onActivity({ ...item, id: usage.attemptId + ':' + item.id }))
+        onActivity({ ...item, id: usage.attemptId + ':' + item.id }, 'codex'))
       // Preserve live mention updates from confirmed steering while scoping
       // readiness to this attempt, even on a retained Quick Chat thread.
       const turnLive: Live = {
@@ -235,15 +218,14 @@ async function executeTask({
         : { nodeId, ...await run(workspace, input, signal, respond, { ...options, onActivity: activity, resolveProvider }) }
       active = false
       invokingWorker = false
-      // Keep handoff steps on the same reservation and record only the final
-      // result's revision, before admitting another writer.
+      // Record the revision of the final result, including a failed handoff step.
       if (resultRevisions && event.output && !signal.aborted && (event.status === 'failed' || !hasMore())) {
-        if (event.status === 'failed' && !writes.failed) dispatch?.abort()
+        if (event.status === 'failed' && !worktree?.failed) dispatch?.abort()
         const revisions = await captureRevisions(resultRevisions, nodeId, signal)
         if (revisions?.length) event.resultRevisions = revisions
       }
       signal.throwIfAborted()
-      writes.check()
+      worktree?.check()
       verifyExperiment?.()
     } catch (error) {
       active = false
@@ -311,7 +293,7 @@ async function executeTask({
     if (!signal.aborted && dispatch?.signal.reason === drainingForRestart) return result('running')
     if (signal.aborted || dispatch?.signal.aborted || admitRuntime?.() !== runtime) return publish(result('stopped'))
     try {
-      writes.check()
+      worktree?.check()
     } catch (error) {
       return publish({ ...failed(error), handoff: snapshot() })
     }

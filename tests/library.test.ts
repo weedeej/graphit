@@ -45,6 +45,38 @@ test('migration leaves legacy files and snapshots intact and versions each canva
   assert.equal(restored.canvas(extra.id).graph.title, 'Second canvas')
 })
 
+test('legacy write scopes are discarded on import and resume without losing settings or completed work', t => {
+  const { profile, open } = setup(t)
+  const graph = structuredClone(example)
+  graph.nodes[0].modelSettings = { model: 'selected' }
+  graph.nodes[1].context = { excludeEvidence: true }
+  const legacy = structuredClone(graph)
+  Object.assign(legacy.nodes[0], { writeScope: [] })
+  Object.assign(legacy.nodes[1], { writeScope: ['docs', 'notes.md'] })
+  writeFileSync(join(profile, 'graph.json'), JSON.stringify(legacy))
+  const store = open()
+  const id = store.data.activeId
+  assert.deepEqual(store.canvas(id).graph, graph)
+
+  store.begin(id, 'run')
+  const result = { nodeId: 'files', status: 'completed' as const, output: 'Found the guide.' }
+  store.checkpoint(id, result)
+  store.interrupt(id)
+  const path = join(profile, 'canvases', id, 'canvas.json')
+  const saved = JSON.parse(readFileSync(path, 'utf8'))
+  saved.graph = legacy
+  saved.run.graph.nodes[0].writeScope = ['other.md']
+  writeFileSync(path, JSON.stringify(saved))
+
+  const restored = open()
+  assert.deepEqual(restored.canvas(id).graph, graph)
+  assert.deepEqual(restored.canvas(id).run?.graph, graph)
+  assert.deepEqual(restored.begin(id, 'resume'), [result])
+  const resumed = JSON.parse(readFileSync(path, 'utf8'))
+  assert.deepEqual(resumed.graph, graph)
+  assert.deepEqual(resumed.run.graph, graph)
+})
+
 test('open tabs survive restart and closed canvases keep their project and run folders', t => {
   const { open, a, b } = setup(t)
   const store = open()

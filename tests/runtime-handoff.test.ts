@@ -13,7 +13,6 @@ import type { ChildNeed } from '../src/child-needs'
 import { LibraryStore } from '../src/library'
 import { runGraph } from '../src/runner'
 import { buildDecisionsFor, type CanvasDoc, type Graph, type Step } from '../src/shared'
-import { reserveWrites } from '../src/write-coordinator'
 
 const target = { target: 'desktop', inputKey: 'current', packaged: false }
 const verified: VerifiedBuild = { ...target, path: 'interim/desktop', capabilities: ['preview', 'navigation'] }
@@ -370,17 +369,15 @@ test('a replacement verified against outdated inputs is discarded before dispatc
   assert.equal(close.mock.callCount(), 1)
 })
 
-test('a replacement lost while waiting on writes cannot start or charge the dependent node', async t => {
-  const child = { ...task('check', preview), writeScope: ['docs'] }
-  const { folder, controller, runtime, run, saved, reopen, original, turns } = setup(t, graph(child))
-  const writer = await reserveWrites(folder, child.writeScope, controller.signal)
-  t.after(() => writer.release())
-  const running = run()
-  await drain()
-  assert.equal(buildDecisionsFor(saved(), 'check')[0].state, 'satisfied')
-  runtime.loaded = () => false
-  writer.release()
-  await running
+test('a replacement lost at dispatch cannot start or charge the dependent node', async t => {
+  const { store, runtime, run, reopen, original, turns } = setup(t)
+  const publish = store.publishBuildDecisions.bind(store)
+  store.publishBuildDecisions = (id, dispatchId, decisions) => {
+    const result = publish(id, dispatchId, decisions)
+    if (decisions.some(d => d.state === 'satisfied')) runtime.loaded = () => false
+    return result
+  }
+  await run()
   const final = reopen()
   assert.equal(buildDecisionsFor(final, 'check')[0].state, 'failed')
   assert.deepEqual(final.progress.map(p => p.nodeId), ['edit'])

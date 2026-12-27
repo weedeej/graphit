@@ -33,7 +33,7 @@ import { validResultNotes } from './result-evidence'
 import { openResultPreview, openResultSource } from './result-source'
 import type { AppRestartRequest, RunState } from './run-state'
 import { runGraph, runTask } from './runner'
-import { isManagedProvider, validWriteScope, type Activity, type ChatProgress, type Mention, type Progress, type RunMode,
+import { isManagedProvider, type Activity, type ChatProgress, type Mention, type Progress, type RunMode,
   type PromptRequest, type ResultOrigin, type SteerTarget, type Step, type UsageAttempt } from './shared'
 import {
   appRestartDirective, appRestartGuidance, appRestartSignal, appRestartSteering, type AppRestartSignal, type RestartSteering,
@@ -496,7 +496,7 @@ function startDesktop() {
         ...taskCheckout(projectId, folder, nodeId => nodeResultEdits(store.canvas(canvasId), nodeId)),
         atomicCheckpoints: true,
       }).then(() => {
-        // The scheduler has now drained in-flight siblings and released write reservations.
+        // The scheduler has now drained in-flight siblings.
         if (!requests.length || !active()) return
         if (run.restartBlocked) throw new Error('Graphit could not save the restart change.')
         return waitForRestart(run, requests)
@@ -744,7 +744,7 @@ function startDesktop() {
       }
     })
   }
-  handleChat(async (chatId, projectId, message, settings, mentions, preferences, defaults, writeScope, context, restartApp) => {
+  handleChat(async (chatId, projectId, message, settings, mentions, preferences, defaults, context, restartApp) => {
     checkChatId(chatId)
     checkProjectId(projectId)
     if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a chat message.')
@@ -752,7 +752,6 @@ function startDesktop() {
     if (!validModelSettings(settings) || !validModelSettings(defaults) ||
         (preferences && defaults?.provider !== settings?.provider)) throw new Error('Invalid model settings.')
     if (!validRanges(message, mentions)) throw new Error('Invalid chat mentions.')
-    if (!validWriteScope(writeScope)) throw new Error('Invalid write scope.')
     if (!validContext(context)) throw new Error('Invalid chat context.')
     if (restartApp !== undefined && typeof restartApp !== 'boolean') throw new Error('Invalid restart setting.')
     const state = chatFor(chatId, projectId)
@@ -760,7 +759,7 @@ function startDesktop() {
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
     const turn = pinSources.beginTurn(chatId, store.project(projectId).id)
     const { transcript } = state
-    Object.assign(transcript, { settings, defaults, writeScope, manual: preferences === undefined })
+    Object.assign(transcript, { settings, defaults, manual: preferences === undefined })
     // Keep the original ranges and detached mentions for the reconnecting editor.
     transcript.submitted = { draft: { text: message, mentions: mentions ?? [] }, context, restartApp }
     transcript.turns.push({ text: message.trim(), activity: [], reply: '', status: 'waiting' })
@@ -802,7 +801,7 @@ function startDesktop() {
           JSON.stringify(previous)
       }
       const node = {
-        id: chatId, title: '', x: 0, y: 0, writeScope, context,
+        id: chatId, title: '', x: 0, y: 0, context,
         ...chatInstruction(transcript.submitted.draft, restartApp), ...chatSelection(transcript),
       }
       const restart: ChatRestart = { node }

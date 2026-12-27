@@ -19,7 +19,7 @@ async function invoke(
   const prompts = new Map<number, AbortController>()
   let unregister: (() => void) | undefined
   let stop: (() => void) | undefined
-  const { step, writeScope, developerSteering, call, onSteer, respond: scoped, ...checks } = live
+  const { step, developerSteering, call, onSteer, respond: scoped, ...checks } = live
   const hooks: Hooks = {
     ...checks, onActivity, onUsage,
     resolveProvider: resolveProvider && (id => {
@@ -35,7 +35,7 @@ async function invoke(
   }
   const callbacks = new Map(Object.entries(hooks).filter(([, value]) => typeof value === 'function'))
   const job: Job = { type: 'run', port, gate, cwd, prompt, settings, fallbackEffort,
-    options: { step, writeScope, developerSteering }, hooks: [...callbacks.keys()], canCall: !!call }
+    options: { step, developerSteering }, hooks: [...callbacks.keys()], canCall: !!call }
 
   try {
     return await new Promise<NodeResult>((resolve, reject) => {

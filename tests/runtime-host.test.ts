@@ -9,6 +9,7 @@ import { BroadcastChannel } from 'node:worker_threads'
 import { buildSync } from 'esbuild'
 import type { Steer } from '../src/live-canvases'
 import { startRuntime } from '../src/runtime-host'
+import { worktreeBoundary } from '../src/worktree-boundary'
 
 // Only the worker sees the override. Node runs the disposable workspace's app-server.
 function bundle(before = '') {
@@ -50,8 +51,12 @@ function appServer() {
         return event('turn/completed', { turn: { id: scope.turnId, status: 'failed', error } })
       }
       if (text === 'edit') {
-        const changes = [{ path: 'private.txt' }]
+        const changes = [{ path: '../private.txt' }]
         return send({ id: 'edit', method: 'item/fileChange/requestApproval', params: { ...scope, changes } })
+      }
+      if (text === 'move') {
+        const fileChanges = { 'readme.txt': { move_path: '../private.txt' } }
+        return send({ id: 'edit', method: 'applyPatchApproval', params: { ...scope, fileChanges } })
       }
       output.task = text
       if (text === 'check preference') {
@@ -74,6 +79,7 @@ function appServer() {
     }
     output[id] = result.success ? JSON.parse(result.contentItems[0].text) : result
     if (id === 'progress') return tool('refresh', 'graphit_build_decisions', {})
+    if (id === 'refresh') return tool('peers', 'graphit_parallel_tasks', {})
     finish()
   })
 }
@@ -114,6 +120,7 @@ test('Stop dismisses only its own decision and leaves a concurrent replacement t
           return () => { steer = undefined }
         },
         call: async (tool, args) => ({ task, tool, args }),
+        parallelTasks: () => [{ id: 'peer', commentary: reason }],
         buildDecisions: () => [{
           childId: task, need: { kind: 'source', producerIds: ['draft'], reason: 'Read source' },
           state: 'satisfied', reason,
@@ -153,6 +160,8 @@ test('Stop dismisses only its own decision and leaves a concurrent replacement t
   assert.deepEqual(output.progress, { task: 'second', tool: 'graphit_canvas_progress', args: { canvasId: 'second' } })
   assert.equal(output.refresh.buildDecisions[0].childId, 'second')
   assert.equal(output.refresh.buildDecisions[0].reason, 'Ready for second')
+  assert.ok(output.tools.includes('graphit_parallel_tasks'))
+  assert.deepEqual(output.peers.parallelTasks, [{ id: 'peer', commentary: 'Ready for second' }])
   assert.equal(second.steer, undefined)
 })
 
@@ -166,13 +175,17 @@ test('a replacement runtime applies a task preference fallback only for a differ
   }
 })
 
-test('a rejected write stays blocked before user approval in a replacement runtime', async t => {
+test('a replacement runtime forwards ordinary edits and blocks edits outside an experiment before approval', async t => {
   const { cwd, runtime } = await setup(t)
   const respond = t.mock.fn(async () => ({ decision: 'accept' }))
-  await assert.rejects(runtime.runNode(cwd, 'edit', t.signal, respond, {
-    live: { writeScope: [], checkWrite(path) { throw new Error('Outside write scope: ' + path) } },
-  }), /Outside write scope: private\.txt/)
+  for (const prompt of ['edit', 'move']) {
+    await assert.rejects(runtime.runNode(cwd, prompt, t.signal, respond, {
+      live: { verifyExperiment() {}, checkWrite: worktreeBoundary(cwd).check },
+    }), /outside the experiment worktree/)
+  }
   assert.equal(respond.mock.callCount(), 0)
+  assert.equal((await runtime.runNode(cwd, 'edit', t.signal, respond)).status, 'completed')
+  assert.equal(respond.mock.callCount(), 1)
   assert.ok(runtime.loaded('graphit_canvas_progress'))
 })
 

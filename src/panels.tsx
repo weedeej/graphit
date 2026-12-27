@@ -22,7 +22,6 @@ import type { ResultNote } from './result-evidence'
 import type { Activity, Progress, Step } from './shared'
 import { UsageButton } from './usage-inspector'
 import type { Document, NodeProgress, Workspace } from './workspace'
-import { WriteScopeEditor } from './write-scope-editor'
 import './node-inspector.css'
 
 function Close({ onClick }: { onClick: () => void }) {
@@ -181,12 +180,6 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
         disabled={locked || !!review} onChange={context => {
           const updated = { ...node, context }
           if (!context) delete updated.context
-          update(updated)
-        }} />}
-      {!node.additionOf && !node.pending && <WriteScopeEditor value={node.writeScope} disabled={locked}
-        onChange={writeScope => {
-          const updated = { ...node, writeScope }
-          if (!writeScope) delete updated.writeScope
           update(updated)
         }} />}
       {!node.additionOf && !node.pending && <ModelSettingsButton projectId={source.projectId} value={node.modelSettings}

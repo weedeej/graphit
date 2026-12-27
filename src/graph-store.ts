@@ -6,7 +6,7 @@ import { checkChildNeeds } from './child-needs'
 import { validContext } from './node-context'
 import { graphOrder } from './plan'
 import { validResultEvidence } from './result-evidence'
-import { example, validModelSettings, validWriteScope, type Graph } from './shared'
+import { example, validModelSettings, type Graph } from './shared'
 
 export { validModelSettings }
 
@@ -27,7 +27,7 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
         node.additionOf === undefined && !node.pending && !node.rejected)) &&
       (node.peerRestart === undefined || (node.peerRestart === true && node.additionOf === undefined && !node.pending)) &&
       typeof node.instruction === 'string' && Number.isFinite(node.x) && Number.isFinite(node.y) &&
-      validWriteScope(node.writeScope) && validModelSettings(node.modelSettings) && validMentions(node) &&
+      validModelSettings(node.modelSettings) && validMentions(node) &&
       (node.inheritedModelSettings === null || validModelSettings(node.inheritedModelSettings))
     ) ||
     !value.edges.every((edge) => typeof edge?.source === 'string' && typeof edge.target === 'string')
@@ -40,11 +40,19 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
   }
 }
 
+// Drop obsolete node fields from disk before editing or resuming a saved graph.
+export function discardLegacyWriteScopes(graph: Graph) {
+  for (const node of graph.nodes) {
+    if ('writeScope' in node) delete node.writeScope
+  }
+}
+
 export function loadGraph(profile: string): Graph | null {
   const graphPath = join(profile, 'graph.json')
   try {
     const graph: unknown = JSON.parse(readFileSync(graphPath, 'utf8'))
     checkGraph(graph)
+    discardLegacyWriteScopes(graph)
     return graph
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null

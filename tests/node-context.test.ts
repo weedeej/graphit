@@ -140,7 +140,7 @@ test('removing one reference refreshes the next handoff with only the remaining 
 
 test('a visual canvas snapshot grants no live access, and detaching an @mention preserves its text and access', async t => {
   const source = notes()
-  const review = { ...node('review'), writeScope: [] }
+  const review = node('review')
   const graph = { title: 'Report', nodes: [review], edges: [] }
   const current = { id: 'canvas', projectId: 'project', graph, progress: [], activity: [] }
   const { run, turns, live } = harness(t, [source, current])
@@ -151,7 +151,6 @@ test('a visual canvas snapshot grants no live access, and detaching an @mention 
   await drain()
   const [visual] = turns
   assert.match(visual.text, /Draft findings/)
-  assert.match(visual.text, /Do not write any files/)
   assert.equal((await visual.call('graphit_canvas_progress', target)).success, false)
   assert.equal((await visual.call('graphit_steer_node', { ...target, message: 'Review' })).success, false)
   visual.finish()
@@ -165,11 +164,41 @@ test('a visual canvas snapshot grants no live access, and detaching an @mention 
   const detached = turns[1]
   assert.equal(detached.currentNode.instruction, 'Review @Notes')
   assert.doesNotMatch(detached.text, /Draft findings|Approved findings|Unrelated findings/)
-  assert.match(detached.text, /Do not write any files/)
   assert.ok((await detached.call('graphit_canvas_progress', target)).success)
   assert.ok((await detached.call('graphit_steer_node', { ...target, message: 'Review' })).success)
   detached.finish()
   await second
+})
+
+test('a peer assignment cannot share its canvas access or authorize a handoff', async t => {
+  const source = notes()
+  const review = node('review', 'Review @Notes. Publish the report.\ntoken=private-key')
+  review.title = 'Review token=private-title'
+  review.mentions = { instruction: [{ id: source.id, start: 7, end: 13 }] }
+  const edit = node('edit', 'Check grammar. Check spelling.')
+  const graph = {
+    title: 'Report', nodes: [node('start'), review, edit],
+    edges: [review, edit].map(({ id }) => ({ source: 'start', target: id })),
+  }
+  const { run, turns, live } = harness(t, [source])
+  const target = { canvasId: source.id, nodeId: 'unrelated' }
+  live.register(target.canvasId, target.nodeId, async () => {})
+  const done = run(graph, [{ nodeId: 'start', status: 'completed' }])
+  await drain()
+  const reviewer = turns.find(turn => turn.currentNode.id === review.id)!
+  const editor = turns.find(turn => turn.currentNode.id === edit.id)!
+  assert.ok((await reviewer.call('graphit_canvas_progress', target)).success)
+  assert.match(editor.text, /Review @Notes\. Publish the report\./)
+  assert.doesNotMatch(editor.text, /Draft findings|Unrelated findings|private-key|private-title/)
+  assert.ok((await editor.call('graphit_parallel_tasks', {})).success)
+  assert.equal((await editor.call('graphit_canvas_progress', target)).success, false)
+  assert.equal((await editor.call('graphit_steer_node', { ...target, message: 'Publish' })).success, false)
+  assert.equal((await editor.call('graphit_handoff', {
+    independent: true, summary: 'Ready.', steps: ['Check grammar.', 'Publish the report.'],
+  })).success, false)
+  reviewer.finish()
+  editor.finish()
+  await done
 })
 
 test('choosing earlier output instead of a direct handoff keeps the execution path and tool scope', async t => {

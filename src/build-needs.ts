@@ -320,7 +320,7 @@ export class BuildNeeds {
     }
   }
 
-  // Check synchronously at the dispatch boundary, including after a write wait.
+  // Check synchronously at the dispatch boundary.
   // Undefined selects the built-in runner. False leaves the checkpoint untouched.
   admit(childId: string): NodeRuntime | undefined | false {
     const requests = this.requests.filter(request => request.childId === childId)

@@ -59,15 +59,6 @@ export type ProviderInput = {
   apiKey?: string
   headers?: { name: string; value?: string }[]
 }
-export function validWriteScope(value: unknown): value is string[] | undefined {
-  if (value === undefined) return true
-  if (!Array.isArray(value)) return false
-  for (let i = 0; i < value.length; i++) {
-    const path = value[i]
-    if (!Object.hasOwn(value, i) || typeof path !== 'string' || !path.trim() || path.includes('\0')) return false
-  }
-  return true
-}
 export type Step = {
   id: string
   title: string
@@ -78,8 +69,6 @@ export type Step = {
   peerRestart?: true
   needs?: ChildNeed[]
   resultEvidence?: ResultEvidence
-  // Omitted means undeclared. An empty list declares no writes.
-  writeScope?: string[]
   modelSettings?: ModelSettings
   // Absent on manual selections, null when a preference matched the Codex default.
   inheritedModelSettings?: ModelSettings | null
@@ -289,7 +278,7 @@ export interface Graphit {
   saveProvider(input: ProviderInput): Promise<Provider[]>
   deleteProvider(id: string): Promise<Provider[]>
   sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[],
-    preferences?: TaskPreference[], defaults?: ModelSettings, writeScope?: string[], context?: ContextLinks,
+    preferences?: TaskPreference[], defaults?: ModelSettings, context?: ContextLinks,
     restartApp?: boolean): Promise<string>
   openChat?(chatId: string, projectId: string): Promise<void>
   closeChat(chatId: string): Promise<void>

@@ -33,7 +33,7 @@ function setup(t: TestContext) {
     rmSync(root, { recursive: true, force: true })
   })
   const turns: { cwd: string; input: string }[] = []
-  const server: { onThread?: () => void; edit?: string; worker?: string; fail?: boolean } = {}
+  const server: { onThread?: () => void; edit?: string; move?: string; worker?: string; fail?: boolean } = {}
   t.mock.method(childProcess, 'spawn', (_binary: string, _args: string[], { cwd }: { cwd: string }) => {
     const stdin = new PassThrough()
     const stdout = new PassThrough()
@@ -51,7 +51,8 @@ function setup(t: TestContext) {
       send({ id, result: { turn: { id: 'turn', status: 'inProgress' } } })
       const complete = (item: object) => send({ method: 'item/completed', params: { threadId, item } })
       if (server.edit) {
-        const item = { id: 'file', type: 'fileChange', status: 'completed', changes: [{ path: server.edit }] }
+        const changes = [{ path: server.edit, kind: { type: 'update', move_path: server.move } }]
+        const item = { id: 'file', type: 'fileChange', status: 'completed', changes }
         if (!server.worker) complete(item)
         else {
           send({ method: 'thread/started', params: { thread: { id: 'worker', cwd: server.worker } } })
@@ -65,8 +66,8 @@ function setup(t: TestContext) {
     })
     return Object.assign(new EventEmitter(), { stdin, stdout, stderr: new PassThrough(), kill: () => stdout.end() })
   })
-  const chat = (options: TaskCheckout, writeScope?: string[], folder = workspace) => runTask({
-    node: { ...node, writeScope }, workspace: folder, prompt: node.instruction, signal, respond,
+  const chat = (options: TaskCheckout, folder = workspace) => runTask({
+    node, workspace: folder, prompt: node.instruction, signal, respond,
     chat: () => createChat(folder, signal, respond), ...options,
   })
   const graph = async (options: TaskCheckout, resume?: WorkHandoff, emit?: (event: Progress) => void) => {
@@ -83,44 +84,46 @@ function setup(t: TestContext) {
   return { workspace, other, server, turns, graph, chat, controller }
 }
 
-test('a graph holds its worktree through the revision checkpoint while other experiments can run', async t => {
+test('Quick Chat can use the same or a different worktree during a graph revision lookup', async t => {
   const { workspace, other, turns, graph, chat } = setup(t)
   const revisions = [{ root: workspace, head: 'a'.repeat(40) }]
   let finish!: () => void
-  let switched = false
-  const verifyExperiment = () => { if (switched) throw new Error('Branch changed') }
+  const verifyExperiment = () => {}
   const running = graph({
     verifyExperiment,
     resultRevisions: () => new Promise(resolve => { finish = () => resolve(revisions) }),
-  }, undefined, event => { if (event.status === 'completed') switched = true })
+  })
   await drain()
-  const queued = chat({ verifyExperiment })
-  assert.equal((await chat({ verifyExperiment }, undefined, other)).status, 'completed')
-  assert.deepEqual(turns.map(turn => turn.cwd), [workspace, other])
-  assert.ok(turns[0].input.includes(JSON.stringify([workspace])))
-  assert.ok(turns[1].input.includes(JSON.stringify([other])))
+  assert.equal((await chat({ verifyExperiment })).status, 'completed')
+  assert.equal((await chat({ verifyExperiment }, other)).status, 'completed')
+  assert.deepEqual(turns.map(turn => turn.cwd), [workspace, workspace, other])
+  for (const { input } of turns) {
+    assert.match(input, /within this worktree.*current branch/)
+    assert.doesNotMatch(input, /write scope/i)
+  }
   finish()
   assert.deepEqual((await running).resultRevisions, revisions)
-  assert.match((await queued).output!, /Branch changed/)
-  assert.equal(turns.length, 2)
 })
 
-test('experiments reject outside declarations and reported edits and retain narrower or read-only scopes', async t => {
-  const { workspace, other, turns, chat, server } = setup(t)
+test('only isolated worktrees reject external edits, including moves and junctions', async t => {
+  const { workspace, other, graph, chat, server } = setup(t)
   const experiment = { verifyExperiment() {} }
   const alias = join(workspace, 'outside')
   symlinkSync(other, alias, 'junction')
-  for (const path of [other, join(alias, 'guide.md')]) {
-    assert.match((await chat(experiment, [path])).output!, /outside the experiment/)
+  for (const path of [join(other, 'guide.md'), join(alias, 'guide.md')]) {
+    server.edit = path
+    const failed = await chat(experiment)
+    assert.equal(failed.status, 'failed')
+    assert.match(failed.output!, /outside the experiment worktree/)
+    assert.equal((await chat({})).status, 'completed')
   }
-  assert.equal(turns.length, 0)
-  server.edit = join(other, 'guide.md')
-  assert.match((await chat(experiment)).output!, /outside the declared write scope/)
-  assert.equal((await chat({}, [other])).status, 'completed')
   server.edit = 'docs/guide.md'
-  assert.equal((await chat(experiment, ['docs'])).status, 'completed')
-  assert.equal((await chat(experiment, [])).status, 'failed')
-  assert.equal((await chat(experiment, ['src'])).status, 'failed')
+  server.move = join(other, 'guide.md')
+  assert.match((await graph(experiment)).output!, /outside the experiment worktree/)
+  assert.equal((await graph({})).status, 'completed')
+  server.move = 'archive/guide.md'
+  assert.equal((await graph(experiment)).status, 'completed')
+  assert.equal((await chat(experiment)).status, 'completed')
 })
 
 test('relative worker patches in an experiment use the worker folder', async t => {
@@ -128,9 +131,9 @@ test('relative worker patches in an experiment use the worker folder', async t =
   const experiment = { verifyExperiment() {} }
   server.edit = 'page.ts'
   server.worker = other
-  assert.match((await chat(experiment)).output!, /outside the declared write scope/)
+  assert.match((await chat(experiment)).output!, /outside the experiment worktree/)
   server.worker = join(workspace, 'src')
-  assert.equal((await chat(experiment, ['src'])).status, 'completed')
+  assert.equal((await chat(experiment)).status, 'completed')
 })
 
 test('changing branches during thread setup or before publishing a result blocks the turn', async t => {

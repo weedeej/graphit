@@ -9,7 +9,6 @@ import type { BuildBackend, BuildDecision, VerifiedBuild } from '../src/build-ne
 import type { ChildNeed } from '../src/child-needs'
 import { runGraph } from '../src/runner'
 import type { Graph, Progress, UsageAttempt } from '../src/shared'
-import { reserveWrites } from '../src/write-coordinator'
 
 const source = { kind: 'source', producerIds: ['edit'], reason: 'Read the changes.' } satisfies ChildNeed
 const artifact = { ...source, kind: 'artifact', target: 'preview', reason: 'Check the preview.' } satisfies ChildNeed
@@ -133,29 +132,22 @@ test('a verified replacement confirms a restart but only a live capability admit
   assert.deepEqual(turns, ['edit', 'preview'])
 })
 
-test('a queued child rechecks live capabilities before publishing progress, charging or opening a thread', async t => {
-  const { run, decisions, events, usage, controller, spawn } = setup(t, {
+test('a child rechecks live capabilities after its producer finishes before publishing progress or charging', async t => {
+  const { run, decisions, events, usage, turns } = setup(t, {
     title: 'Check',
-    nodes: [task('edit'), { ...task('preview', runtime), writeScope: ['docs'] }],
+    nodes: [task('edit'), task('preview', runtime)],
     edges: [{ source: 'edit', target: 'preview' }],
   })
-  const writer = await reserveWrites(process.cwd(), ['docs'], controller.signal)
-  t.after(() => writer.release())
-  let loaded = true
-  const running = run({
-    loaded: () => loaded,
+  await run({
+    loaded: () => !events.some(event => event.nodeId === 'edit' && event.status === 'completed'),
     inspect: async () => ({ target, verified }),
     build: async () => assert.fail('Replacement already verified'),
-  }, saved)
-  await drain()
-  assert.equal(decisions.at(-1)?.[0].state, 'satisfied')
-  loaded = false
-  writer.release()
-  await running
+  })
+  assert.equal(decisions[0][0].state, 'satisfied')
   assert.equal(decisions.at(-1)?.[0].state, 'confirmed')
-  assert.equal(spawn.mock.callCount(), 0)
-  assert.deepEqual(events, [])
-  assert.deepEqual(usage, [])
+  assert.deepEqual(turns, ['edit'])
+  assert.ok(events.every(event => event.nodeId === 'edit'))
+  assert.ok(usage.every(attempt => attempt.nodeId === 'edit'))
 })
 
 test('a capability lost while fulfilling another need holds the whole child before dispatch', async t => {

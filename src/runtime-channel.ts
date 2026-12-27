@@ -2,7 +2,7 @@ import type { MessagePort } from 'node:worker_threads'
 import type { Live, NodeOptions, runNode } from './codex'
 
 export type NodeResult = Awaited<ReturnType<typeof runNode>>
-type Options = Pick<Live, 'step' | 'writeScope' | 'developerSteering'>
+type Options = Pick<Live, 'step' | 'developerSteering'>
 export type Hooks = Omit<Live, keyof Options | 'call' | 'respond' | 'onSteer'>
   & Pick<NodeOptions, 'onActivity' | 'resolveProvider' | 'onUsage'>
   & { register?: () => void }

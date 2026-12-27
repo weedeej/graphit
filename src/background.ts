@@ -26,7 +26,6 @@ export type LiveChat = {
   settings?: ModelSettings
   defaults?: ModelSettings
   manual: boolean
-  writeScope?: string[]
 }
 
 export type DesktopSession = Library & {

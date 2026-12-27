@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { setImmediate as drain } from 'node:timers/promises'
@@ -44,7 +44,10 @@ type Prompt = {
   graphPosition: { startId: string; parents: string[]; siblings: string[]; children: string[] }
   otherUserNodes: { id: string; parents: string[] | null }[]
   upstream: { id: string; title: string; direct: boolean; output: string }[]
-  parallelTasks: { id: string; status: string }[]
+  parallelTasks: {
+    id: string; title: string; instruction: string; status: string
+    focus?: string; commentary?: string; editedPaths?: string[]
+  }[]
   references?: { field: string; node: unknown }[]
 }
 
@@ -57,6 +60,8 @@ type Turn = Prompt & {
   finish: (status?: string, output?: string) => void
   lookup: (nodeId: string) => Promise<ToolReply>
   refreshBuilds: (args?: unknown) => Promise<ToolReply>
+  refreshPeers: (args?: unknown) => Promise<ToolReply>
+  comment: (text: string) => void
   handoff: (args: unknown) => Promise<ToolReply>
   patch: (file: ReturnType<typeof change>, options?: { status?: string; worker?: boolean }) => void
   requestPatch: (file: ReturnType<typeof change>) => Promise<unknown>
@@ -128,6 +133,12 @@ function harness(t: TestContext, canvas = graph, options: {
           return call('graphit_ancestor_output', { nodeId })
         },
         refreshBuilds: (args = {}) => call('graphit_build_decisions', args),
+        refreshPeers: (args = {}) => call('graphit_parallel_tasks', args),
+        comment(text) {
+          send({ method: 'item/completed', params: { threadId, turnId, item: {
+            id: 'note', type: 'agentMessage', phase: 'commentary', text,
+          } } })
+        },
         handoff: args => call('graphit_handoff', args),
         patch(file, { status = 'completed', worker } = {}) {
           send({ method: 'item/completed', params: {
@@ -669,6 +680,7 @@ test('only reachable tasks run, split peers see each other and the join waits fo
   await drain()
   assert.deepEqual([...turns.keys()], ['start'])
   assert.deepEqual(turns.get('start')!.upstream, [])
+  assert.ok(!turns.get('start')!.tools.includes('graphit_parallel_tasks'))
   assert.deepEqual(turns.get('start')!.graphPosition, {
     startId: 'start', parents: [], siblings: [], children: ['left', 'right'],
   })
@@ -676,7 +688,7 @@ test('only reachable tasks run, split peers see each other and the join waits fo
   await drain()
   assert.deepEqual(new Set(turns.keys()), new Set(['start', 'left', 'right']))
   assert.deepEqual(turns.get('left')!.parallelTasks, [
-    { id: 'right', status: 'running' },
+    { id: 'right', title: 'right', instruction: 'Do right', status: 'running' },
   ])
   const right = turns.get('right')!
   assert.deepEqual(right.graphPosition, {
@@ -687,8 +699,8 @@ test('only reachable tasks run, split peers see each other and the join waits fo
     outside: null, start: [], left: ['start'], deeper: ['left'], join: ['deeper', 'right'],
   })
   assert.deepEqual(right.parallelTasks, [
-    { id: 'left', status: 'running' },
-    { id: 'deeper', status: 'waiting' },
+    { id: 'left', title: 'left', instruction: 'Do left', status: 'running' },
+    { id: 'deeper', title: 'deeper', instruction: 'Do deeper', status: 'waiting' },
   ])
   turns.get('left')!.finish()
   await drain()
@@ -715,64 +727,105 @@ test('only reachable tasks run, split peers see each other and the join waits fo
   assert.equal(turns.has('outside'), false)
 })
 
-function scopedSplit(scopes: Record<string, string[]>) {
-  const canvas = structuredClone(graph)
-  for (const [id, paths] of Object.entries(scopes)) canvas.nodes.find(node => node.id === id)!.writeScope = paths
-  return canvas
+async function peerSnapshot(turn: Turn): Promise<Prompt['parallelTasks']> {
+  assert.ok(turn.tools.includes('graphit_parallel_tasks'))
+  const reply = await turn.refreshPeers()
+  assert.equal(reply.success, true)
+  return JSON.parse(reply.contentItems[0].text).parallelTasks
 }
 
-test('overlapping writers wait while a later independent branch runs, and all still feed the join', async t => {
-  const canvas = scopedSplit({ left: ['src'], right: [resolve('src/app.ts')], deeper: [] })
-  canvas.nodes.push({ id: 'docs', title: 'Docs', instruction: 'Update docs.', writeScope: ['src-docs'], x: 0, y: 0 })
-  canvas.edges.push({ source: 'start', target: 'docs' }, { source: 'docs', target: 'join' })
-  const { run, turns, events } = harness(t, canvas)
+test('overlapping branches see assignments and refresh progress before edits, including in handoff steps', async t => {
+  const canvas = structuredClone(graph)
+  const guide = join('docs', 'guide.md')
+  const steps = ['Update the overview in docs/guide.md.', 'Check the install script.']
+  const leftWork = { id: 'left', title: 'Guide', instruction: steps.join(' ') }
+  const rightWork = { id: 'right', title: 'Guide', instruction: 'Update the FAQ in docs/guide.md.' }
+  // Older saves may still carry overlapping paths. Neither task should wait for a path.
+  for (const work of [leftWork, rightWork]) {
+    Object.assign(canvas.nodes.find(node => node.id === work.id)!, work, { writeScope: ['docs'] })
+  }
+  const { run, turns, events } = harness(t, canvas, {
+    live: id => id === 'left' ? { developerSteering: ['Private review details.'] } : {},
+  })
   const done = run('resume', [checkpoints[0]])
   await drain()
-  assert.deepEqual(new Set(turns.keys()), new Set(['left', 'docs']))
-  assert.equal(turns.get('left')!.parallelTasks.find(peer => peer.id === 'right')?.status, 'waiting')
-  assert.ok(!events.some(event => event.nodeId === 'right' && event.status === 'running'))
-  turns.get('left')!.finish()
+  assert.deepEqual(new Set(turns.keys()), new Set(['left', 'right']))
+  const left = turns.get('left')!
+  const right = turns.get('right')!
+  assert.deepEqual(left.parallelTasks, [{ ...rightWork, status: 'running' }])
+  assert.deepEqual(right.parallelTasks[0], { ...leftWork, status: 'running' })
+  assert.doesNotMatch(right.input.join('\n'), /Private review details|write scope/i)
+  assert.equal((await right.refreshPeers({ nodeId: 'outside' })).success, false)
+  assert.equal((await left.handoff({ ...handoff, steps: [steps[0], rightWork.instruction] })).success, false)
+
+  left.comment('Updating the overview of docs/guide.md. token=private')
   await drain()
-  turns.get('right')!.finish()
+  const [beforeFAQ] = await peerSnapshot(right)
+  assert.deepEqual(beforeFAQ, {
+    ...leftWork, status: 'running', commentary: 'Updating the overview of docs/guide.md. [redacted]',
+  })
+  right.comment('Editing the FAQ in docs/guide.md.')
+  assert.ok((await left.handoff({ ...handoff, steps })).success)
+  left.finish('completed', 'Private source output')
+  await drain()
+  const overview = turns.get('left')!
+  assert.equal(overview.step?.focus, steps[0])
+  assert.equal(overview.parallelTasks[0].commentary, 'Editing the FAQ in docs/guide.md.')
+  const [active] = await peerSnapshot(right)
+  assert.equal(active.focus, steps[0])
+  assert.doesNotMatch(JSON.stringify(active), /Private source output|Private review details/)
+
+  right.patch(change('unrelated.md'), { status: 'declined' })
+  right.patch(change(guide))
+  right.comment('The FAQ is ready.')
+  await drain()
+  const [beforeOverview] = await peerSnapshot(overview)
+  assert.deepEqual(beforeOverview, {
+    ...rightWork, status: 'running', commentary: 'The FAQ is ready.', editedPaths: [guide],
+  })
+  overview.patch(change(resolve(guide)), { worker: true })
+  overview.finish('completed', 'Private overview output')
+  await drain()
+  const script = turns.get('left')!
+  assert.equal(script.step?.focus, steps[1])
+  assert.deepEqual(script.parallelTasks, [beforeOverview])
+  script.finish('completed', 'Private script output')
+  await drain()
+  const [finished, next] = await peerSnapshot(right)
+  assert.equal(finished.status, 'completed')
+  assert.deepEqual(finished.editedPaths, [guide])
+  assert.doesNotMatch(JSON.stringify(finished), /Private|token=/)
+  assert.equal(next.status, 'running')
   turns.get('deeper')!.finish()
   await drain()
   assert.ok(!turns.has('join'))
-  turns.get('docs')!.finish()
+  right.finish()
   await drain()
-  const join = turns.get('join')!
-  assert.deepEqual(join.upstream.map(input => input.id).sort(), ['deeper', 'docs', 'right'])
-  join.finish()
+  const joinTurn = turns.get('join')!
+  assert.deepEqual(joinTurn.upstream.map(input => input.id).sort(), ['deeper', 'right'])
+  assert.equal((await joinTurn.refreshPeers()).success, false)
+  joinTurn.finish()
   await done
   assert.equal(events.at(-1)?.status, 'completed')
 })
 
-test('Stop cannot dispatch a queued writer when the active writer releases its scope', async t => {
-  const { run, turns, controller } = harness(t, scopedSplit({ left: ['docs'], right: ['docs'] }))
-  const done = run('resume', [checkpoints[0]])
-  await drain()
-  assert.deepEqual([...turns.keys()], ['left'])
-  controller.abort()
-  await done
-  assert.deepEqual([...turns.keys()], ['left'])
-})
-
-test('a failed completion checkpoint prevents dispatch of a queued overlapping writer', async t => {
-  const { run, turns, usage } = harness(t, scopedSplit({ left: ['docs'], right: ['docs'] }), {
+test('a failed completion checkpoint prevents new dispatch while an active sibling finishes', async t => {
+  const { run, turns, usage } = harness(t, graph, {
     checkpoint(event) {
-      if (event.nodeId === 'left' && event.status === 'completed') throw new Error('Could not save progress')
+      if (event.nodeId === 'right' && event.status === 'completed') throw new Error('Could not save progress')
     },
   })
   const rejected = assert.rejects(run('resume', [checkpoints[0]]), /Could not save progress/)
   await drain()
-  turns.get('left')!.finish()
+  turns.get('right')!.finish()
   await drain()
-  turns.get('right')?.finish()
+  turns.get('left')!.finish()
   await rejected
-  assert.deepEqual([...turns.keys()], ['left'])
-  assert.ok(!usage.some(attempt => attempt.nodeId === 'right'))
+  assert.deepEqual(new Set(turns.keys()), new Set(['left', 'right']))
+  assert.ok(!usage.some(attempt => attempt.nodeId === 'deeper'))
 })
 
-test('identical file names and instructions do not create implicit write scopes', async t => {
+test('identical file names and instructions can run concurrently', async t => {
   const canvas = structuredClone(graph)
   for (const node of canvas.nodes.filter(node => ['left', 'right'].includes(node.id))) {
     node.title = 'guide.md'
@@ -793,58 +846,13 @@ test('identical file names and instructions do not create implicit write scopes'
   assert.equal(events.at(-1)?.status, 'completed')
 })
 
-test('an invalid write scope fails before dispatch and leaves independent branches runnable', async t => {
-  const { run, turns, events, usage } = harness(t, scopedSplit({ left: ['../escape.ts'] }))
-  const done = run('resume', [checkpoints[0]])
-  await drain()
-  assert.deepEqual([...turns.keys()], ['right'])
-  turns.get('right')!.finish()
-  await done
-  assert.match(events.find(event => event.nodeId === 'left' && event.status === 'failed')!.output!, /write scope/i)
-  assert.ok(!usage.some(attempt => attempt.nodeId === 'left'))
-  assert.ok(events.some(event => event.nodeId === 'right' && event.status === 'completed'))
-  assert.ok(!turns.has('deeper') && !turns.has('join'))
-})
-
-test('a completed move outside scope fails its branch and Resume reuses independent progress', async t => {
-  const canvas = scopedSplit({ left: ['src'], right: ['docs'] })
-  canvas.nodes.find(node => node.id === 'right')!.instruction = 'Move docs/guide.md to archive/guide.md.'
-  const { run, turns, events, usage } = harness(t, canvas)
-  const done = run('resume', [checkpoints[0]])
-  await drain()
-  const right = turns.get('right')!
-  right.patch(change('docs/guide.md', 'archive/guide.md'))
-  right.finish()
-  await drain()
-  assert.equal(events.at(-1)?.status, 'failed')
-  assert.match(events.at(-1)!.output!, /guide\.md/)
-  assert.equal(usage.filter(attempt => attempt.nodeId === 'right').at(-1)?.status, 'failed')
-  turns.get('left')!.finish()
-  await drain()
-  turns.get('deeper')!.finish()
-  await done
-  assert.ok(!turns.has('join'))
-
-  turns.clear()
-  const resumed = run('resume', [checkpoints[0], ...events])
-  await drain()
-  assert.deepEqual([...turns.keys()], ['right'])
-  const retry = turns.get('right')!
-  retry.patch(change('archive/guide.md'), { status: 'declined' })
-  retry.patch(change('archive/guide.md'), { status: 'failed' })
-  retry.patch(change(resolve('docs/guide.md')))
-  retry.finish('completed', 'Updated in place')
-  await drain()
-  const join = turns.get('join')!
-  assert.deepEqual(join.upstream.map(input => input.output), ['Updated in place', 'Result deeper'])
-  join.finish()
-  await resumed
-  assert.equal(events.at(-1)?.status, 'completed')
-})
-
-test('only in-scope patch approvals reach the user, and a denied move fails the task', async t => {
+test('saved paths do not change Codex approvals or block completed moves', async t => {
+  const canvas = structuredClone(graph)
+  Object.assign(canvas.nodes.find(node => node.id === 'right')!, {
+    instruction: 'Move docs/guide.md to archive/guide.md.', writeScope: ['docs'],
+  })
   const approvals: unknown[] = []
-  const { run, turns, events } = harness(t, scopedSplit({ right: ['docs'] }), {
+  const { run, turns, events } = harness(t, canvas, {
     respond: async (_method, params) => {
       approvals.push(params.changes)
       return { decision: 'accept' }
@@ -853,36 +861,34 @@ test('only in-scope patch approvals reach the user, and a denied move fails the 
   const done = run({ retry: 'right' }, checkpoints)
   await drain()
   const right = turns.get('right')!
-  const allowed = change('docs/guide.md', 'docs/start.md')
-  assert.deepEqual(await right.requestPatch(allowed), { decision: 'accept' })
-  assert.deepEqual(await right.requestPatch(change('docs/guide.md', 'archive/guide.md')), { decision: 'decline' })
-  assert.deepEqual(approvals, [[allowed]])
+  const move = change('docs/guide.md', 'archive/guide.md')
+  assert.deepEqual(await right.requestPatch(move), { decision: 'accept' })
+  assert.deepEqual(approvals, [[move]])
+  right.patch(move)
   right.finish()
   await done
-  assert.equal(events.at(-1)?.status, 'failed')
-  assert.match(events.at(-1)!.output!, /write scope/i)
+  assert.equal(events.at(-1)?.status, 'completed')
 })
 
-test('no-write handoff steps check worker edits and Resume skips the completed step', async t => {
+test('legacy no-write nodes can hand off edits and Resume skips completed work after a worker failure', async t => {
   const canvas = structuredClone(review)
-  canvas.nodes[0].writeScope = []
+  Object.assign(canvas.nodes[0], { writeScope: [] })
   const { history, events, run } = harness(t, canvas)
   const done = run()
   await drain()
   assert.ok((await history[0].handoff(handoff)).success)
   history[0].finish()
   await drain()
+  history[1].patch(change('guide.md'))
   history[1].finish('completed', 'Guide checked')
   await drain()
-  history[2].patch(change('setup.sh'), { worker: true })
-  history[2].finish()
-  await drain()
-  assert.equal(history.length, 3)
+  for (const turn of history) assert.doesNotMatch(turn.input.join('\n'), /write scope|Do not write any files/i)
+  history[2].finish('failed', 'Could not check setup.sh')
   await done
   const saved = events.at(-1)!
   assert.equal(saved.status, 'failed')
   assert.deepEqual(saved.handoff?.steps.map(step => step.status), ['completed', 'failed'])
-  assert.match(saved.handoff!.steps[1].output!, /write scope/i)
+  assert.equal(saved.handoff!.steps[1].output, 'Could not check setup.sh')
 
   const resumed = run('resume', [saved])
   await drain()
@@ -897,11 +903,11 @@ test('no-write handoff steps check worker edits and Resume skips the completed s
   await resumed
 })
 
-test('a queued node reads the referenced output available when it starts', async t => {
-  const canvas = scopedSplit({ left: ['docs'], right: ['docs'] })
-  const right = canvas.nodes.find(node => node.id === 'right')!
-  right.instruction = 'Use @left'
-  right.mentions = { instruction: [{ id: 'canvas', nodeId: 'left', start: 4, end: right.instruction.length }] }
+test('a dependent node reads the referenced output available when it starts', async t => {
+  const canvas = structuredClone(graph)
+  const deeper = canvas.nodes.find(node => node.id === 'deeper')!
+  deeper.instruction = 'Use @right'
+  deeper.mentions = { instruction: [{ id: 'canvas', nodeId: 'right', start: 4, end: deeper.instruction.length }] }
   const progress = [checkpoints[0]]
   const { run, turns, controller } = harness(t, canvas, {
     checkpoint(event) {
@@ -910,14 +916,16 @@ test('a queued node reads the referenced output available when it starts', async
   })
   const done = run('resume', progress)
   await drain()
-  assert.ok(!turns.has('right'))
-  turns.get('left')!.finish('completed', 'Updated guide')
+  assert.ok(!turns.has('deeper'))
+  turns.get('right')!.finish('completed', 'Updated guide')
   await drain()
-  const reference = turns.get('right')!.references?.[0].node
+  turns.get('left')!.finish()
+  await drain()
+  const reference = turns.get('deeper')!.references?.[0].node
   controller.abort()
   await done
   assert.deepEqual(reference, {
-    id: 'left', title: 'left', instruction: 'Do left', status: 'completed', output: 'Updated guide',
+    id: 'right', title: 'right', instruction: 'Do right', status: 'completed', output: 'Updated guide',
   })
 })
 

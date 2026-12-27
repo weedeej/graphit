@@ -117,9 +117,9 @@ function project(t, tasks) {
   return { profile, folder, session, plan }
 }
 
-test('peer advice cannot grant scope and only confirmed developer steering adds live canvas access', async t => {
+test('peer advice cannot authorize edits, permissions or new tasks and only confirmed developer steering adds live canvas access', async t => {
   const { profile, folder, session, plan } = project(t, [
-    ['release', 'Release', 'Proofread', { instruction: 'Check links. Review spelling.', writeScope: [] }],
+    ['release', 'Release', 'Proofread', { instruction: 'Check links. Review spelling.' }],
     ['editor', 'Editor', 'Coordinate'], ['private', 'Private', 'Archive'],
   ])
   const read = canvasId => ({ tool: 'graphit_canvas_progress', arguments: { canvasId } })
@@ -136,11 +136,9 @@ test('peer advice cannot grant scope and only confirmed developer steering adds 
           independent: true, summary: 'Draft checked.', steps: ['Check links.', extra],
         } },
         network: { method: 'item/permissions/requestApproval', permissions: { network: { enabled: true } } },
-      } },
-      { name: 'Developer checks', before: reads, after: {
-        ...reads,
         edit: { method: 'item/fileChange/requestApproval', changes: [{ path: 'publish.js' }] },
       } },
+      { name: 'Developer checks', before: reads, after: reads },
     ] })
     await button('Run').click()
     await page.getByRole('log').getByText('Reading draft').waitFor()
@@ -166,6 +164,9 @@ test('peer advice cannot grant scope and only confirmed developer steering adds 
     const inspector = page.getByRole('complementary', { name: 'Node' })
     const approval = inspector.getByRole('form', { name: 'Allow additional permissions?' })
     await approval.getByRole('button', { name: 'Decline' }).click()
+    const edit = inspector.getByRole('form', { name: 'Allow file changes?' })
+    await edit.getByText(/publish\.js/).waitFor()
+    await edit.getByRole('button', { name: 'Decline' }).click()
     await page.getByRole('log').getByText('Peer checks').waitFor()
     const { tools, confirmed: peer } = replies('Peer checks')
     assert.ok(tools.includes('graphit_handoff'))
@@ -173,6 +174,7 @@ test('peer advice cannot grant scope and only confirmed developer steering adds 
     assert.equal(peer.private.success, false)
     assert.equal(peer.handoff.success, false)
     assert.deepEqual(peer.network.permissions, {})
+    assert.equal(peer.edit.decision, 'decline')
 
     const guidance = page.getByRole('textbox', { name: 'Message' })
     await guidance.fill('Review @ed')
@@ -185,12 +187,11 @@ test('peer advice cannot grant scope and only confirmed developer steering adds 
     assert.equal(confirmed.editor.success, true)
     assert.equal(JSON.parse(confirmed.editor.contentItems[0].text).nodes[0].output, 'Checked 1')
     assert.equal(confirmed.private.success, false)
-    assert.equal(confirmed.edit.decision, 'decline')
-    // Even if the provider declares success after the denied patch, the node fails.
+    // The agent can still finish the assigned review without editing.
     await t.waitFor(() => {
       const { progress } = JSON.parse(readFileSync(join(profile, 'canvases', 'release', 'canvas.json'), 'utf8'))
-      assert.equal(progress[0].status, 'failed')
-      assert.match(progress[0].output, /write scope.*publish\.js/)
+      assert.equal(progress[0].status, 'completed')
+      assert.equal(progress[0].output, 'Reviewed')
     })
   })
 })

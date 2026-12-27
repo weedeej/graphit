@@ -382,7 +382,7 @@ export function advanceRun(doc: CanvasDoc, docs: CanvasDoc[], nodeId: string, ev
   if (current.status === 'ready') {
     const task = run.graph.nodes.find(node => node.id === nodeId)!
     const key = referenceKey(task, doc, docs)
-    // An admitted task might have waited for another writer since begin().
+    // A reference may have changed while waiting for parents or a build.
     if (current.referenceKey && key !== current.referenceKey) {
       throw new Error('A referenced input changed before this task could resume.')
     }

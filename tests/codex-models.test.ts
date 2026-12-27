@@ -2,10 +2,14 @@
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { codexStatus, createChat, listModels, runNode } from '../src/codex'
-import { chooseModel } from '../src/model-preferences'
+import { LibraryStore } from '../src/library'
+import { chooseModel, supportedModelSettings } from '../src/model-preferences'
 import { runGraph, runTask } from '../src/runner'
 import type { ModelSettings, Progress, Step, UsageAttempt, UsageSnapshot } from '../src/shared'
 
@@ -374,6 +378,64 @@ test('nodes and their subagents use canvas Ultra, manual overrides and the agent
   ])
   assert.deepEqual(usage.filter(item => item.status === 'completed').map(item => item.model),
     ['base', 'manual', 'base', 'agent'])
+})
+
+test('approved agent tasks dispatch the saved default or canvas fallback while subagents follow each parent', async t => {
+  const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-dispatch-')))
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const store = new LibraryStore(profile, profile)
+  const { id, projectId } = store.canvas(store.data.activeId)
+  const canvas = { model: 'canvas', effort: 'medium' }
+  const agent = { model: 'agent', effort: 'high', serviceTier: 'priority' }
+  const override = { provider: 'graphit_local', model: 'override', effort: 'low' }
+  const quickChat = { model: 'chat', effort: 'high', cyberAccessProgram: 'standard' } as const
+  const models = ['base', 'worker', 'canvas', 'agent', 'override', 'chat'].map(id => ({
+    ...model, model: id, isDefault: id === 'base',
+    supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort })),
+  }))
+  const { threads, turns } = appServer(t, {
+    ...conflictingDefaults,
+    'thread/start': ({ modelProvider }) => ({ result: { thread: { id: 'root' }, cwd: profile, modelProvider } }),
+    'model/list': () => ({ result: { data: models, nextCursor: null } }),
+  })
+  const catalog = await listModels(profile)
+  for (const choice of [canvas, agent, quickChat]) {
+    assert.deepEqual(supportedModelSettings(choice, catalog), choice)
+  }
+  assert.deepEqual(supportedModelSettings(override, await listModels(profile, override.provider)), override)
+
+  const approved: Step = { id: 'review', title: 'Review', instruction: 'Review notes.', x: 0, y: 0, agentCreated: true }
+  const report = { ...approved, id: 'report', title: 'Report', instruction: 'Summarize.', y: 1, modelSettings: override }
+  store.edit(id, {
+    title: 'Checks', modelSettings: canvas, nodes: [approved, report],
+    edges: [{ source: 'review', target: 'report' }],
+  })
+  store.setModelPreference(projectId, 'quickChat', quickChat)
+  for (const preference of [agent, undefined]) {
+    store.setModelPreference(projectId, 'agentNode', preference)
+    const { plan } = store.dispatch(id, 'run')
+    const { graph, folder, dispatchId, agentNodeSettings } = store.canvas(id).run!
+    await runGraph(graph, folder, (event, attempt) => store.checkpoint(id, event, dispatchId, attempt), t.signal, respond, {
+      plan, modelPreferences: { agentNode: agentNodeSettings ?? undefined },
+      atomicCheckpoints: true, onUsage: attempt => store.usage(id, attempt, dispatchId),
+    })
+    store.interrupt(id, dispatchId)
+    assert.equal(store.canvas(id).run?.status, 'completed')
+  }
+  const chat = createChat(profile, t.signal, respond)
+  t.after(() => chat.close())
+  await chat.send('Review', { settings: store.project(projectId).modelPreferences?.quickChat })
+
+  const expected = [agent, override, canvas, override, quickChat]
+  assert.deepEqual(threads.map(thread => thread.config), expected.map(({ model, effort }) => subagentDefaults(model, effort)))
+  const local = [override.provider, override.model]
+  assert.deepEqual(threads.map(({ modelProvider, model }) => [modelProvider, model]), [
+    [undefined, undefined], local, [undefined, undefined], local, [undefined, undefined],
+  ])
+  assert.deepEqual(turns.map(({ threadId, outputSchema, input, ...settings }) => settings), [
+    { ...agent, serviceTierForTurn: 'priority' }, { model: 'override', effort: 'low' },
+    canvas, { model: 'override', effort: 'low' }, quickChat,
+  ])
 })
 
 test('fresh handoff threads and their usage keep the canvas model and Ultra reasoning', async t => {

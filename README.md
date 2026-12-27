@@ -22,16 +22,18 @@ Both choices keep the nodes and stop the pulse. Rejected nodes turn amber. Graph
 
 1. Click the **Start Node** on a fresh canvas and enter its instructions. To start elsewhere, select a task and choose **Set as Start Node**.
 2. Drag from a task's right port to empty space to create a connected task, or to the left port of an existing task. **Add node** creates a separate task.
-3. Click **Run**. Graphit follows arrows from Start. Tasks outside those paths stay idle. Each task receives its upstream results.
+3. Click **Run**. Graphit follows arrows from Start and automatically starts each approved task when its dependencies are ready. Tasks outside those paths stay idle.
 4. Open **Activity** for live Codex commentary and tool actions. Select a task to see its own activity and output. Respond in Graphit if Codex asks for approval or more information.
 
 To steer a running agent, type a message in Quick Chat or the running node’s inspector and press **Enter**. When a node receives guidance from you or another agent, Graphit saves the message and sender in the node’s log and the canvas **Activity** log. Quick Chat keeps guidance you send to its agent only until you close the chat.
 
-Tasks along a single path run in order. If **Plan** connects to both **Write code** and **Write docs**, the two branches can run together. If both connect to **Review**, it waits until both finish. A second arrow from **Plan** to **Write code** would duplicate an existing connection, so Graphit ignores it.
+Each task receives the final output of each direct parent once by default. Use **Context** to exclude a parent’s output or include an earlier ancestor’s output. Short and free-form instructions work without special wording or a handoff tool call.
+
+Tasks along a single path run in order. If **Plan** connects to both **Write code** and **Write docs**, the two branches can run together. If both connect to **Review**, it waits until both succeed and receives both results. A second arrow from **Plan** to **Write code** would duplicate an existing connection, so Graphit ignores it.
 
 Parallel branches can edit the same files. Each agent sees the other branches’ assignments and status. Before editing shared files, agents are asked to announce their plans in commentary, refresh peer progress with `graphit_parallel_tasks` and reread the files. The refresh includes the active handoff step, latest commentary and edits reported by Codex during this run. Connect tasks in sequence if one depends on the other's changes.
 
-Simple tasks and closely related work stay in one thread. When a short summary can prevent repeated exploration, Codex can hand off independent remaining steps quoted from your instructions. The original thread ends before Graphit starts each step in a fresh thread with the node's permissions, provider, model and reasoning settings. Inspect activity and results under the same node. The canvas and its connections stay unchanged.
+Within a node, simple tasks and closely related work stay in one thread. When a short summary can prevent repeated exploration, Codex can hand off independent remaining steps quoted from your instructions. The original thread ends before Graphit starts each step in a fresh thread with the node's permissions, provider, model and reasoning settings. Once all steps succeed, Graphit combines their results with the original thread’s output. Inspect activity and results under the same node. The canvas and its connections stay unchanged.
 
 Quick Chat uses the same handoff process in a temporary chat. After a handoff, your next message starts a fresh thread with the previous request, confirmed guidance and combined reply for context. Select any needed canvas references again.
 

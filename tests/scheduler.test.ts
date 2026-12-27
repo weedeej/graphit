@@ -184,7 +184,7 @@ function harness(t: TestContext, canvas = graph, options: {
         resolveProvider: options.resolveProvider, resultRevisions: options.resultRevisions,
         onUsage: event => usage.push(event), onActivity: event => activity.push(event),
         mentionContext: {
-          projectId: 'project', live: options.live ?? (() => ({})),
+          canvasId: 'canvas', projectId: 'project', live: options.live ?? (() => ({})),
           canvases: [{ id: 'canvas', projectId: 'project', graph: canvas, activity: [], progress }],
         },
       })
@@ -671,6 +671,45 @@ test('a rejected Start Node does not silently promote another task', () => {
   assert.deepEqual(runOrder({ ...reviewed, startId: 'right' }).map(node => node.id), ['right', 'join'])
 })
 
+test('short, free-form and multi-sentence tasks pass results through a split and join without tool calls', async t => {
+  const canvas = structuredClone(graph)
+  const [, start, left, right, deeper] = canvas.nodes
+  start.instruction = 'Scan'
+  left.instruction = 'docs + setup notes — anything missing?'
+  right.instruction = 'Check the imports. List the public exports.'
+  right.title = deeper.title = 'Review'
+  const { turns, history, run } = harness(t, canvas)
+  const done = run()
+  await drain()
+  const inventory = 'Changed files\n- README.md\n- src/index.ts'
+  turns.get('start')!.comment('Looking for changes')
+  turns.get('start')!.finish('completed', inventory)
+  await drain()
+  for (const branch of [left, right]) {
+    const turn = turns.get(branch.id)!
+    assert.equal(turn.currentNode.instruction, branch.instruction)
+    assert.deepEqual(turn.upstream, [{ id: 'start', title: 'start', direct: true, output: inventory }])
+    assert.doesNotMatch(turn.input.join('\n'), /Looking for changes/)
+  }
+  turns.get('left')!.finish('completed', 'Installation is undocumented')
+  await drain()
+  assert.deepEqual(turns.get('deeper')!.upstream, [
+    { id: 'left', title: 'left', direct: true, output: 'Installation is undocumented' },
+  ])
+  assert.equal(turns.has('join'), false)
+  turns.get('deeper')!.finish('completed', 'Added the install command')
+  turns.get('right')!.finish('completed', 'Exports include "parse"')
+  await drain()
+  const join = turns.get('join')!
+  assert.deepEqual(join.upstream, [
+    { id: 'right', title: 'Review', direct: true, output: 'Exports include "parse"' },
+    { id: 'deeper', title: 'Review', direct: true, output: 'Added the install command' },
+  ])
+  join.finish()
+  await done
+  assert.deepEqual(history.map(turn => turn.currentNode.id).sort(), ['deeper', 'join', 'left', 'right', 'start'])
+})
+
 test('only reachable tasks run, split peers see each other and the join waits for both branches', async t => {
   const { turns, run } = harness(t)
   const done = run()
@@ -1063,8 +1102,30 @@ test('Stop interrupts every in-flight sibling and prevents descendants starting'
   assert.deepEqual(new Set(events.filter(e => e.status === 'stopped').map(e => e.nodeId)), new Set(['left', 'right']))
 })
 
+test('Resume reruns a parent missing its output and stale descendants while reusing the completed sibling', async t => {
+  const saved = structuredClone(checkpoints)
+  delete saved.find(event => event.nodeId === 'left')!.output
+  const { run, turns, history } = harness(t)
+  const done = run('resume', saved)
+  await drain()
+  assert.deepEqual([...turns.keys()], ['left'])
+  const left = turns.get('left')!
+  assert.deepEqual(left.upstream.map(parent => parent.output), ['Saved start'])
+  left.finish('completed', 'Recovered left')
+  await drain()
+  const deeper = turns.get('deeper')!
+  assert.deepEqual(deeper.upstream.map(parent => parent.output), ['Recovered left'])
+  deeper.finish('completed', 'Updated findings')
+  await drain()
+  const join = turns.get('join')!
+  assert.deepEqual(join.upstream.map(parent => parent.output), ['Saved right', 'Updated findings'])
+  join.finish()
+  await done
+  assert.deepEqual(history.map(turn => turn.currentNode.id), ['left', 'deeper', 'join'])
+})
+
 test('individual retry runs just the selected task and Resume uses only fresh or unaffected checkpoints', async t => {
-  const { run, turns, events } = harness(t)
+  const { run, turns, history, events } = harness(t)
   const retry = { retry: 'left' }
   const kept = progressForRun(graph, checkpoints, retry)
   assert.deepEqual(kept.map(e => e.nodeId), ['start', 'right'])
@@ -1081,6 +1142,7 @@ test('individual retry runs just the selected task and Resume uses only fresh or
   assert.deepEqual(turns.get('deeper')!.graphPosition, {
     startId: 'start', parents: ['left'], siblings: [], children: ['join'],
   })
+  assert.deepEqual(turns.get('deeper')!.upstream.map(parent => parent.output), ['Result left'])
   turns.get('deeper')!.finish()
   await drain()
   assert.deepEqual(turns.get('join')!.upstream.map(e => e.output),
@@ -1094,6 +1156,7 @@ test('individual retry runs just the selected task and Resume uses only fresh or
   turns.get('join')!.finish()
   await resumed
   assert.deepEqual([...turns.keys()], ['deeper', 'join'])
+  assert.deepEqual(history.map(turn => turn.currentNode.id), ['left', 'deeper', 'join'])
   assert.throws(() => progressForRun(graph, checkpoints, { retry: 'outside' }))
   assert.throws(() => progressForRun(graph, checkpoints.slice(1), retry))
 })

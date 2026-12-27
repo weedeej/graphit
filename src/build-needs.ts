@@ -68,8 +68,9 @@ export class BuildNeeds {
   private generation = 0
 
   constructor(
-    graph: Graph, pending: Step[], private readonly completed: ReadonlySet<string>, private readonly signal: AbortSignal,
-    private readonly backend?: BuildBackend, private readonly publish?: (decisions: BuildDecision[]) => void,
+    graph: Graph, pending: Step[], private readonly completed: Pick<ReadonlySet<string>, 'has'>,
+    private readonly signal: AbortSignal, private readonly backend?: BuildBackend,
+    private readonly publish?: (decisions: BuildDecision[]) => void,
   ) {
     checkChildNeeds(graph)
     this.requests = pending.flatMap(({ id }) => reviewedChildNeeds(graph, id).map(need => ({ childId: id, need })))

@@ -173,6 +173,10 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
   return progress.filter(event => valid.has(event.nodeId))
 }
 
+export function completedOutput(event?: Progress) {
+  if (event?.status === 'completed' && event.output?.trim()) return event.output
+}
+
 export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode, continuingRetry = false) {
   if (hasPending(graph)) throw new Error('Review all pending nodes before running this canvas.')
   const plan = reachable(graph)
@@ -186,18 +190,22 @@ export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode, co
   }
   const retry = typeof mode === 'object' ? mode.retry : undefined
   const previous = new Map(progress.map(event => [event.nodeId, event]))
-  const completed = new Set<string>()
+  const outputs = new Map<string, string>()
   const retained: Progress[] = []
   const pending: Step[] = []
   for (const node of plan.order) {
-    const event = previous.get(node.id)
-    const ready = [...plan.parents.get(node.id)!].every(parent => completed.has(parent))
+    // A completion without its result cannot satisfy a dependency or
+    // preserve any descendants that used that result.
+    const saved = previous.get(node.id)
+    const output = completedOutput(saved)
+    const event = saved?.status === 'completed' && !output ? undefined : saved
+    const ready = [...plan.parents.get(node.id)!].every(parent => outputs.has(parent))
     if (node.id === retry && (!event || !ready)) {
       throw new Error('Retry requires a previous attempt and completed upstream tasks.')
     }
-    if (mode !== 'run' && node.id !== retry && event && ready && (retry !== undefined || event.status === 'completed')) {
+    if (mode !== 'run' && node.id !== retry && event && ready && (retry !== undefined || output)) {
       retained.push(event)
-      if (event.status === 'completed') completed.add(node.id)
+      if (output) outputs.set(node.id, output)
     } else if (retry === undefined || node.id === retry) {
       if (!node.instruction.trim()) {
         throw new Error('Add instructions to ' + (node.title.trim() || 'the untitled node') + ' before running.')
@@ -211,7 +219,7 @@ export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode, co
     }
   }
   if (retry !== undefined && !pending.length) throw new Error('Choose a reachable task to retry.')
-  return { ...plan, retained, pending }
+  return { ...plan, retained, pending, outputs }
 }
 
 export function progressForRun(graph: Graph, progress: Progress[], mode: RunMode): Progress[] {

@@ -39,6 +39,7 @@ type Turn = {
   currentNode: Pick<Step, 'id' | 'title' | 'instruction'>
   graphPosition: { parents: string[] }
   upstream: { id: string; direct: boolean; output: string }[]
+  references?: { id: string; mention?: string; node?: { id: string; output?: string }; progress?: Progress[] }[]
   step?: { focus: string }
   call: (tool: string, args: object) => Promise<{ success: boolean }>
   finish: () => void
@@ -97,7 +98,7 @@ function harness(t: TestContext, docs: CanvasDoc[] = [], pins: ProjectPin[] = []
       async () => assert.fail('Unexpected Codex request'), {
         mode: progress ? 'resume' : 'run', progress,
         mentionContext: {
-          projectId: project.id, canvases: docs,
+          canvasId: 'canvas', projectId: project.id, canvases: docs,
           live: (nodeId, mentions) => ({
             call: live.forMentions(project.id, mentions, { canvasId: 'canvas', nodeId }),
             projectPins: () => pinsFor(project, 'canvas', nodeId),
@@ -238,10 +239,13 @@ test('a peer assignment cannot share its canvas access or authorize a handoff', 
   const { run, turns, live } = harness(t, [source])
   const target = { canvasId: source.id, nodeId: 'unrelated' }
   live.register(target.canvasId, target.nodeId, async () => {})
-  const done = run(graph, [{ nodeId: 'start', status: 'completed' }])
+  const done = run(graph, [{ nodeId: 'start', status: 'completed', output: 'Report ready for review' }])
   await drain()
   const reviewer = turns.find(turn => turn.currentNode.id === review.id)!
   const editor = turns.find(turn => turn.currentNode.id === edit.id)!
+  for (const turn of [reviewer, editor]) {
+    assert.deepEqual(turn.upstream.map(parent => parent.output), ['Report ready for review'])
+  }
   assert.ok((await reviewer.call('graphit_canvas_progress', target)).success)
   assert.match(editor.text, /Review @Notes\. Publish the report\./)
   assert.doesNotMatch(editor.text, /Draft findings|Unrelated findings|private-key|private-title/)
@@ -253,6 +257,41 @@ test('a peer assignment cannot share its canvas access or authorize a handoff', 
   })).success, false)
   reviewer.finish()
   editor.finish()
+  await done
+})
+
+test('a join receives a mentioned parent output once while retaining other explicit context', async t => {
+  const review = node('review', 'Review @draft')
+  review.mentions = { instruction: [{ id: 'canvas', nodeId: 'draft', start: 7, end: review.instruction.length }] }
+  review.context = {
+    excludedParents: ['edit'],
+    references: [{ id: 'canvas' }, { id: 'notes', nodeId: 'draft' }],
+  }
+  const graph = {
+    title: 'Report', nodes: [node('draft'), node('edit'), review],
+    edges: [
+      { source: 'draft', target: 'edit' }, { source: 'draft', target: 'review' }, { source: 'edit', target: 'review' },
+    ],
+  }
+  const progress: Progress[] = [
+    { nodeId: 'draft', status: 'completed', output: 'Local draft findings' },
+    { nodeId: 'edit', status: 'completed', output: 'Local edits' },
+  ]
+  const current = { id: 'canvas', projectId: 'project', graph, progress, activity: [] }
+  const { run, turns } = harness(t, [current, notes()])
+  const done = run(graph, progress)
+  await drain()
+  const [turn] = turns
+  assert.equal(turn.currentNode.id, review.id)
+  assert.deepEqual(turn.upstream, [{ id: 'draft', title: 'draft', direct: true, output: 'Local draft findings' }])
+  assert.equal(turn.text.match(/Local draft findings/g)?.length, 1)
+  const [mention, snapshot, other] = turn.references!
+  assert.equal(mention.mention, '@draft')
+  assert.equal(mention.node?.id, 'draft')
+  assert.deepEqual(snapshot.progress?.find(event => event.nodeId === 'edit'), progress[1])
+  assert.equal(other.id, 'notes')
+  assert.equal(other.node?.output, 'Draft findings')
+  turn.finish()
   await done
 })
 

@@ -416,7 +416,7 @@ function startDesktop(build?: DesktopBuild) {
     let failure: string | undefined
     try {
       const mentionContext = {
-        projectId, canvases: store.data.canvases,
+        projectId, canvasId, canvases: store.data.canvases,
         live: (nodeId: string, mentions: Mention[]) => liveTurn(projectId, { canvasId, nodeId }, mentions),
       }
       await runGraph(graph, folder, emit, controller.signal, respond, {

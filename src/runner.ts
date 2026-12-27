@@ -1,12 +1,12 @@
 import { relative } from 'node:path'
 import { agentBuildDecisions } from './agent-build-decisions'
 import { BuildNeeds, type BuildBackend, type BuildDecision } from './build-needs'
-import { stepReferences } from './canvas-mentions'
+import { stepReferences, type ResolvedReference } from './canvas-mentions'
 import type { Live } from './codex'
 import { redact } from './codex-activity'
 import type { CodexResponder } from './codex-request'
 import { nodeReferences, sendsOutput } from './node-context'
-import { prepareRun, upstreamOf } from './plan'
+import { completedOutput, prepareRun, upstreamOf } from './plan'
 import { looksSensitive } from './project-pins'
 import { boundProvider, type ResolveProvider } from './providers'
 import type { Activity, CanvasDoc, Graph, Mention, Progress, RunMode, Step, UsageAttempt, WorkHandoff } from './shared'
@@ -31,7 +31,12 @@ type Options = TaskCheckout & {
   // Deliver terminal usage with its progress event so both can be committed together.
   atomicCheckpoints?: boolean
   onActivity?: (event: Activity) => void
-  mentionContext?: { projectId: string; canvases: CanvasDoc[]; live: (nodeId: string, mentions: Mention[]) => Live }
+  mentionContext?: {
+    projectId: string
+    canvasId: string
+    canvases: CanvasDoc[]
+    live: (nodeId: string, mentions: Mention[]) => Live
+  }
 }
 
 export async function runGraph(
@@ -57,24 +62,27 @@ export async function runGraph(
   // Resume retries a failed desktop replacement before any more workers
   // or dependency builds can run in this process.
   if (restart?.current()?.appRestarts?.some(record => record.state === 'pending')) return
-  const completed = new Set<string>()
+  const { tasks, order, parents, pending, retained, outputs } = prepareRun(graph, progress, mode, continuingRetry)
   function checkpoint(event: Progress, attempt?: UsageAttempt) {
-    results.set(event.nodeId, event)
-    if (event.status === 'completed') completed.add(event.nodeId)
     if (atomicCheckpoints) emit(event, attempt)
     else {
       if (attempt) onUsage?.(attempt)
       emit(event)
     }
+    // Only a successful checkpoint can release a child. Retained and live
+    // results share the same output map for readiness and prompt delivery.
+    results.set(event.nodeId, event)
+    const output = completedOutput(event)
+    if (!output) return
+    outputs.set(event.nodeId, output)
     // Only final success can stop admission. A handed-off task must finish
     // all its own steps. Its peers can pause at their next saved handoff.
-    if (event.status === 'completed' && restart?.current()?.appRestarts?.some(record =>
+    if (restart?.current()?.appRestarts?.some(record =>
       record.state === 'pending' && record.nodeId === event.nodeId)) {
       drain.abort(drainingForRestart)
     }
   }
 
-  const { tasks, order, parents, pending, retained } = prepareRun(graph, progress, mode, continuingRetry)
   const userNodes = tasks.map(({ id, title }) => {
     const inputs = parents.get(id)
     return { id, title: peerText(title), parents: inputs ? [...inputs] : null }
@@ -82,7 +90,6 @@ export async function runGraph(
   const results = new Map<string, Progress>()
   const resumable = new Map<string, WorkHandoff>()
   for (const event of retained) {
-    if (event.status === 'completed') completed.add(event.nodeId)
     const continuing = mode === 'resume' || (continuingRetry && typeof mode === 'object' && mode.retry === event.nodeId)
     if (continuing && event.handoff && event.status !== 'completed') resumable.set(event.nodeId, event.handoff)
     else results.set(event.nodeId, event)
@@ -93,7 +100,7 @@ export async function runGraph(
     onBuildDecisions?.(next)
   }
   const needs = pending.some(node => node.needs?.length)
-    ? new BuildNeeds(graph, pending, completed, AbortSignal.any([signal, fatal.signal]), buildBackend, publishBuildDecisions)
+    ? new BuildNeeds(graph, pending, outputs, AbortSignal.any([signal, fatal.signal]), buildBackend, publishBuildDecisions)
     : undefined
   const ancestors = upstreamOf(order, parents)
 
@@ -124,7 +131,7 @@ export async function runGraph(
     const upstream = ancestors.get(nodeId)!
     const inputs = parents.get(nodeId)!
     if (signal.aborted || dispatch.signal.aborted) return
-    if ([...inputs].some(id => !completed.has(id))) return
+    if ([...inputs].some(id => !outputs.has(id))) return
     if (needs && node.needs?.length && (!(await needs.ready(nodeId)) || signal.aborted || dispatch.signal.aborted)) return
     const admitRuntime = needs && node.needs?.some(need => need.kind === 'runtime') ? () => needs.admit(nodeId) : undefined
     const otherUserNodes = userNodes.filter(step => step.id !== nodeId)
@@ -134,8 +141,21 @@ export async function runGraph(
       if (other.parents?.some(parent => inputs.has(parent))) siblings.push(other.id)
       if (other.parents?.includes(nodeId)) children.push(other.id)
     }
-    function handoff({ id, title }: Step) {
-      return { id, title, direct: inputs.has(id), output: results.get(id)!.output }
+    function included(id: string) {
+      return upstream.has(id) && sendsOutput(node.context, id, inputs.has(id))
+    }
+    function upstreamResult({ id, title }: Step) {
+      return { id, title, direct: inputs.has(id), output: outputs.get(id)! }
+    }
+    // Keep reference metadata, but send selected outputs only in upstream.
+    // Fresh steps have no upstream list and still need their full node references.
+    function promptReference(ref: ResolvedReference) {
+      if (ref.id !== mentionContext?.canvasId) return ref
+      if ('node' in ref) {
+        return included(ref.node.id) ? { ...ref, node: { ...ref.node, output: undefined } } : ref
+      }
+      const progress = ref.progress.map(item => included(item.nodeId) ? { ...item, output: undefined } : item)
+      return { ...ref, progress }
     }
     const graphPosition = { startId: order[0].id, parents: [...inputs], siblings, children }
     const resultEvidence = node.context?.excludeEvidence ? undefined : node.resultEvidence
@@ -152,17 +172,17 @@ export async function runGraph(
     const prompt = () => JSON.stringify({
       graph: graph.title,
       currentNode: { id: nodeId, title: node.title, instruction: node.instruction },
-      resultEvidence, graphPosition, references,
+      resultEvidence, graphPosition, references: references?.map(promptReference),
       buildDecisions: live.buildDecisions?.(),
       otherUserNodes,
       parallelTasks: parallelTasks(),
-      upstream: order.filter(({ id }) => upstream.has(id) && sendsOutput(node.context, id, inputs.has(id))).map(handoff),
+      upstream: order.filter(({ id }) => included(id)).map(upstreamResult),
     })
     function ancestorOutput(id: string) {
-      if (!upstream.has(id) || results.get(id)?.status !== 'completed') {
+      if (!upstream.has(id) || !outputs.has(id)) {
         throw new Error('Only completed ancestors of this task are available.')
       }
-      return handoff(order.find(step => step.id === id)!)
+      return upstreamResult(order.find(step => step.id === id)!)
     }
     if (upstream.size > inputs.size) live.ancestorOutput = ancestorOutput
     const resume = resumable.get(nodeId)
@@ -203,7 +223,7 @@ export async function runGraph(
     })
   }
 
-  // A failed task settles its job without joining the completed set. Each
+  // A failed task settles its job without publishing an output. Each
   // child checks all its parents, so only dependent paths stay blocked.
   try {
     if (needs) await needs.start()

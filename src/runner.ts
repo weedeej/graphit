@@ -5,11 +5,14 @@ import { stepReferences, type ResolvedReference } from './canvas-mentions'
 import type { Live } from './codex'
 import { redact } from './codex-activity'
 import type { CodexResponder } from './codex-request'
+import { resolveModelSettings } from './model-preferences'
 import { nodeReferences, sendsOutput } from './node-context'
 import { completedOutput, prepareRun, upstreamOf } from './plan'
 import { looksSensitive } from './project-pins'
 import { boundProvider, type ResolveProvider } from './providers'
-import type { Activity, CanvasDoc, Graph, Mention, Progress, RunMode, Step, UsageAttempt, WorkHandoff } from './shared'
+import type {
+  Activity, CanvasDoc, Graph, Mention, ModelPreferences, Progress, RunMode, Step, UsageAttempt, WorkHandoff,
+} from './shared'
 import { runTask, type TaskCheckout } from './task-runner'
 
 export { runTask }
@@ -22,6 +25,7 @@ function peerText(text: string) {
 type Options = TaskCheckout & {
   buildBackend?: BuildBackend
   onBuildDecisions?: (decisions: BuildDecision[]) => void
+  modelPreferences?: ModelPreferences
   resolveProvider?: ResolveProvider
   mode?: RunMode
   progress?: Progress[]
@@ -44,7 +48,7 @@ export async function runGraph(
   signal: AbortSignal,
   respond: CodexResponder,
   {
-    mode = 'run', progress = [], onUsage, atomicCheckpoints, onActivity, mentionContext, resolveProvider,
+    mode = 'run', progress = [], onUsage, atomicCheckpoints, onActivity, mentionContext, modelPreferences, resolveProvider,
     resultRevisions, verifyExperiment, buildBackend, onBuildDecisions,
   }: Options = {},
 ): Promise<void> {
@@ -168,6 +172,7 @@ export async function runGraph(
     const resume = resumable.get(nodeId)
     await runTask({
       node, workspace, prompt, signal, respond, live, onUsage, resume,
+      settings: resolveModelSettings({ kind: 'node', graph, node, preferences: modelPreferences }),
       admitRuntime, resultRevisions, verifyExperiment,
       onActivity(activity, source) {
         if (source === 'codex' && peers.length) {

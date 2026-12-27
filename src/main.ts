@@ -412,7 +412,7 @@ function startDesktop() {
     // Bind the run to the saved project, never to whichever tab is currently visible.
     store.edit(canvasId, graph)
     const progress = store.begin(canvasId, mode)
-    const { dispatchId, folder } = canvas.run!
+    const { dispatchId, folder, graph: runGraphSnapshot } = canvas.run!
     const controller = new AbortController()
     const run: ActiveRun = { controller, dispatchId, stopping: false }
     runs.set(canvasId, run)
@@ -451,8 +451,9 @@ function startDesktop() {
         projectId, canvasId, canvases: store.data.canvases,
         live: (nodeId: string, mentions: Mention[]) => liveTurn(projectId, { canvasId, nodeId }, mentions),
       }
-      await runGraph(graph, folder, emit, controller.signal, respond, {
+      await runGraph(runGraphSnapshot, folder, emit, controller.signal, respond, {
         mode, progress, onUsage, onActivity, mentionContext, resolveProvider: providers.resolve,
+        modelPreferences: store.project(projectId).modelPreferences,
         buildBackend: desktopBuilds(folder, GRAPHIT_SOURCE_ROOT, userData),
         onBuildDecisions(decisions) {
           if (!active()) return

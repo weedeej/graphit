@@ -16,6 +16,7 @@ export type TaskCheckout = {
 
 type Task = TaskCheckout & {
   node: Step
+  settings?: ModelSettings
   workspace: string
   prompt: string | (() => string)
   signal: AbortSignal
@@ -93,11 +94,16 @@ export async function runTask(task: Task): Promise<Progress> {
   }
 }
 
-async function executeTask({
-  node, workspace, prompt, signal, respond, live = {}, resolveProvider, onActivity, onUsage, checkpoint,
-  resume, chat: openChat, stepContext, dispatch, resultRevisions, verifyExperiment, admitRuntime,
-}: Task, worktree: ReturnType<typeof worktreeBoundary> | undefined, runtime?: NodeRuntime): Promise<Progress> {
-  const { id: nodeId, title, instruction, modelSettings: settings } = node
+async function executeTask(
+  task: Task, worktree: ReturnType<typeof worktreeBoundary> | undefined, runtime?: NodeRuntime,
+): Promise<Progress> {
+  const {
+    node, workspace, prompt, signal, respond, live = {}, resolveProvider, onActivity, onUsage, checkpoint,
+    resume, chat: openChat, stepContext, dispatch, resultRevisions, verifyExperiment, admitRuntime,
+  } = task
+  const { id: nodeId, title, instruction } = node
+  // Graph resolution can explicitly select Codex defaults. Quick Chat supplies its choice on the node.
+  const settings = 'settings' in task ? task.settings : node.modelSettings
   // Pin the admitted worker for this node, including every fresh handoff thread.
   const run = runtime ? runtime.runNode.bind(runtime) : runNode
   const readPins = live.projectPins

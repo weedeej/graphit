@@ -5,9 +5,9 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { codexStatus, createChat, listModels, runNode } from '../src/codex'
-import { resolveModelSettings } from '../src/model-preferences'
+import { chooseModel } from '../src/model-preferences'
 import { runGraph, runTask } from '../src/runner'
-import type { ModelSettings, Progress, UsageSnapshot } from '../src/shared'
+import type { ModelSettings, Progress, Step, UsageAttempt, UsageSnapshot } from '../src/shared'
 
 const cwd = process.cwd()
 const respond = async () => assert.fail('Unexpected Codex request')
@@ -44,7 +44,7 @@ function appServer(t: TestContext, replies: Record<string, (params: Params) => o
     const send = (packet: object) => stdout.write(JSON.stringify(packet) + '\n')
     stdin.on('data', chunk => {
       const { id, method, params } = JSON.parse(chunk.toString())
-      if (id === undefined) return
+      if (id === undefined || !method) return
       if (method === 'thread/start') threads.push(params)
       if (method === 'turn/start') turns.push(params)
       if (replies[method]) return send({ id, ...replies[method](params) })
@@ -306,15 +306,67 @@ test('node settings reach Codex without changing the permission policy or the ne
 })
 
 test('a node inheriting Ultra from its canvas sends Ultra even when the folder defaults to Low', async t => {
-  const { turns } = appServer(t)
-  const node = { id: 'check', title: 'Review', instruction: 'Inspect notes.', x: 0, y: 0 }
+  const { threads, turns } = appServer(t)
+  const node: Step = { id: 'check', title: 'Review', instruction: 'Inspect notes.', x: 0, y: 0 }
   const modelSettings = { ...selected, model: 'base', effort: 'ultra' }
-  const graph = { title: 'Checks', nodes: [node], edges: [], modelSettings }
-  const settings = resolveModelSettings({ kind: 'node', graph, node })
-  await runNode(cwd, node.instruction, t.signal, respond, { settings })
+  const manual = chooseModel(node, { model: 'manual', effort: 'high' })
+  const agentNode = { provider: 'graphit_local', model: 'agent', effort: 'medium' }
+  const usage: UsageAttempt[] = []
+  const tasks: Step[] = [node, manual, chooseModel(manual), { ...node, agentCreated: true }]
+  for (const task of tasks) {
+    const graph = { title: 'Checks', nodes: [task], edges: [], modelSettings }
+    await runGraph(graph, cwd, () => {}, t.signal, respond, {
+      modelPreferences: { agentNode }, onUsage: attempt => usage.push(attempt),
+    })
+  }
+  const ultra = { model: 'base', effort: 'ultra', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue' }
   assert.deepEqual(turns.map(({ threadId, outputSchema, input, ...choice }) => choice), [
-    { model: 'base', effort: 'ultra', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue' },
+    ultra, { model: 'manual', effort: 'high' }, ultra, { model: 'agent', effort: 'medium' },
   ])
+  assert.deepEqual(threads.map(({ modelProvider, model }) => [modelProvider, model]), [
+    [undefined, undefined], [undefined, undefined], [undefined, undefined], ['graphit_local', 'agent'],
+  ])
+  assert.deepEqual(usage.filter(item => item.status === 'completed').map(item => item.model),
+    ['base', 'manual', 'base', 'agent'])
+})
+
+test('fresh handoff threads and their usage keep the canvas model and Ultra reasoning', async t => {
+  const steps = ['Review the guide.', 'Check the script.']
+  const { threads, turns } = appServer(t, {}, (send, n) => {
+    const ids = { threadId: String(n), turnId: 'turn' }
+    if (n === 1) {
+      send({ method: 'turn/started', params: { ...ids, turn: { id: ids.turnId } } })
+      send({ id: 'split', method: 'item/tool/call', params: {
+        ...ids, callId: 'split', tool: 'graphit_handoff', arguments: { independent: true, summary: 'Files located.', steps },
+      } })
+    }
+    send({ method: 'thread/tokenUsage/updated', params: { ...ids, tokenUsage: { total: { inputTokens: n } } } })
+    const text = JSON.stringify({ status: 'completed', output: 'Done', additions: [] })
+    send({ method: 'item/completed', params: { ...ids, item: { type: 'agentMessage', text } } })
+    send({ method: 'turn/completed', params: { ...ids, turn: { status: 'completed' } } })
+  })
+  const node = { id: 'check', title: 'Review', instruction: steps.join('\n'), x: 0, y: 0 }
+  const modelSettings = { ...selected, provider: 'graphit_local', effort: 'ultra' }
+  const usage: UsageAttempt[] = []
+  await runGraph({ title: 'Checks', nodes: [node], edges: [], modelSettings }, cwd, () => {}, t.signal, respond,
+    { onUsage: attempt => usage.push(attempt) })
+
+  assert.deepEqual(turns.map(turn => turn.threadId), ['1', '2', '3'])
+  for (const thread of threads) {
+    assert.equal(thread.modelProvider, 'graphit_local')
+    assert.equal(thread.model, 'other')
+  }
+  for (const { threadId, input, outputSchema, ...choice } of turns) {
+    assert.deepEqual(choice, {
+      model: 'other', effort: 'ultra', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue',
+    })
+  }
+  for (const attempt of usage) {
+    assert.equal(attempt.model, 'other')
+    assert.equal(attempt.provider, 'graphit_local')
+  }
+  assert.deepEqual(usage.filter(item => item.status === 'completed').map(item => [item.stepIndex, item.inputTokens]),
+    [[undefined, 1], [0, 2], [1, 3]])
 })
 
 test('changing a task title or instruction leaves the configured model and reasoning in effect', async t => {

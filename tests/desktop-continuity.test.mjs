@@ -201,6 +201,25 @@ function catalog(folder, config, models) {
   writeFileSync(join(folder, 'catalog.json'), JSON.stringify({ config, models }))
 }
 
+test('a background canvas uses its own project’s agent model and falls back to its saved model on retry', async t => {
+  const { id, project, invoke, saved, other } = await fixture(t)
+  const task = graph('task')
+  task.nodes[0].agentCreated = true
+  await invoke('save', { ...task, modelSettings: { model: 'base' } }, id)
+  await invoke('set-model-preference', project, 'lastCanvas')
+  await invoke('set-model-preference', project, 'agentNode', { model: 'agent' })
+  mkdirSync(other)
+  const opened = await invoke('choose-workspace')
+  await invoke('set-model-preference', opened.project.id, 'agentNode', { model: 'other' })
+
+  await invoke('run', saved(id).graph, id, 'run')
+  await invoke('set-model-preference', project, 'agentNode')
+  await invoke('run', saved(id).graph, id, { retry: 'task' })
+  assert.deepEqual(saved(id).usageAttempts.map(({ status, model }) => [status, model]), [
+    ['completed', 'agent'], ['completed', 'base'],
+  ])
+})
+
 test('a new canvas checks the destination Codex provider, model and options before reusing a saved choice', async t => {
   const { id, project, invoke, saved, workspace, other } = await fixture(t)
   const settings = { model: 'base', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'standard' }

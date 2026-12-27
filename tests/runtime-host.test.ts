@@ -1,5 +1,6 @@
 // node_modules/.bin/esbuild tests/runtime-host.test.ts --bundle --platform=node --external:esbuild | node
 import assert from 'node:assert/strict'
+import childProcess from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,7 +9,9 @@ import test, { type TestContext } from 'node:test'
 import { BroadcastChannel } from 'node:worker_threads'
 import { buildSync } from 'esbuild'
 import type { Steer } from '../src/live-canvases'
+import { runGraph } from '../src/runner'
 import { startRuntime } from '../src/runtime-host'
+import type { Graph, Progress, UsageAttempt } from '../src/shared'
 import { worktreeBoundary } from '../src/worktree-boundary'
 
 // Only the worker sees the override. Node runs the disposable workspace's app-server.
@@ -39,9 +42,12 @@ function appServer() {
     const { id, method, params, result, error } = JSON.parse(line)
     if (id === undefined) return
     if (method === 'thread/start') {
-      const { model = 'base', modelProvider } = params
+      const { model, modelProvider } = params
+      output.thread = { model, modelProvider, baseUrl: params.config?.model_providers?.[modelProvider]?.base_url }
       output.tools = params.dynamicTools?.map((tool: { name: string }) => tool.name)
-      return send({ id, result: { thread: { id: scope.threadId }, cwd: process.cwd(), model, modelProvider } })
+      return send({ id, result: {
+        thread: { id: scope.threadId }, cwd: process.cwd(), model: model ?? 'base', modelProvider, reasoningEffort: 'low',
+      } })
     }
     if (method === 'turn/start') {
       const text = params.input[0].text
@@ -59,8 +65,11 @@ function appServer() {
         return send({ id: 'edit', method: 'applyPatchApproval', params: { ...scope, fileChanges } })
       }
       output.task = text
-      if (text === 'check settings') {
-        output.settings = { model: params.model, effort: params.effort }
+      const instruction = text.startsWith('{') ? JSON.parse(text).currentNode?.instruction : text
+      if (instruction === 'check settings') {
+        const { model, effort, serviceTierForTurn, cyberAccessProgram } = params
+        output.settings = { model, effort, serviceTierForTurn, cyberAccessProgram }
+        event('thread/tokenUsage/updated', { tokenUsage: { total: { inputTokens: 9 } } })
         return finish()
       }
       if (text === 'retry' || text === 'check tools') return finish()
@@ -170,6 +179,55 @@ test('a replacement runtime forwards the selected model and leaves unspecified r
   for (const settings of [{}, { model: 'other' }, { model: 'other', effort: 'high' }]) {
     const result = await runtime.runNode(cwd, 'check settings', t.signal, unscoped, { settings })
     assert.deepEqual(JSON.parse(result.output).settings, settings)
+  }
+})
+
+test('a worker uses inherited agent node settings for Codex and usage', async t => {
+  const { cwd, runtime } = await setup(t)
+  t.mock.method(childProcess, 'spawn', () => assert.fail('Expected the worker to start Codex'))
+  const provider = 'graphit_' + randomUUID()
+  const baseUrl = 'https://mock.invalid'
+  const capability = 'graphit_canvas_progress'
+  const target = { target: 'desktop', inputKey: 'current', packaged: false }
+  const verified = { ...target, path: 'interim/desktop', capabilities: [capability] }
+  const graph: Graph = {
+    title: 'Review', modelSettings: { model: 'canvas', effort: 'low' },
+    nodes: [
+      { id: 'edit', title: 'Edit', instruction: 'Edit', x: 0, y: 0 },
+      { id: 'check', title: 'Check', instruction: 'check settings', x: 0, y: 0, agentCreated: true,
+        needs: [{ kind: 'runtime', target: capability, producerIds: ['edit'], reason: 'Read canvas progress.' }] },
+    ],
+    edges: [{ source: 'edit', target: 'check' }],
+  }
+  const events: Progress[] = []
+  const usage: UsageAttempt[] = []
+  await runGraph(graph, cwd, event => events.push(event), t.signal, unscoped, {
+    mode: 'resume', progress: [{ nodeId: 'edit', status: 'completed', output: 'Edited' }],
+    modelPreferences: {
+      agentNode: { provider, model: 'selected', effort: 'ultra', serviceTier: 'priority', cyberAccessProgram: 'daybreakBlue' },
+    },
+    resolveProvider: () => ({ name: 'Mock', baseUrl, model: 'provider-default' }),
+    onUsage: attempt => usage.push(attempt),
+    buildBackend: {
+      loaded: () => false,
+      inspect: async () => ({ target, verified }),
+      build: async () => assert.fail('The replacement is already verified'),
+      restart: async () => runtime,
+    },
+  })
+  const result = events.at(-1)
+  assert.equal(result?.status, 'completed', result?.output)
+  const { thread, settings } = JSON.parse(result.output!)
+  assert.deepEqual(thread, { model: 'selected', modelProvider: provider, baseUrl })
+  assert.deepEqual(settings, {
+    model: 'selected', effort: 'ultra', serviceTierForTurn: 'priority', cyberAccessProgram: 'daybreakBlue',
+  })
+  assert.equal(usage[0]?.status, 'running')
+  assert.equal(usage.at(-1)?.status, 'completed')
+  assert.equal(usage.at(-1)?.inputTokens, 9)
+  for (const attempt of usage) {
+    assert.equal(attempt.model, 'selected')
+    assert.equal(attempt.provider, provider)
   }
 })
 

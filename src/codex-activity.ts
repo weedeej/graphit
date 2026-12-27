@@ -1,29 +1,36 @@
 import { randomUUID } from 'node:crypto'
 import { basename, isAbsolute, parse, resolve, sep } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { subagents, type Agent, type AgentEvent, type AgentNames, type AgentThread } from './codex-subagents'
 import { fileEvidence, type GitEvidence } from './git-evidence'
+import { looksSensitive } from './project-pins'
 import type { Activity, ChatProgress } from './shared'
 
 type Entry = Omit<Activity, 'nodeId'>
 type Change = { path: string; diff?: string; kind?: { type: string; move_path?: string | null; movePath?: string | null } }
-type Item = {
+type Item = AgentEvent & {
   id: string
-  type: string
   text?: string
   phase?: string | null
   moderation?: { moderated?: boolean; display?: { mode: string } | null } | null
-  status?: string
   command?: string
   commandActions?: { type: string; path?: string }[]
   exitCode?: number | null
   changes?: Change[]
   action?: { type: string }
-  tool?: string
   server?: string
   namespace?: string
 }
-type Notification = { item?: Item; itemId?: string; delta?: string; changes?: Change[]; turn?: { items?: Item[] } }
-type Source = { cwd?: string; workerTurn?: string }
+type Notification = {
+  thread?: AgentThread
+  threadId?: string
+  item?: Item
+  itemId?: string
+  delta?: string
+  changes?: Change[]
+  turn?: { items?: Item[]; status?: string; rootTurnId?: string }
+}
+type Source = { cwd?: string; workerTurn?: string; rootThread?: string; rootTurn?: string }
 
 function visibleMessage(item: Item) {
   const display = item.moderation?.display
@@ -65,6 +72,15 @@ function fileEdits(changes?: Change[]) {
   }).join(', ') || 'Edit files'
 }
 
+function agentEdit(changes: Change[]) {
+  for (const change of changes) {
+    if (typeof change?.path !== 'string' || /[\p{Cc}\p{Cf}]/u.test(change.path)) continue
+    const name = basename(change.path)
+    if (!name.trim() || name === '.' || name === '..' || looksSensitive(name) || redact(name) !== name) continue
+    return fileEdits([change]) + (changes.length > 1 ? '…' : '')
+  }
+}
+
 function editPath(file: unknown, cwd?: string) {
   if (typeof file !== 'string' || !file || file.includes('\0')) return
   // Never resolve against Graphit's process directory or a drive's implicit cwd.
@@ -79,7 +95,6 @@ function toolName(item: Item) {
     case 'fileChange': return fileEdits(item.changes)
     case 'mcpToolCall':
     case 'dynamicToolCall': return [item.server ?? item.namespace, item.tool].filter(Boolean).join(' · ')
-    case 'collabAgentToolCall': return item.tool?.replace(/[A-Z]/g, c => ' ' + c.toLowerCase()).replace(/^./, c => c.toUpperCase())
     case 'webSearch':
       if (item.action?.type === 'openPage') return 'Open web page'
       return item.action?.type === 'findInPage' ? 'Find on page' : 'Search the web'
@@ -89,11 +104,29 @@ function toolName(item: Item) {
   }
 }
 
+function entryId(id: string, worker?: string) {
+  return worker ? worker + ':' + id : id
+}
+
+// Show the latest complete thought. Stop at the first structured block,
+// even if a closing fence hasn't arrived yet.
+function agentNote(text: string, done: boolean) {
+  const [prose] = text.split(/```|~~~|\{|^[ \t]*(?:\[|<|::|>)/m, 1)
+  const visible = redact(prose)
+  if (looksSensitive(visible)) return
+  const notes = visible.split(/\r?\n|(?<=[.!?])\s+|(?<=[。！？])/)
+  if (!done && !/[.!?。！？]\s*$/.test(prose)) notes.pop()
+  return notes.findLast(note => note.trim() && note.trim() !== '[redacted]')?.trim().replace(/\s+/g, ' ')
+}
+
 // Each notification replaces the row with the same item ID. Never stream unclassified
 // agent text: the node's structured final result uses the same delta event as commentary.
-export function activityFeed(emit: (event: Entry) => void) {
+export function activityFeed(emit: (event: Entry) => void, names: AgentNames = new Map()) {
   const commentary = new Map<string, string>()
   const latest = new Map<string, Entry>()
+  const workers = subagents(publish, names)
+  const hidden = new Set<string>()
+  const reported = new Set<string>()
 
   function publish(event: Entry) {
     const previous = latest.get(event.id)
@@ -102,12 +135,19 @@ export function activityFeed(emit: (event: Entry) => void) {
     emit(event)
   }
 
-  function message(id: string, text: string) {
-    if (!text.trim() || text.trimStart().startsWith('{')) return
+  function message(id: string, text: string, agent?: Agent, done = false) {
+    if (typeof text !== 'string' || !text.trim() || text.trimStart().startsWith('{')) return
+    if (agent) {
+      const note = agentNote(text, done)
+      if (!note || (agent.notes.has(note) && agent.notes.get(note) !== id)) return
+      agent.notes.set(note, id)
+      publish({ id, kind: 'commentary', text: 'Subagent ' + agent.name + ' · ' + note })
+      return
+    }
     publish({ id, kind: 'commentary', text: redact(text) })
   }
 
-  function completedEdit(item: Item, source?: Source) {
+  function completedEdit(item: Item, source?: Source, agent?: Agent) {
     if (item?.type !== 'fileChange' || typeof item.id !== 'string' || !item.id || item.status !== 'completed' ||
         (item.exitCode != null && item.exitCode !== 0) || !Array.isArray(item.changes)) return
     const paths = new Set<string>()
@@ -122,42 +162,74 @@ export function activityFeed(emit: (event: Entry) => void) {
         for (const proof of fileEvidence(path, change.kind?.type, change.diff)) gitEvidence.push(proof)
       }
     }
-    if (!paths.size) return
-    const id = source?.workerTurn ? source.workerTurn + ':' + item.id : item.id
-    publish({ id, kind: 'tool', text: fileEdits(item.changes), status: 'completed', editedPaths: [...paths],
+    // Spawn events can identify the worker without reporting its cwd. A file
+    // name is still useful, but a relative path cannot authorize Git review.
+    const summary = agent && agentEdit(item.changes)
+    if (!paths.size && !summary) return
+    const id = entryId(item.id, source?.workerTurn)
+    const text = agent ? 'Subagent ' + agent.name + ' · ' + (summary ?? 'Edit files') : fileEdits(item.changes)
+    publish({ id, kind: 'tool', text, status: 'completed', ...(paths.size > 0 && { editedPaths: [...paths] }),
       ...(gitEvidence.length > 0 && { gitEvidence }) })
     return true
   }
 
   return (method: string, params: Notification, source?: Source) => {
     const { item, itemId, delta, changes } = params
-    // A turn summary can be the only report of an edit. Only confirmed edits
-    // from workers belong in the parent feed, never worker messages or proposals.
+    if (method === 'thread/started' && params.thread && source?.rootThread) {
+      workers.thread(params.thread, source.rootThread)
+      return
+    }
+    const worker = source?.workerTurn
+    if (worker && params.threadId && names.get(params.threadId) === null) return
+    const linked = !!source?.rootTurn && params.turn?.rootTurnId === source.rootTurn
+    const agent = worker && params.threadId
+      ? workers.worker(params.threadId, linked, method === 'turn/started') : undefined
+    if (agent && method === 'turn/started') workers.update(agent, 'started')
+    // A summary may be the only report of an edit or a lifecycle change.
     if (method === 'turn/completed') {
-      if (Array.isArray(params.turn?.items)) for (const entry of params.turn.items) completedEdit(entry, source)
+      if (Array.isArray(params.turn?.items)) for (const entry of params.turn.items) {
+        if (completedEdit(entry, source, agent) || !entry?.id || (worker && !agent)) continue
+        const id = entryId(entry.id, worker)
+        if (!reported.has(id)) workers.observe(entry, id, params.threadId, source?.rootThread)
+      }
+      if (agent) workers.update(agent, params.turn?.status)
       return
     }
     const done = method === 'item/completed'
-    if (done && item && completedEdit(item, source)) return
-    if (source?.workerTurn) return
-    if (method === 'item/agentMessage/delta' && itemId && delta && commentary.has(itemId)) {
-      const text = commentary.get(itemId)! + delta
-      commentary.set(itemId, text)
-      message(itemId, text)
+    if (done && item && completedEdit(item, source, agent)) return
+    if (worker && !agent) return
+    const localId = item?.id ?? itemId
+    if (!localId) return
+    const id = entryId(localId, worker)
+    if (method === 'item/agentMessage/delta' && itemId && delta && commentary.has(id)) {
+      const text = commentary.get(id)! + delta
+      commentary.set(id, text)
+      message(id, text, agent)
     }
-    if (method === 'item/fileChange/patchUpdated' && itemId && changes) {
+    if (!worker && method === 'item/fileChange/patchUpdated' && itemId && changes) {
       publish({ id: itemId, kind: 'tool', text: fileEdits(changes), status: 'running' })
     }
     if ((!done && method !== 'item/started') || !item?.id) return
-    const { id } = item
+    if (item.type === 'collabAgentToolCall' || item.type === 'subAgentActivity') {
+      if (done) reported.add(id)
+      workers.observe(item, id, params.threadId, source?.rootThread)
+      return
+    }
     if (item.type === 'agentMessage') {
       const text = item.text || commentary.get(id) || ''
       if (done) commentary.delete(id)
+      if (agent && !visibleMessage(item)) {
+        hidden.add(id)
+        commentary.delete(id)
+        if (latest.has(id)) publish({ id, kind: 'commentary', text: '' })
+      }
+      if (hidden.has(id)) return
       if (item.phase !== 'commentary' || !visibleMessage(item)) return
       if (!done) commentary.set(id, text)
-      message(id, text)
+      message(id, text, agent, done)
       return
     }
+    if (worker) return
     const text = toolName(item)
     if (!text) return
     const failed = ['failed', 'declined', 'interrupted'].includes(item.status ?? '') || !!item.exitCode
@@ -167,12 +239,12 @@ export function activityFeed(emit: (event: Entry) => void) {
 
 // A chat turn also has a provisional reply. Only the completed message supplies
 // the authoritative text, including for older providers that omit the phase.
-export function chatFeed(emit?: (event: ChatProgress) => void) {
+export function chatFeed(emit?: (event: ChatProgress) => void, names?: AgentNames) {
   const shownCommentary = new Set<string>()
   const activity = emit && activityFeed(event => {
     if (event.kind === 'commentary') shownCommentary.add(event.id)
     emit(event)
-  })
+  }, names)
   const hidden = new Set<string>()
   let reply: { id: string; text: string } | undefined
 

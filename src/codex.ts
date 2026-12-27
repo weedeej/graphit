@@ -7,6 +7,7 @@ import { version } from '../package.json'
 import type { AgentBuildDecision } from './agent-build-decisions'
 import { activityFeed, chatFeed, redact } from './codex-activity'
 import type { CodexResponder } from './codex-request'
+import type { AgentNames } from './codex-subagents'
 import { canvasTools, type CanvasCall, type Steer } from './live-canvases'
 import { PatchScope } from './patch-scope'
 import type { ProjectPin } from './project-pins'
@@ -404,7 +405,8 @@ export async function runNode(
 ): Promise<Result> {
   const session = openSession({ cwd, signal, respond, kind: 'node' })
   try {
-    return parseResult(await session.send(prompt, { ...turn, notify: onActivity && activityFeed(onActivity) }))
+    const notify = onActivity && activityFeed(event => onActivity({ ...event, text: session.withoutCredentials(event.text) }))
+    return parseResult(await session.send(prompt, { ...turn, notify }))
   } finally {
     session.close()
   }
@@ -418,6 +420,7 @@ export function createChat(
   { onProgress, resolveProvider, history }: ChatOptions = {},
 ) {
   const exchanges: ChatExchange[] = []
+  const agentNames: AgentNames = new Map()
   const open = () => openSession({ cwd, signal, respond, kind: 'chat', history: history ?? (() => exchanges) })
   let session = open()
   const withoutCredentials = (text: string) => session.withoutCredentials(text)
@@ -429,13 +432,14 @@ export function createChat(
     close: () => session.close(),
     async send(message: string, turn: TurnOptions = {}) {
       const options = { ...turn, resolveProvider: turn.resolveProvider ?? resolveProvider,
-        notify: chatFeed(onProgress && progress) }
+        notify: chatFeed(onProgress && progress, agentNames) }
       let reply: string
       try {
         reply = await session.send(message, options)
       } catch (error) {
         if (!(error instanceof ProviderChanged)) throw error
         session.close()
+        agentNames.clear()
         session = open()
         reply = await session.send(message, options)
       }
@@ -780,40 +784,40 @@ function openSession({ cwd, signal, respond, kind, history }: {
         }
         continue
       }
-      if (method === 'thread/started' && params?.thread?.id && typeof params.thread.cwd === 'string') {
-        workerFolders.set(params.thread.id, params.thread.cwd)
+      if (method === 'thread/started' && params?.thread?.id) {
+        if (typeof params.thread.cwd === 'string') workerFolders.set(params.thread.id, params.thread.cwd)
+        if (threadId) turn?.notify?.(method, params, { rootThread: threadId })
+        continue
       }
+      const key = turnId && JSON.stringify([params?.threadId, turnId])
+      if (key && retired.has(key)) continue
+      if (turn?.id && params?.threadId === threadId && turnId && turnId !== turn.id) continue
       // Check worker patches before retiring their turn, even without an activity feed.
       if (turn && threadId && params && (params.item?.type === 'fileChange' ||
           method === 'item/fileChange/patchUpdated' || method === 'turn/completed')) {
-        const key = turnId && JSON.stringify([params.threadId, turnId])
-        const current = params.threadId === threadId && turn.id
-          ? !turnId || turnId === turn.id : !key || !retired.has(key)
-        if (current) {
-          if (key) requestTurns.add(key)
-          patches.observe(method, params)
-          if (params.threadId && params.threadId !== threadId && key &&
-              (method === 'turn/completed' || method === 'item/completed')) {
-            turn.notify?.(method, params, { cwd: workerFolders.get(params.threadId), workerTurn: key })
-          }
-        }
+        if (key) requestTurns.add(key)
+        patches.observe(method, params)
       }
-      if (params?.threadId !== threadId && (method === 'turn/started' || method === 'turn/completed')) {
-        const key = turnId && JSON.stringify([params.threadId, turnId])
-        if (method === 'turn/started') {
-          if (turn && key) requestTurns.add(key)
-          continue
+      if (params?.threadId !== threadId) {
+        const root = params?.turn?.rootTurnId
+        if (key && root && turn?.id && root !== turn.id) retired.add(key)
+        if (turn && threadId && params?.threadId && key && !retired.has(key) &&
+            (method === 'turn/started' || method === 'turn/completed' || method === 'item/started' ||
+              method === 'item/completed' || method === 'item/agentMessage/delta')) {
+          requestTurns.add(key)
+          turn.notify?.(method, params, { cwd: workerFolders.get(params.threadId), workerTurn: key,
+            rootThread: threadId, rootTurn: turn.id })
         }
-        if (key && retired.has(key)) continue
+        if (method !== 'turn/completed') continue
         if (key) retired.add(key)
         for (const request of pending.values()) {
           if (request.threadId === params.threadId && (!request.turnId || !turnId || request.turnId === turnId)) {
             request.controller.abort()
           }
         }
+        continue
       }
-      if (!turn || !threadId || params?.threadId !== threadId) continue
-      if (turn.id && turnId && turnId !== turn.id) continue
+      if (!turn || !threadId) continue
       if (method === 'turn/started') identifyTurn(turnId, params.turn?.status)
       if (method === 'model/rerouted' && typeof params.toModel === 'string') {
         turn.usage?.reroute(params.toModel)
@@ -822,7 +826,7 @@ function openSession({ cwd, signal, respond, kind, history }: {
         turn.usage?.update(params.tokenUsage?.total)
         continue
       }
-      const answer = turn.notify?.(method, params, { cwd: initial.cwd })
+      const answer = turn.notify?.(method, params, { cwd: initial.cwd, rootThread: threadId })
       if (typeof answer === 'string') turn.answer = answer
       if (kind === 'node' && method === 'item/completed' &&
           params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {

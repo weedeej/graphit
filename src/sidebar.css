@@ -1,6 +1,7 @@
 .sidebar {
   flex: none;
   width: var(--sidebar-width);
+  overflow: clip;
   padding-inline: 18px;
   background: var(--midnight, #191a30);
 }
@@ -60,10 +61,12 @@
 .sidebar .project-list {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden auto;
+  overscroll-behavior-y: contain;
   margin-inline: -18px;
   padding: 0 18px 16px;
 }
+.sidebar .project-list:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .sidebar .project-group + .project-group { margin-top: 11px; }
 .sidebar .project-group.completed { border-top: 1px solid var(--line); margin-top: 13px; padding-top: 12px; }
 .sidebar .project-row {
@@ -221,11 +224,10 @@
 .sidebar .sidebar-footer {
   display: flex;
   flex-direction: column;
-  max-height: 50vh;
+  flex: none;
   border-top: 1px solid var(--line);
   padding: 10px 0 13px;
 }
-.sidebar .chat-entry { overflow-y: auto; }
 .workbench .sidebar .sidebar-footer button {
   flex: none;
   width: 100%;

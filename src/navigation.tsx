@@ -378,6 +378,35 @@ function CanvasProgress({ doc, prompts, trigger, select }: CanvasProgressProps) 
   )
 }
 
+// Each chat also has a launcher in its project row. Keep only whole shortcuts in
+// the fixed footer, prioritizing the current chat and those waiting for input.
+function useChatShortcuts({ list, expandedId }: SidebarProps['chats'], visible: boolean) {
+  const projects = useRef<HTMLDivElement>(null)
+  const entries = useRef<HTMLDivElement>(null)
+  const [capacity, setCapacity] = useState(1)
+  const [focusedId, setFocusedId] = useState<string>()
+  useLayoutEffect(() => {
+    const region = projects.current
+    const container = entries.current
+    if (!visible || !region || !container) return
+    const update = () => {
+      const height = container.querySelector('button')?.offsetHeight
+      // Share the room left after the fixed controls, returning any spare space to the list.
+      const available = region.clientHeight + container.clientHeight
+      if (height) setCapacity(Math.max(1, Math.floor(available / 2 / height)))
+    }
+    const observer = new ResizeObserver(update)
+    observer.observe(region)
+    observer.observe(container)
+    update()
+    return () => observer.disconnect()
+  }, [list.length, visible])
+
+  const priority = (chat: Chat) => chat.id === expandedId ? 0 : chat.id === focusedId ? 1 : chat.needsInput ? 2 : 3
+  const shown = new Set(list.toSorted((a, b) => priority(a) - priority(b)).slice(0, capacity))
+  return { projects, entries, list: list.filter(chat => shown.has(chat)), setFocusedId }
+}
+
 export function Sidebar({ workspace, visible, toggle, activate, choose, chats, hideOverlay }: SidebarProps) {
   const { documents, projects, activeId, choosing, prompts } = workspace
   const [collapsed, setCollapsed] = useState(new Set<string>())
@@ -387,6 +416,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
   const { openSettings, dialog } = useSettings(workspace)
   const [now, setNow] = useState(() => new Date())
   const chatEntry = useRef<HTMLButtonElement>(null)
+  const shortcuts = useChatShortcuts(chats, visible)
   useEffect(() => {
     if (!visible) return
     const refresh = () => setNow(new Date())
@@ -394,10 +424,6 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
     const timer = window.setInterval(refresh, minute)
     return () => window.clearInterval(timer)
   }, [visible])
-
-  useLayoutEffect(() => {
-    if (visible) chatEntry.current?.scrollIntoView({ block: 'nearest' })
-  }, [chats.expandedId, visible])
 
   const projectId = documents.find(doc => doc.id === activeId && !doc.completed)?.projectId
   useEffect(() => {
@@ -422,6 +448,9 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
     const description = [pending && 'Pending', question && waitingLabel, time?.description].filter(Boolean).join(', ')
     return (
       <div key={doc.id} role="group" aria-label={name}
+        onFocus={event => {
+          if (event.target.matches(':focus-visible')) event.currentTarget.scrollIntoView({ block: 'nearest' })
+        }}
         className={'canvas-entry' + (active ? ' active' : '') + (doc.completed ? ' completed' : '')}>
         <button className="canvas-link" title={folder ? name + '\n' + folder : name} aria-label={name}
           aria-current={active ? 'page' : undefined}
@@ -455,7 +484,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
         <button className="new-project" onClick={() => choose()} disabled={choosing}>
           <FolderPlus /> New Project
         </button>
-        <div className="project-list">
+        <div className="project-list" role="region" aria-label="Projects and Completed" tabIndex={0} ref={shortcuts.projects}>
           {projects.map(project => {
             const { id, folder } = project
             const label = projectName(project)
@@ -516,12 +545,13 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
         {menu}
         <footer className="sidebar-footer">
           {chats.list.length > 0 && (
-            <div className="chat-entry">
-              {chats.list.map(({ id, project, needsInput: waiting }) => {
+            <div className="chat-entry" ref={shortcuts.entries}>
+              {shortcuts.list.map(({ id, project, needsInput: waiting }) => {
                 const expanded = id === chats.expandedId
                 const label = projectName(project)
                 return (
                   <button key={id} ref={expanded ? chatEntry : undefined} title={project.folder} aria-label={'Chat for ' + label}
+                    onFocus={() => shortcuts.setFocusedId(id)} onBlur={() => shortcuts.setFocusedId(undefined)}
                     aria-expanded={expanded} aria-controls={'quick-chat-' + id}
                     aria-description={waiting ? waitingLabel : undefined}
                     onClick={() => chats.expand(expanded ? undefined : id)}>

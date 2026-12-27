@@ -50,7 +50,7 @@ test('Quick Chat keeps each restart choice on reconnect without rewriting the us
       const projectId = (await graphit.load()).projects[0].id
       const reply = restartApp === undefined
         ? await graphit.sendChat('chat', projectId, message)
-        : await graphit.sendChat('chat', projectId, message, undefined, [], undefined, undefined, undefined, restartApp)
+        : await graphit.sendChat('chat', projectId, message, undefined, [], undefined, restartApp)
       const { submitted } = (await graphit.connect()).live.chats[0]
       return { input: JSON.parse(reply), submitted }
     }, { message, restartApp })

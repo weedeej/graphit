@@ -16,7 +16,7 @@ import { cardActivity } from './card-activity'
 import { CodexPromptForm, promptInput } from './codex-dialog'
 import { projectName, Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
-import { progressAfterEdit, restoreCheckpointModels, runOrder, startNodeId } from './plan'
+import { progressAfterEdit, runOrder, startNodeId } from './plan'
 import { SelectionSteering } from './selection-steering'
 import {
   canvasName, example, hasPending, type Graph, type Progress, type Project, type RunMode, type Step,
@@ -189,7 +189,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
     if (!next || locked) return
     lastField.current = undefined
     select(null)
-    changeGraph(doc, restoreCheckpointModels(graph, next, progress), {
+    changeGraph(doc, next, {
       past: back ? past.slice(0, -1) : [...past, graph],
       future: back ? [...future, graph] : future.slice(0, -1),
     })

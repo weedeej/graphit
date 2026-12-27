@@ -5,7 +5,6 @@ import { stepReferences } from './canvas-mentions'
 import type { Live } from './codex'
 import { redact } from './codex-activity'
 import type { CodexResponder } from './codex-request'
-import type { TaskPreference } from './model-preferences'
 import { nodeReferences, sendsOutput } from './node-context'
 import { prepareRun, upstreamOf } from './plan'
 import { looksSensitive } from './project-pins'
@@ -28,7 +27,6 @@ type Options = TaskCheckout & {
   continuingRetry?: boolean
   appRestart?: AppRestartHost
   progress?: Progress[]
-  preferences?: TaskPreference[]
   onUsage?: (event: UsageAttempt) => void
   // Deliver terminal usage with its progress event so both can be committed together.
   atomicCheckpoints?: boolean
@@ -43,7 +41,7 @@ export async function runGraph(
   signal: AbortSignal,
   respond: CodexResponder,
   {
-    mode = 'run', progress = [], onUsage, atomicCheckpoints, onActivity, mentionContext, resolveProvider, preferences,
+    mode = 'run', progress = [], onUsage, atomicCheckpoints, onActivity, mentionContext, resolveProvider,
     resultRevisions, verifyExperiment, buildBackend, onBuildDecisions, appRestart, continuingRetry,
   }: Options = {},
 ): Promise<void> {
@@ -169,7 +167,7 @@ export async function runGraph(
     if (upstream.size > inputs.size) live.ancestorOutput = ancestorOutput
     const resume = resumable.get(nodeId)
     await runTask({
-      node, workspace, prompt, signal, respond, live, onUsage, preferences, resume,
+      node, workspace, prompt, signal, respond, live, onUsage, resume,
       admitRuntime, appRestart: restart,
       resultRevisions, verifyExperiment,
       onActivity(activity, source) {

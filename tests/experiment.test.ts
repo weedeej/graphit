@@ -83,7 +83,7 @@ test('a branch uses one settled Quick Chat reply and excludes edits outside the 
   const activity = [{ id: 'edit', kind: 'tool' as const, status: 'completed' as const,
     text: 'Edited file', editedPaths: [join(other, 'file')] }]
   const transcript: LiveChat = {
-    id: chatId, projectId, manual: true, turns: [
+    id: chatId, projectId, turns: [
       { text: 'Earlier', activity, reply: output, status: 'completed' },
       { text: 'Review', activity: [], reply: output, status: 'error', resultRevisions: [{ root, head }],
         usageAttempts: [{ nodeId: chatId, attemptId: 'review', status: 'failed' }] },
@@ -103,7 +103,7 @@ test('a branch uses one settled Quick Chat reply and excludes edits outside the 
   assert.deepEqual(project.experiment.origin, origin)
   chats.delete(chatId)
   assert.throws(() => branch(origin), /changed/)
-  chats.set('experiment', { transcript: { id: 'experiment', projectId: project.id, manual: true,
+  chats.set('experiment', { transcript: { id: 'experiment', projectId: project.id,
     turns: [{ text: 'Compare', activity, reply: output, status: 'completed' }] } })
   const nested = await branch({ chatId: 'experiment', projectId: project.id, turn: 1 }).bases()
   assert.deepEqual(nested.map(base => base.repo.root), [project.folder])

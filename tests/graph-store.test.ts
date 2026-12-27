@@ -91,6 +91,26 @@ test('a failed snapshot leaves the saved canvas intact', (t) => {
   assert.deepEqual(loadGraph(profile), saved)
 })
 
+test('importing a saved graph restores the original model without changing providers', t => {
+  const profile = mkdtempSync('.graphit-test-')
+  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const expected = structuredClone(example)
+  const [inherited, chosen, , codex] = expected.nodes
+  inherited.modelSettings = inherited.inheritedModelSettings = {
+    model: 'configured', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'daybreakBlue',
+  }
+  chosen.modelSettings = { provider: 'private', model: 'selected' }
+  codex.modelSettings = { effort: 'low' }
+  const graph = structuredClone(expected)
+  graph.nodes[0].modelSettings = { model: 'routed' }
+  graph.nodes[1].inheritedModelSettings = { provider: 'other', model: 'different' }
+  graph.nodes[2].modelSettings = { model: 'routed' }
+  graph.nodes[2].inheritedModelSettings = null
+  graph.nodes[3].inheritedModelSettings = chosen.modelSettings
+  writeFileSync(join(profile, 'graph.json'), JSON.stringify(graph))
+  assert.deepEqual(loadGraph(profile), expected)
+})
+
 test('model settings persist per node and invalid overrides leave the saved graph intact', t => {
   const profile = mkdtempSync('.graphit-test-')
   t.after(() => rmSync(profile, { recursive: true, force: true }))

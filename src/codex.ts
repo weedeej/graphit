@@ -381,7 +381,6 @@ type OnUsage = (usage: UsageSnapshot) => void
 
 type TurnOptions = {
   settings?: ModelSettings
-  fallbackEffort?: string
   live?: Live
   onUsage?: OnUsage
 }
@@ -591,8 +590,7 @@ function openSession({ cwd, signal, respond, kind, resolveProvider }: {
     if (!turn) return
     const { settings, input } = turn
     // Model and effort persist on the thread. Restore them when an override is removed.
-    const override = turn.fallbackEffort && settings.model !== initial.model ? turn.fallbackEffort : settings.effort
-    const effort = override ?? (previous.effort ? initial.reasoningEffort : undefined)
+    const effort = settings.effort ?? (previous.effort ? initial.reasoningEffort : undefined)
     if (effort === null && !effortPage) {
       // A null initial effort inherits the model default. Sending null won't clear a sticky effort.
       effortPage = modelPages(server, initial.modelProvider, true)
@@ -632,7 +630,7 @@ function openSession({ cwd, signal, respond, kind, resolveProvider }: {
       input: input.map(text => ({ type: 'text', text, text_elements: [] })),
       outputSchema: kind === 'node' ? outputSchema : undefined,
     })
-    previous = { ...settings, effort: override }
+    previous = { ...settings }
   }
 
   // Keep reading between chat messages so withdrawals and server exits are handled while idle.

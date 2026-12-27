@@ -24,8 +24,6 @@ export type LiveChat = {
   turns: ChatTurn[]
   submitted?: { draft: Draft; context?: ContextLinks; restartApp?: boolean }
   settings?: ModelSettings
-  defaults?: ModelSettings
-  manual: boolean
 }
 
 export type DesktopSession = Library & {

@@ -70,9 +70,10 @@ for (const scenario of ['manual', 'both', 'prompt', 'steering', 'missing bridge'
     store.interrupt(id)
     const original = structuredClone(store.canvas(id))
     const checked = source === 'manual' || source === 'both'
+    Object.assign(original.run!, { preferences: [{ text: 'guide', settings: { model: 'routed' } }] })
     for (const graph of [original.graph, original.run!.graph]) {
       const task = graph.nodes.find(node => node.id === request.nodeId)!
-      Object.assign(task, { writeScope: 'legacy' })
+      Object.assign(task, { writeScope: 'legacy', modelSettings: { model: 'routed' }, inheritedModelSettings: null })
       if (!checked) delete task.restartApp
       if (source === 'prompt' || source === 'both') task.instruction = 'Restart Graphit.'
     }
@@ -105,7 +106,39 @@ for (const scenario of ['manual', 'both', 'prompt', 'steering', 'missing bridge'
     assert.deepEqual(restored.takeAppRestart(token, desktop).map(doc => doc.id), checked ? [id] : [])
     assert.deepEqual(open().takeAppRestart(token, desktop), [])
     assert.deepEqual(restored.canvas(id).progress, [files, review])
-    assert.doesNotMatch(JSON.stringify(restored.canvas(id)), /restartSteering/)
+    assert.doesNotMatch(JSON.stringify(restored.canvas(id)), /restartSteering|routed/)
+  })
+}
+
+for (const changed of [false, true]) {
+  test('a signed restart with old rules ' + (changed ? 'rejects modified data' : 'resumes with original settings'), t => {
+    const { store, id, open, profile } = setup(t)
+    const request = begin(store, id)
+    finish(store, request)
+    const canvas = store.canvas(id)
+    const original = { model: 'chosen', effort: 'high' }
+    const rule = { text: 'guide', settings: { model: 'routed' } }
+    Object.assign(canvas.run!, { preferences: [rule] })
+    for (const graph of [canvas.graph, canvas.run!.graph]) {
+      const task = graph.nodes.find(node => node.id === 'structure')!
+      task.modelSettings = rule.settings
+      task.inheritedModelSettings = original
+    }
+    const token = prepare(store, request)
+    if (changed) {
+      // A change to even a discarded field must still invalidate the signature.
+      rule.text = 'changed'
+      writeFileSync(join(profile, 'canvases', id, 'canvas.json'), JSON.stringify(canvas))
+    }
+    const restored = open()
+    assert.deepEqual(restored.takeAppRestart(token, desktop).map(doc => doc.id), changed ? [] : [id])
+    const recovered = open().canvas(id)
+    assert.equal(recovered.run?.appRestarts?.[0].state, changed ? 'failed' : 'consumed')
+    assert.deepEqual(recovered.progress, [files, review])
+    for (const graph of [recovered.graph, recovered.run!.graph]) {
+      assert.deepEqual(graph.nodes.find(node => node.id === 'structure')?.modelSettings, original)
+    }
+    assert.equal('preferences' in recovered.run!, false)
   })
 }
 

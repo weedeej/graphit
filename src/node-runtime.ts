@@ -4,7 +4,7 @@ import { canvasTools, type Steer } from './live-canvases'
 import capabilities from './runtime-capabilities.json'
 import { Calls, Gate, message, type Hooks, type Job, type Probe, type ToWorker } from './runtime-channel'
 
-async function run({ port, gate, cwd, prompt, settings, fallbackEffort, options, hooks, canCall }: Job) {
+async function run({ port, gate, cwd, prompt, settings, options, hooks, canCall }: Job) {
   const calls = new Calls(port)
   const controller = new AbortController()
   let steer: Steer | undefined
@@ -48,7 +48,7 @@ async function run({ port, gate, cwd, prompt, settings, fallbackEffort, options,
     const result = await runNode(cwd, prompt, controller.signal,
       (method, params, signal) => calls.request({ type: 'respond', method, params }, signal),
       {
-        onActivity, settings, fallbackEffort, resolveProvider, onUsage,
+        onActivity, settings, resolveProvider, onUsage,
         live: {
           ...options, ...checks,
           call: canCall ? (tool, args) => calls.request({ type: 'call', tool, args }) : undefined,

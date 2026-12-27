@@ -11,8 +11,7 @@ import type { BuildBackend } from '../src/build-needs'
 import type { ChildNeed } from '../src/child-needs'
 import type { Live } from '../src/codex'
 import type { CodexResponder } from '../src/codex-request'
-import { dispatchModel, type TaskPreference } from '../src/model-preferences'
-import { progressAfterEdit, progressForRun, restoreCheckpointModels, runOrder, runPath, startNodeId } from '../src/plan'
+import { progressAfterEdit, progressForRun, runOrder, runPath, startNodeId } from '../src/plan'
 import { pinsFor, type ProjectPin } from '../src/project-pins'
 import type { ResolveProvider } from '../src/providers'
 import type { ResultEvidence } from '../src/result-evidence'
@@ -56,6 +55,7 @@ const change = (path: string, move_path?: string) => ({ path, kind: { type: 'upd
 type Turn = Prompt & {
   input: string[]
   model?: string
+  effort?: string
   tools: string[]
   finish: (status?: string, output?: string) => void
   lookup: (nodeId: string) => Promise<ToolReply>
@@ -72,7 +72,6 @@ type Turn = Prompt & {
 function harness(t: TestContext, canvas = graph, options: {
   buildBackend?: BuildBackend
   checkpoint?: (event: Progress, attempt?: UsageAttempt) => void
-  preferences?: TaskPreference[]
   resolveProvider?: ResolveProvider
   live?: (nodeId: string) => Live
   respond?: CodexResponder
@@ -126,7 +125,7 @@ function harness(t: TestContext, canvas = graph, options: {
         return request('item/tool/call', { tool, arguments: args }) as Promise<ToolReply>
       }
       const turn: Turn = {
-        ...prompt, model: params.model, tools,
+        ...prompt, model: params.model, effort: params.effort, tools,
         input: params.input.map(({ text }: { text: string }) => text),
         lookup(nodeId) {
           assert.ok(tools.includes('graphit_ancestor_output'))
@@ -180,7 +179,7 @@ function harness(t: TestContext, canvas = graph, options: {
     runGraph(canvas, process.cwd(), options.checkpoint ?? (event => events.push(event)), signal,
       options.respond ?? (async () => assert.fail('Unexpected Codex request')), {
         mode, progress, atomicCheckpoints: !!options.checkpoint, buildBackend: options.buildBackend,
-        preferences: options.preferences, resolveProvider: options.resolveProvider,
+        resolveProvider: options.resolveProvider,
         onUsage: event => usage.push(event), onActivity: event => activity.push(event),
         mentionContext: {
           projectId: 'project', live: options.live ?? (() => ({})),
@@ -194,15 +193,12 @@ const handoff = {
   independent: true, summary: 'The entry points are guide.md and setup.sh.',
   steps: ['Review the onboarding guide.', 'Check the install script.'],
 }
-const preferences = [
-  { text: 'guide', settings: { model: 'docs' } },
-  { text: 'install script', settings: { model: 'code' } },
-]
+const reviewSettings = { model: 'docs', effort: 'high' }
 const review: Graph = {
   title: 'Onboarding',
   nodes: [
     { id: 'check', title: 'Check', instruction: handoff.steps.join(' '), x: 0, y: 0,
-      modelSettings: { model: 'docs' }, inheritedModelSettings: null },
+      modelSettings: reviewSettings, inheritedModelSettings: reviewSettings },
     { id: 'report', title: 'Report', instruction: 'Summarize the findings.', x: 0, y: 0 },
   ],
   edges: [{ source: 'check', target: 'report' }],
@@ -379,19 +375,17 @@ test('follow-up evidence stays separate from the assignment and private to its o
   canvas.nodes[0].resultEvidence = evidence
   canvas.nodes[1].instruction = 'Summarize @Check'
   canvas.nodes[1].mentions = { instruction: [{ id: 'canvas', nodeId: 'check', start: 10, end: 16 }] }
-  const { history, run } = harness(t, canvas, {
-    preferences: [{ text: 'Publish', settings: { model: 'other' } }, ...preferences],
-  })
+  const { history, run } = harness(t, canvas)
   const done = run()
   await drain()
   const [source] = history
   assert.equal((await source.handoff({ ...handoff, steps: [handoff.steps[0], 'Publish the guide.'] })).success, false)
   assert.ok((await source.handoff(handoff)).success)
   source.finish()
-  for (const [index, preference] of preferences.entries()) {
+  for (const index of handoff.steps.keys()) {
     await drain()
     const step = history[index + 1]
-    assert.equal(step.model, preference.settings.model)
+    assert.equal(step.model, reviewSettings.model)
     step.finish()
   }
   await drain()
@@ -460,12 +454,13 @@ test('handoff closes the source, runs fresh steps under the approved node and ho
   const approved = structuredClone(canvas)
   const developerSteering: string[] = []
   const { history, threads, events, usage, activity, run } = harness(t, canvas, {
-    preferences, live: id => id === 'check' ? { developerSteering } : {},
+    live: id => id === 'check' ? { developerSteering } : {},
   })
   const done = run('resume', [{ nodeId: 'scope', status: 'completed', output: 'Workspace paths' }])
   await drain()
   const [source] = history
   developerSteering.push('Read only. Report findings here.')
+  assert.deepEqual({ model: source.model, effort: source.effort }, reviewSettings)
   assert.ok(source.tools.includes('graphit_handoff'))
   assert.ok((await source.handoff(handoff)).success)
   assert.equal(history.length, 1)
@@ -483,7 +478,7 @@ test('handoff closes the source, runs fresh steps under the approved node and ho
     const parent = await worker.lookup('scope')
     assert.equal(JSON.parse(parent.contentItems[0].text).output, 'Workspace paths')
     assert.equal((await worker.lookup('report')).success, false)
-    assert.equal(worker.model, preferences[index].settings.model)
+    assert.deepEqual({ model: worker.model, effort: worker.effort }, reviewSettings)
     assert.ok(!worker.tools.includes('graphit_handoff'))
     assert.equal((await worker.handoff(handoff)).success, false)
     assert.equal(events.at(-1)?.handoff?.steps[index].status, 'running')
@@ -504,7 +499,7 @@ test('handoff closes the source, runs fresh steps under the approved node and ho
   const attempts = usage.filter(event => event.nodeId === 'check' && event.status === 'completed')
   assert.equal(new Set(attempts.map(event => event.attemptId)).size, 3)
   assert.deepEqual(attempts.map(a => [a.stepIndex, a.model, a.inputTokens]),
-    [[undefined, 'docs', 1], [0, 'docs', 2], [1, 'code', 3]])
+    [[undefined, 'docs', 1], [0, 'docs', 2], [1, 'docs', 3]])
   const completed = events.find(event => event.nodeId === 'check' && event.status === 'completed')
   assert.deepEqual(completed?.handoff?.steps, handoff.steps.map((focus, index) => ({
     focus, status: 'completed', output: outputs[index], attemptId: attempts[index + 1].attemptId, additions: [],
@@ -587,9 +582,9 @@ test('a changed managed provider cannot receive the handoff or start a worker', 
 test('resume skips completed handoff work and preserves an explicit model on the interrupted step', async t => {
   const canvas = structuredClone(review)
   delete canvas.nodes[0].inheritedModelSettings
-  canvas.nodes[0].modelSettings = { model: 'chosen' }
+  canvas.nodes[0].modelSettings = { model: 'chosen', effort: 'low' }
   canvas.nodes[0].instruction = handoff.steps.join('\n')
-  const { history, events, usage, run } = harness(t, canvas, { preferences })
+  const { history, events, usage, run } = harness(t, canvas)
   const stop = new AbortController()
   const done = run('run', [], stop.signal)
   await drain()
@@ -607,7 +602,7 @@ test('resume skips completed handoff work and preserves an explicit model on the
   const resumed = run('resume', [saved])
   await drain()
   assert.equal(history[3].step?.focus, handoff.steps[1])
-  assert.ok(history.every(turn => turn.model === 'chosen'))
+  assert.ok(history.every(turn => turn.model === 'chosen' && turn.effort === 'low'))
   history[3].finish()
   await drain()
   assert.equal(history[4].currentNode.id, 'report')
@@ -1055,7 +1050,7 @@ test('model settings edits invalidate only the changed node and its dependents o
     assert.deepEqual(progressForRun(edited, current, 'resume').map(event => event.nodeId), ['start', 'right'])
     assert.deepEqual(progressAfterEdit(edited, structuredClone(edited), checkpoints), checkpoints)
   }
-  // An explicit Default opts out of task preferences. Reset opts back in.
+  // Reset clears the explicit Default selection.
   assert.deepEqual(progressAfterEdit(configured({}), graph, checkpoints).map(e => e.nodeId), ['start', 'right'])
 })
 
@@ -1075,34 +1070,29 @@ test('resume invalidates only the follow-up and its descendants when quoted evid
   }
 })
 
-test('rematching preserves retry history while a manual return to the inherited model invalidates results', () => {
+test('an unchanged inherited model permits retry while pinning it explicitly invalidates results', () => {
   const defaults = { model: 'basic' }
-  const automatic = {
+  const inherited = {
     ...graph, nodes: graph.nodes.map(node => node.id === 'left'
-      ? { ...node, modelSettings: { model: 'advanced' }, inheritedModelSettings: defaults } : node),
+      ? { ...node, modelSettings: defaults, inheritedModelSettings: defaults } : node),
   }
   const manual = {
     ...graph, nodes: graph.nodes.map(node => node.id === 'left' ? { ...node, modelSettings: defaults } : node),
   }
-  const rematched = {
-    ...graph, nodes: manual.nodes.map(node => node.id === 'left' ? { ...node, inheritedModelSettings: defaults } : node),
-  }
-  const prior = progressAfterEdit(automatic, rematched, checkpoints)
+  const prior = progressAfterEdit(inherited, structuredClone(inherited), checkpoints)
   assert.deepEqual(prior, checkpoints)
-  assert.doesNotThrow(() => progressForRun(rematched, prior, { retry: 'left' }))
-  const edited = progressAfterEdit(automatic, manual, checkpoints)
+  assert.deepEqual(progressForRun(inherited, prior, { retry: 'left' }).map(e => e.nodeId), ['start', 'right'])
+  const edited = progressAfterEdit(inherited, manual, checkpoints)
   assert.deepEqual(progressForRun(manual, edited, 'resume').map(event => event.nodeId), ['start', 'right'])
 })
 
-test('removing a preference permits retry but choosing Default or Reset invalidates the matched branch', () => {
-  const rules = [{ text: 'left', settings: { model: 'advanced' } }]
-  const matched = { ...graph, nodes: graph.nodes.map(node => dispatchModel(node, rules)) }
-  const rematched = { ...graph, nodes: matched.nodes.map(node => dispatchModel(node, [])) }
-  const prior = progressAfterEdit(matched, rematched, checkpoints)
-  assert.deepEqual(progressForRun(rematched, prior, { retry: 'left' }).map(e => e.nodeId), ['start', 'right'])
+test('choosing Default or Reset invalidates the branch with inherited settings', () => {
+  const inherited = structuredClone(graph)
+  const left = inherited.nodes.find(node => node.id === 'left')!
+  left.modelSettings = left.inheritedModelSettings = reviewSettings
   const manual = structuredClone(graph)
   manual.nodes.find(node => node.id === 'left')!.modelSettings = {}
-  for (const edit of [manual, graph, restoreCheckpointModels(matched, manual, checkpoints)]) {
-    assert.deepEqual(progressAfterEdit(matched, edit, checkpoints).map(e => e.nodeId), ['start', 'right'])
+  for (const edit of [manual, graph]) {
+    assert.deepEqual(progressAfterEdit(inherited, edit, checkpoints).map(e => e.nodeId), ['start', 'right'])
   }
 })

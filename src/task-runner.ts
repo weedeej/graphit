@@ -4,7 +4,6 @@ import { runNode, type createChat, type Live } from './codex'
 import { redact } from './codex-activity'
 import type { CodexResponder } from './codex-request'
 import { canHandoff, parseHandoff, validateHandoff } from './handoff'
-import { settingsForStep, taskModelOptions, type TaskPreference } from './model-preferences'
 import { selectedPins } from './node-context'
 import type { ResolveProvider } from './providers'
 import type { RunState } from './run-state'
@@ -54,7 +53,6 @@ type Task = TaskCheckout & {
   onActivity?: (event: Omit<Activity, 'nodeId'>, source?: 'codex') => void
   onUsage?: (attempt: UsageAttempt) => void
   checkpoint?: (event: Progress, attempt?: UsageAttempt) => void
-  preferences?: TaskPreference[]
   resume?: WorkHandoff
   chat?: () => ReturnType<typeof createChat>
   stepContext?: () => object
@@ -123,9 +121,9 @@ export async function runTask(task: Task): Promise<Progress> {
 
 async function executeTask({
   node, workspace, prompt, signal, respond, live = {}, resolveProvider, onActivity, onUsage, checkpoint,
-  preferences, resume, chat: openChat, stepContext, dispatch, resultRevisions, verifyExperiment, admitRuntime,
+  resume, chat: openChat, stepContext, dispatch, resultRevisions, verifyExperiment, admitRuntime,
 }: Task, worktree: ReturnType<typeof worktreeBoundary> | undefined, restart: RestartDispatch, runtime?: NodeRuntime): Promise<Progress> {
-  const { id: nodeId, title, instruction } = node
+  const { id: nodeId, title, instruction, modelSettings: settings } = node
   // Pin the admitted worker for this node, including every fresh handoff thread.
   const run = runtime ? runtime.runNode.bind(runtime) : runNode
   const readPins = live.projectPins
@@ -148,8 +146,7 @@ async function executeTask({
       : { nodeId, status: 'failed', output: error instanceof Error ? error.message : String(error) }
   }
 
-  async function turn(input: Task['prompt'], settings: ModelSettings | undefined, usage: ReturnType<typeof startUsage>,
-    hasMore: () => boolean) {
+  async function turn(input: Task['prompt'], usage: ReturnType<typeof startUsage>, hasMore: () => boolean) {
     let event: Progress
     let invokingWorker = false
     const { attemptId } = usage
@@ -191,7 +188,7 @@ async function executeTask({
         ...live, get call() { return live.call }, appRestart,
         appRestartReady: !reportedReady && appRestart()?.state === 'requested' ? ready : undefined,
       }
-      const options = { ...taskModelOptions(node, settings, preferences), live: turnLive, onUsage: usage.update }
+      const options = { settings, live: turnLive, onUsage: usage.update }
       invokingWorker = !!runtime
       event = chat && !live.step
         ? { nodeId, status: 'completed', output: await chat.send(input, options) }
@@ -239,8 +236,8 @@ async function executeTask({
         staged = parseHandoff(instruction, args)
       }
     }
-    const usage = startUsage(nodeId, node.modelSettings, onUsage)
-    const { event: source, attempt } = await turn(prompt, node.modelSettings, usage, () => !!staged)
+    const usage = startUsage(nodeId, settings, onUsage)
+    const { event: source, attempt } = await turn(prompt, usage, () => !!staged)
     delete live.handoff
     if (!staged || source.status !== 'completed') return publish(source, attempt)
     chat?.close()
@@ -277,7 +274,6 @@ async function executeTask({
     } catch (error) {
       return publish({ ...failed(error), handoff: snapshot() })
     }
-    const settings = settingsForStep(node, focus, preferences)
     const messages = steering()
     const input = () => JSON.stringify({
       ...stepContext?.(),
@@ -291,7 +287,7 @@ async function executeTask({
     onActivity?.({ ...activity, status: 'running' })
     handoff = { ...handoff, steps: handoff.steps.with(index, { focus, attemptId, status: 'running' }) }
     save()
-    const { event, attempt } = await turn(input, settings, usage,
+    const { event, attempt } = await turn(input, usage,
       () => handoff.steps.some((step, i) => i !== index && step.status !== 'completed'))
     const { output, additions } = event
     handoff = { ...handoff, steps: handoff.steps.with(index, { focus, attemptId, status: event.status, output, additions }) }

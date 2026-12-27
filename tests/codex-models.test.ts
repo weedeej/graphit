@@ -5,7 +5,6 @@ import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import test, { type TestContext } from 'node:test'
 import { codexStatus, createChat, listModels, runNode } from '../src/codex'
-import { dispatchModel } from '../src/model-preferences'
 import { runGraph, runTask } from '../src/runner'
 import type { ModelSettings, Progress, UsageSnapshot } from '../src/shared'
 
@@ -304,44 +303,60 @@ test('node settings reach Codex without changing the permission policy or the ne
   ])
 })
 
-test('a saved model rule uses the catalog effort only when the current Codex model differs', async t => {
-  let model = 'base'
+test('changing a task title or instruction leaves the configured model and reasoning in effect', async t => {
   const { threads, turns } = appServer(t, {
-    'thread/start': () => ({ result: { cwd, thread: { id: 'root' }, model, reasoningEffort: 'ultra' } }),
-    'model/list': () => assert.fail('A task match should not require model discovery'),
+    'thread/start': () => ({ result: { cwd, thread: { id: 'root' }, model: 'base', reasoningEffort: 'ultra' } }),
+    'model/list': () => assert.fail('Running a task should not require model discovery'),
   })
-  const preferences = [{ text: 'Review', settings: { model: 'other', effort: 'medium' } }]
   const task = { id: 'check', title: 'Review', instruction: 'Inspect notes.', x: 0, y: 0 }
-  const node = dispatchModel(task, preferences)
-  const options = { workspace: cwd, signal: t.signal, respond, preferences, prompt: task.instruction }
-  await runTask({ ...options, node })
-  model = 'other'
-  await runTask({ ...options, node })
-  await runTask({ ...options, node: { ...task, modelSettings: selected } })
+  const models: (string | undefined)[] = []
+  for (const node of [task, { ...task, title: 'Report' }, { ...task, instruction: 'Check the install script.' }]) {
+    await runGraph({ title: 'Checks', nodes: [node], edges: [] }, cwd, () => {}, t.signal, respond, {
+      onUsage: attempt => {
+        if (attempt.status === 'completed') models.push(attempt.model)
+      },
+    })
+  }
   assert.deepEqual(threads.map(thread => thread.model), [undefined, undefined, undefined])
-  assert.deepEqual(turns.map(({ model, effort }) => [model, effort]), [
-    ['other', 'medium'], ['other', undefined], ['other', 'high'],
-  ])
+  assert.deepEqual(models, ['base', 'base', 'base'])
+  for (const turn of turns) {
+    assert.equal(turn.model, undefined)
+    assert.equal(turn.effort, undefined)
+  }
 })
 
-test('Quick Chat restores configured reasoning after a different model used a task preference', async t => {
+test('a resumed handoff ignores legacy run rules for both steps', async t => {
+  const { turns } = appServer(t)
+  const steps = ['Review the guide.', 'Check the script.'].map(focus => ({ focus, status: 'pending' as const }))
+  const node = { id: 'check', title: 'Check', x: 0, y: 0, instruction: steps.map(step => step.focus).join('\n'),
+    modelSettings: selected, inheritedModelSettings: selected }
+  const legacyRun = {
+    mode: 'resume' as const,
+    progress: [{ nodeId: node.id, status: 'stopped' as const, handoff: { summary: 'Located files.', steps } }],
+    preferences: [
+      { text: 'guide', settings: { model: 'docs', effort: 'low' } },
+      { text: 'script', settings: { model: 'code', effort: 'medium' } },
+    ],
+  }
+  await runGraph({ title: 'Checks', nodes: [node], edges: [] }, cwd, () => {}, t.signal, respond, legacyRun)
+  assert.deepEqual(turns.map(({ model, effort }) => [model, effort]), [['other', 'high'], ['other', 'high']])
+})
+
+test('Quick Chat keeps the selected settings across messages and restores configured reasoning on reset', async t => {
   const { turns } = appServer(t, {
     'thread/start': () => ({ result: { cwd, thread: { id: 'root' }, model: 'base', reasoningEffort: 'ultra' } }),
   })
   const session = createChat(cwd, t.signal, respond)
   t.after(() => session.close())
-  const preferences = [
-    { text: 'Review', settings: { model: 'other', effort: 'medium' } },
-    { text: 'Report', settings: { model: 'base', effort: 'low' } },
-  ]
-  const chat = { id: 'chat', title: '', instruction: 'Review', x: 0, y: 0 }
-  const options = { workspace: cwd, signal: t.signal, respond, preferences, chat: () => session }
-  const node = dispatchModel(chat, preferences)
-  await runTask({ ...options, node, prompt: 'Review' })
-  await runTask({ ...options, node: { ...node, instruction: 'More' }, prompt: 'More' })
-  await runTask({ ...options, node: dispatchModel({ ...chat, instruction: 'Report' }, preferences), prompt: 'Report' })
+  const chat = { id: 'chat', title: '', x: 0, y: 0 }
+  const options = { workspace: cwd, signal: t.signal, respond, chat: () => session }
+  for (const prompt of ['Review', 'Report']) {
+    const node = { ...chat, instruction: prompt, modelSettings: selected }
+    await runTask({ ...options, node, prompt })
+  }
+  await runTask({ ...options, node: { ...chat, instruction: 'More' }, prompt: 'More' })
   assert.deepEqual(turns.map(({ model, effort }) => [model, effort]), [
-    ['other', 'medium'], ['other', 'medium'], ['base', 'ultra'],
+    ['other', 'high'], ['other', 'high'], ['base', 'ultra'],
   ])
 })
 

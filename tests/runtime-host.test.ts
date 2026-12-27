@@ -59,8 +59,8 @@ function appServer() {
         return send({ id: 'edit', method: 'applyPatchApproval', params: { ...scope, fileChanges } })
       }
       output.task = text
-      if (text === 'check preference') {
-        output.effort = params.effort
+      if (text === 'check settings') {
+        output.settings = { model: params.model, effort: params.effort }
         return finish()
       }
       if (text === 'retry' || text === 'check tools') return finish()
@@ -165,13 +165,11 @@ test('Stop dismisses only its own decision and leaves a concurrent replacement t
   assert.equal(second.steer, undefined)
 })
 
-test('a replacement runtime applies a task preference fallback only for a different model', async t => {
+test('a replacement runtime forwards the selected model and leaves unspecified reasoning to Codex', async t => {
   const { cwd, runtime } = await setup(t)
-  for (const model of ['other', 'base']) {
-    const result = await runtime.runNode(cwd, 'check preference', t.signal, unscoped, {
-      settings: { model }, fallbackEffort: 'medium',
-    })
-    assert.equal(JSON.parse(result.output).effort, model === 'other' ? 'medium' : undefined)
+  for (const settings of [{}, { model: 'other' }, { model: 'other', effort: 'high' }]) {
+    const result = await runtime.runNode(cwd, 'check settings', t.signal, unscoped, { settings })
+    assert.deepEqual(JSON.parse(result.output).settings, settings)
   }
 })
 

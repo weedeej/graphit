@@ -5,8 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
-import { dispatchModel } from '../src/model-preferences'
-import { restoreCheckpointModels } from '../src/plan'
 import { example, type CanvasDoc, type Progress } from '../src/shared'
 
 function setup(t: TestContext) {
@@ -119,30 +117,62 @@ for (const end of ['stop', 'interrupt', 'reopen'] as const) {
   })
 }
 
-const preferences = [{ text: 'docs', settings: { model: 'chosen' } }]
-
-test('undoing a move keeps automatic results and their dispatched model across reopen and retry', t => {
+test('undoing a move keeps model choices and results across reopen and retry', t => {
   const { store, id, open } = setup(t)
-  const moved = structuredClone(example)
+  const graph = structuredClone(example)
+  const docs = graph.nodes.find(n => n.id === 'docs')!
+  docs.modelSettings = docs.inheritedModelSettings = { model: 'chosen', effort: 'high' }
+  const moved = structuredClone(graph)
   moved.nodes.find(n => n.id === 'docs')!.x += 100
-  moved.nodes = moved.nodes.map(node => dispatchModel(node, preferences))
   store.edit(id, moved)
-  store.begin(id, 'run', preferences)
+  store.begin(id, 'run')
   const results = moved.nodes.map(n => completed(n.id))
   for (const event of results) store.checkpoint(id, event)
-  const current = store.canvas(id)
-  store.edit(id, restoreCheckpointModels(current.graph, example, current.progress))
+  store.edit(id, graph)
 
   const restored = open()
   const canvas = restored.canvas(id)
-  const original = example.nodes.find(n => n.id === 'docs')!
-  assert.deepEqual(canvas.graph.nodes.find(n => n.id === 'docs'), {
-    ...original, modelSettings: preferences[0].settings, inheritedModelSettings: null,
-  })
+  assert.deepEqual(canvas.graph, graph)
   assert.deepEqual(canvas.run?.graph, moved)
   assert.deepEqual(canvas.progress, results)
-  restored.begin(id, { retry: 'docs' }, preferences)
+  restored.begin(id, { retry: 'docs' })
   assert.deepEqual(restored.canvas(id).progress, [completed('files'), completed('structure')])
+})
+
+test('old rule matches revert to their original settings on reopen, resume and retry', t => {
+  const { store, id, open, save } = setup(t)
+  const graph = structuredClone(example)
+  const [files, docs, , overview] = graph.nodes
+  files.modelSettings = { model: 'manual', effort: 'high' }
+  docs.modelSettings = docs.inheritedModelSettings = { provider: 'private', model: 'original' }
+  overview.modelSettings = {}
+  store.edit(id, graph)
+  store.begin(id, 'run')
+  const results = [completed(files.id), completed(docs.id)]
+  for (const result of results) store.checkpoint(id, result)
+  store.interrupt(id)
+
+  const legacy = structuredClone(store.canvas(id))
+  const rule = { text: 'docs', settings: { model: 'routed', provider: 'private' } }
+  Object.assign(legacy.run!, { preferences: [rule] })
+  // The approved snapshot and editable canvas can contain different matches.
+  for (const saved of [legacy.graph, legacy.run!.graph]) {
+    saved.nodes[1].modelSettings = rule.settings
+    saved.nodes[2].inheritedModelSettings = null
+    saved.nodes[2].modelSettings = { model: saved === legacy.graph ? 'previous' : 'routed' }
+  }
+  save(legacy)
+  const restored = open()
+  const canvas = restored.canvas(id)
+  assert.deepEqual(canvas.graph, graph)
+  assert.deepEqual(canvas.run?.graph, graph)
+  assert.equal('preferences' in canvas.run!, false)
+  assert.deepEqual(restored.begin(id, 'resume'), results)
+  assert.deepEqual(restored.canvas(id).run?.graph, graph)
+  const reopened = open()
+  reopened.begin(id, { retry: docs.id })
+  assert.deepEqual(reopened.canvas(id).run?.graph, graph)
+  assert.deepEqual(reopened.canvas(id).progress, [completed(files.id)])
 })
 
 const docs = { id: 1, nodeId: 'docs', attemptId: 'review', kind: 'approval' as const }
@@ -151,7 +181,7 @@ const structure = { id: 2, nodeId: 'structure', attemptId: 'inspect', kind: 'inp
 function awaitingDecision(t: TestContext) {
   const fixture = setup(t)
   const { store, id } = fixture
-  store.begin(id, 'run', preferences)
+  store.begin(id, 'run')
   const { dispatchId } = store.canvas(id).run!
   store.checkpoint(id, completed('files'), dispatchId)
   for (const decision of [docs, structure]) {
@@ -179,7 +209,7 @@ test('a closed canvas recovers its approved graph, join, attempts and only the u
   assert.equal(saved.projectId, projectId)
   assert.equal(saved.folder, store.workspace(id))
   assert.equal(saved.mode, 'run')
-  assert.deepEqual(saved.preferences, preferences)
+  assert.equal('preferences' in saved, false)
   assert.deepEqual(saved.graph, example)
   assert.equal(saved.status, 'interrupted')
   assert.equal(restored.isActive(id, dispatchId), false)
@@ -193,7 +223,7 @@ test('a closed canvas recovers its approved graph, join, attempts and only the u
     { nodeId: 'structure', attemptId: structure.attemptId, status: 'stopped', inputTokens: 11 },
   ])
   assert.deepEqual(open().canvas(id), canvas)
-  restored.begin(id, 'resume', preferences)
+  restored.begin(id, 'resume')
   const resumed = restored.canvas(id)
   assert.deepEqual(resumed.progress, [completed('files'), completed('docs')])
   assert.equal(resumed.run?.id, saved.id)
@@ -226,7 +256,7 @@ test('Stop survives reopening and old callbacks cannot complete work or answer a
   ]))
   assert.equal(stopped.usageAttempts?.find(a => a.attemptId === structure.attemptId)?.status, 'stopped')
 
-  restored.begin(id, 'resume', preferences)
+  restored.begin(id, 'resume')
   const next = restored.canvas(id).run!.dispatchId
   assert.notEqual(next, dispatchId)
   const decision = { ...structure, attemptId: 'inspect-again' }

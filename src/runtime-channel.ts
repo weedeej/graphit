@@ -20,7 +20,6 @@ export type Job = {
   cwd: string
   prompt: string
   settings: NodeOptions['settings']
-  fallbackEffort?: NodeOptions['fallbackEffort']
   options: Options
   hooks: string[]
   canCall: boolean

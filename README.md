@@ -31,7 +31,7 @@ Tasks along a single path run in order. If **Plan** connects to both **Write cod
 
 Parallel branches can edit the same files. Each agent sees the other branches’ assignments and status. Before editing shared files, agents are asked to announce their plans in commentary, refresh peer progress with `graphit_parallel_tasks` and reread the files. The refresh includes the active handoff step, latest commentary and edits reported by Codex during this run. Connect tasks in sequence if one depends on the other's changes.
 
-Simple tasks and closely related work stay in one thread. When a short summary can prevent repeated exploration, Codex can hand off independent remaining steps quoted from your instructions. The original thread ends before Graphit starts each step in a fresh thread with the node's permissions. An explicit model choice applies to every step. Otherwise Graphit matches your project preferences to each step. Inspect activity and results under the same node. The canvas and its connections stay unchanged.
+Simple tasks and closely related work stay in one thread. When a short summary can prevent repeated exploration, Codex can hand off independent remaining steps quoted from your instructions. The original thread ends before Graphit starts each step in a fresh thread with the node's permissions, provider, model and reasoning settings. Inspect activity and results under the same node. The canvas and its connections stay unchanged.
 
 Quick Chat uses the same handoff process in a temporary chat. After a handoff, your next message starts a fresh thread with the previous request, confirmed guidance and combined reply for context. Select any needed canvas references again.
 

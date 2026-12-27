@@ -178,6 +178,9 @@ test('a legacy provider with one model carries its selection into new chats with
 
 test('Quick Chat keeps settings after minimizing and reuses them in the next chat', async t => {
   const { page, button, configure } = await editor(t)
+  await page.evaluate(() => localStorage.setItem('graphit.taskPreferences.project', JSON.stringify([
+    { text: 'Fresh', settings: { model: 'basic', effort: 'low' } },
+  ])))
   const launch = button('Quick Chat for Example')
   await launch.click()
   const input = page.getByRole('textbox', { name: 'Message' })
@@ -266,48 +269,44 @@ test('model discovery can be retried without losing overrides, then Reset clears
   assert.equal(await saved('draft'), undefined)
 })
 
-test('project task preferences leave the current model intact and can be removed offline from Quick Chat', async t => {
+test('node and Quick Chat model settings omit the task preference editor, including when offline', async t => {
   const { page, button, field, configure, saved } = await editor(t)
+  await page.evaluate(() => localStorage.setItem('graphit.taskPreferences.project', JSON.stringify([
+    { text: 'Summarize', settings: { model: 'basic' } },
+  ])))
+  async function checkEditorAbsent() {
+    assert.equal(await page.getByText('Project task preferences', { exact: true }).count(), 0)
+    assert.equal(await page.getByLabel('Task contains').count(), 0)
+    assert.equal(await field('Task model').count(), 0)
+    assert.equal(await button('Add preference').count(), 0)
+    assert.equal(await button('Remove Summarize from Codex config').count(), 0)
+  }
   await button('Draft').click()
   await configure()
-  const preferences = page.getByText('Project task preferences', { exact: true })
   await button('Model settings').click()
-  await preferences.click()
-  await page.getByRole('textbox', { name: 'Task contains' }).fill('Summarize')
-  await field('Task model').selectOption('basic')
-  await button('Add preference').click()
-  const remove = button('Remove Summarize from Codex config')
-  await remove.waitFor()
   assert.equal(await field('Model').inputValue(), settings.model)
+  await checkEditorAbsent()
   assert.deepEqual(await saved('draft'), settings)
   await page.keyboard.press('Escape')
   await button('Close').click()
   await button('Quick Chat for Example').click()
   await button('Model settings').click()
   assert.equal(await field('Model').inputValue(), settings.model)
+  await checkEditorAbsent()
   await page.keyboard.press('Escape')
   await page.evaluate(() => { window.offline = true })
   await button('Model settings').click()
-  await preferences.click()
-  await remove.click()
-  await page.keyboard.press('Escape')
-  await button('Model settings').click()
-  await preferences.click()
-  assert.equal(await remove.count(), 0)
+  await page.getByRole('alert').filter({ hasText: 'Model service offline' }).waitFor()
+  await checkEditorAbsent()
 })
 
-test('explicit Default in nodes and Quick Chat bypasses task preferences until Reset', async t => {
+test('explicit Default and Reset both ignore old task preferences in nodes and Quick Chat', async t => {
   const { page, button, field, saved } = await editor(t)
   await page.evaluate(() => {
     localStorage.setItem('graphit.taskPreferences.project', JSON.stringify([
       { text: 'notes', settings: { model: 'advanced' } },
     ]))
     window.graphit.run = async graph => { window.dispatched = graph.nodes.map(node => node.modelSettings) }
-    const send = window.graphit.sendChat
-    window.graphit.sendChat = async (...args) => {
-      window.preferences = args[5]
-      return send(...args)
-    }
   })
   await button('Draft').click()
   await button('Model settings').click()
@@ -318,7 +317,7 @@ test('explicit Default in nodes and Quick Chat bypasses task preferences until R
   await button('Close').click()
   await button('Run').click()
   await page.waitForFunction(() => window.dispatched)
-  assert.deepEqual(await page.evaluate(() => window.dispatched), [{}, { model: 'advanced' }])
+  assert.deepEqual(await page.evaluate(() => window.dispatched), [{}, undefined])
 
   await button('Quick Chat for Example').click()
   await button('Model settings').click()
@@ -333,14 +332,13 @@ test('explicit Default in nodes and Quick Chat bypasses task preferences until R
     return page.evaluate(() => window.sent)
   }
   assert.deepEqual(await send('Write notes'), {})
-  assert.equal(await page.evaluate(() => window.preferences), undefined)
   await button('Model settings').click()
   await button('Reset').click()
   await page.keyboard.press('Escape')
-  assert.deepEqual(await send('Review notes'), { model: 'advanced' })
+  assert.equal(await send('Review notes'), undefined)
 })
 
-test('a task preference for the configured model follows project reasoning in Quick Chat', async t => {
+test('Quick Chat keeps configured reasoning when explicitly choosing the project model', async t => {
   const { page, button, field } = await editor(t)
   await page.evaluate(() => {
     const list = window.graphit.listModels
@@ -353,16 +351,14 @@ test('a task preference for the configured model follows project reasoning in Qu
   })
   await button('Quick Chat for Example').click()
   await button('Model settings').click()
-  await page.getByText('Project task preferences', { exact: true }).click()
-  await page.getByRole('textbox', { name: 'Task contains' }).fill('Review')
-  await field('Task model').selectOption('advanced')
-  await button('Add preference').click()
+  assert.equal(await field('Reasoning').getAttribute('title'), 'Default (Ultra)')
+  await field('Model').selectOption('advanced')
   await page.keyboard.press('Escape')
   const input = page.getByRole('textbox', { name: 'Message' })
   await input.fill('Review notes')
   await input.press('Enter')
   await page.getByRole('log').getByText('Received Review notes').waitFor()
-  assert.deepEqual(await page.evaluate(() => window.sent), { model: 'advanced' })
+  assert.deepEqual(await page.evaluate(() => window.sent), { model: 'advanced', effort: 'ultra' })
   await button('Model settings').click()
   assert.equal(await field('Reasoning').inputValue(), 'ultra')
 })

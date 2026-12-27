@@ -20,7 +20,7 @@ test('only a checked saved task can issue a manual worker request, even on resum
     id: 'run', dispatchId: 'resume', canvasId: 'canvas', projectId: 'project', folder: process.cwd(),
     graph: { title: 'Guide', nodes: [task], edges: [] }, status: 'running', mode: 'resume',
     nodes: [{ nodeId: task.id, parents: [], status: 'running', attemptIds: ['previous', 'current'] }],
-    preferences: [], pendingDecisions: [],
+    pendingDecisions: [],
   }
   const checked = { ...task, restartApp: true }
   assert.equal(appRestartSignal(checked, run), undefined)

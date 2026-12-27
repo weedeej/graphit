@@ -48,19 +48,3 @@
   pointer-events: none;
   color: var(--soft);
 }
-
-.task-preferences {
-  margin-top: 10px;
-  padding-top: 9px;
-  border-top: 1px solid var(--line);
-}
-.task-preferences summary { color: var(--ink); font-weight: 620; cursor: pointer; }
-.task-preferences > button { margin: 6px -6px 0 auto; }
-.task-preference {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 6px -6px 0 0;
-  font-size: 12px;
-}
-.task-preference button { flex-shrink: 0; }

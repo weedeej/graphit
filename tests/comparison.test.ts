@@ -60,7 +60,7 @@ test('comparison includes only sibling worktrees and their current node and temp
   }
   const chats = new Map<string, { transcript: LiveChat }>()
   for (const projectId of [right.project.id, source]) {
-    chats.set(projectId, { transcript: { projectId, id: projectId, manual: true, turns: [
+    chats.set(projectId, { transcript: { projectId, id: projectId, turns: [
       { text: 'Private draft', reply: 'Check failed', status: 'error',
         activity: [{ id: 'test', kind: 'tool', text: 'Run npm test', status: 'failed' }] },
       { text: 'Retry', reply: 'Provisional reply', status: 'waiting', activity: [] },

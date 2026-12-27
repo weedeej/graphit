@@ -51,7 +51,7 @@ function driver() {
             await new Promise(resolve => requestAnimationFrame(resolve))
           }
           const project = (await graphit.load()).projects[0]
-          await graphit.sendChat('temporary', project.id, 'chat', undefined, [], undefined, undefined, undefined, true)
+          await graphit.sendChat('temporary', project.id, 'chat', undefined, [], undefined, true)
           await graphit.closeChat('temporary')
         })
       } catch (error) {

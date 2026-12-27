@@ -1,5 +1,4 @@
 import type { ChildNeed } from './child-needs'
-import { isAutomaticSelection } from './model-preferences'
 import { isDetached, sameRef } from './node-context'
 import {
   hasPending, type Activity, type Graph, type ModelSettings, type Progress, type RunMode, type Step,
@@ -139,36 +138,9 @@ function sameContext(before: Step, after: Step) {
     sameMentions(before, after, 'title') && sameMentions(before, after, 'instruction')
 }
 
-function sameSelection(before: Step, after: Step) {
-  const automatic = isAutomaticSelection(after)
-  if (automatic !== isAutomaticSelection(before)) return false
-  if (automatic && after.inheritedModelSettings !== undefined) {
-    return sameModelSettings(before.inheritedModelSettings ?? undefined, after.inheritedModelSettings ?? undefined)
-  }
-  return sameModelSettings(before.modelSettings, after.modelSettings)
-}
-
 function sameModelSettings(before?: ModelSettings, after?: ModelSettings) {
   return before?.provider === after?.provider && before?.model === after?.model && before?.effort === after?.effort &&
     before?.serviceTier === after?.serviceTier && before?.cyberAccessProgram === after?.cyberAccessProgram
-}
-
-// Undo and redo can target snapshots from before dispatch matched a preference.
-// Carry the checkpoint's match over the same task and original selection. A
-// direct Reset, even to a blank selection, still goes through normal editing.
-export function restoreCheckpointModels(current: Graph, snapshot: Graph, progress: Progress[]): Graph {
-  if (!progress.length) return snapshot
-  const attempts = new Set(progress.map(event => event.nodeId))
-  const matches = new Map(current.nodes.filter(node =>
-    attempts.has(node.id) && node.inheritedModelSettings !== undefined && isAutomaticSelection(node)
-  ).map(node => [node.id, node]))
-  if (!matches.size) return snapshot
-  const nodes = snapshot.nodes.map(node => {
-    const match = matches.get(node.id)
-    if (!match || node.title !== match.title || node.instruction !== match.instruction || !sameSelection(node, match)) return node
-    return { ...node, modelSettings: match.modelSettings, inheritedModelSettings: match.inheritedModelSettings }
-  })
-  return { ...snapshot, nodes }
 }
 
 // Layout, canvas names and reported additions don't change the work. Reuse a
@@ -186,8 +158,10 @@ export function progressAfterEdit(before: Graph, after: Graph, progress: Progres
     if ((old.restartApp === true) !== (node.restartApp === true)) continue
     if (!sameResultEvidence(old.resultEvidence, node.resultEvidence)) continue
     if (!sameChildNeeds(old.needs, node.needs)) continue
-    // Rematching a preference at dispatch must not erase the attempt being retried.
-    if (!sameSelection(old, node)) continue
+    // A manual Default, a reset and an inherited selection are distinct edits.
+    if (!!old.modelSettings !== !!node.modelSettings ||
+      !!old.inheritedModelSettings !== !!node.inheritedModelSettings ||
+      !sameModelSettings(old.modelSettings, node.modelSettings)) continue
     if (!sameContext(old, node)) continue
     const inputs = next.parents.get(id)!
     const prior = previous.parents.get(id)!

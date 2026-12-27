@@ -4,7 +4,6 @@ import type {
   GitCommitAction, GitCommitPreview, GitCommitRequest, GitFileRequest, GitRepository, GitReview, GitReviewAction,
   GitReviewFile, GitStageAction, GitTarget,
 } from './git-types'
-import type { TaskPreference } from './model-preferences'
 import type { ContextLinks } from './node-context'
 import type { PinDraft, PinKind, PinOrigin, PinScope, ProjectPin } from './project-pins'
 import type { ResultEvidence, ResultNote } from './result-evidence'
@@ -69,7 +68,7 @@ export type Step = {
   needs?: ChildNeed[]
   resultEvidence?: ResultEvidence
   modelSettings?: ModelSettings
-  // Absent on manual selections, null when a preference matched the Codex default.
+  // Null only in older saves that inherited the Codex default.
   inheritedModelSettings?: ModelSettings | null
   mentions?: { title?: Mention[]; instruction?: Mention[] }
   context?: ContextLinks
@@ -269,7 +268,7 @@ export interface Graphit {
   setTabs(tabs: string[], activeId: string): Promise<void>
   interact?(canvasId: string): Promise<void>
   save(graph: Graph, canvasId: string): Promise<void>
-  run(graph: Graph, canvasId: string, mode: RunMode, preferences?: TaskPreference[]): Promise<RunState | void>
+  run(graph: Graph, canvasId: string, mode: RunMode): Promise<RunState | void>
   stop(canvasId: string): Promise<void>
   codexStatus(): Promise<CodexStatus>
   listModels(projectId: string, provider?: string): Promise<ModelCatalog>
@@ -277,8 +276,7 @@ export interface Graphit {
   saveProvider(input: ProviderInput): Promise<Provider[]>
   deleteProvider(id: string): Promise<Provider[]>
   sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[],
-    preferences?: TaskPreference[], defaults?: ModelSettings, context?: ContextLinks,
-    restartApp?: boolean): Promise<string>
+    context?: ContextLinks, restartApp?: boolean): Promise<string>
   openChat?(chatId: string, projectId: string): Promise<void>
   closeChat(chatId: string): Promise<void>
   saveChatResultNotes?(chatId: string, index: number, output: string, notes: ResultNote[]): Promise<void>

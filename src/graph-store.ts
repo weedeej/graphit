@@ -40,11 +40,28 @@ export function checkGraph(graph: unknown): asserts graph is Graph {
   }
 }
 
-// Drop obsolete node fields from disk before editing or resuming a saved graph.
-export function discardLegacyWriteScopes(graph: Graph) {
+// Older saves kept the model chosen by a text rule next to the original
+// selection. Restore that selection only within the same provider.
+export function migrateSavedGraph(graph: Graph) {
+  let changed = false
   for (const node of graph.nodes) {
-    if ('writeScope' in node) delete node.writeScope
+    if ('writeScope' in node) {
+      delete node.writeScope
+      changed = true
+    }
+    const inherited = node.inheritedModelSettings
+    if (inherited === undefined || isDeepStrictEqual(node.modelSettings, inherited)) continue
+    if (node.modelSettings?.provider !== inherited?.provider) {
+      delete node.inheritedModelSettings
+    } else if (inherited === null) {
+      delete node.modelSettings
+      delete node.inheritedModelSettings
+    } else {
+      node.modelSettings = inherited
+    }
+    changed = true
   }
+  return changed
 }
 
 export function loadGraph(profile: string): Graph | null {
@@ -52,7 +69,7 @@ export function loadGraph(profile: string): Graph | null {
   try {
     const graph: unknown = JSON.parse(readFileSync(graphPath, 'utf8'))
     checkGraph(graph)
-    discardLegacyWriteScopes(graph)
+    migrateSavedGraph(graph)
     return graph
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null

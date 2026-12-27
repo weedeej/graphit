@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ChevronDown, Settings } from 'lucide-react'
 import { InspectorPopover } from './inspector-popover'
-import { rememberModelSettings, saveTaskPreferences, taskPreferences, type TaskPreference } from './model-preferences'
+import { rememberModelSettings } from './model-preferences'
 import { isManagedProvider, type ModelCatalog, type ModelSettings, type Provider } from './shared'
 import { message } from './workspace'
 import './model-settings.css'
@@ -83,85 +83,7 @@ function SettingsFields({ value, onChange, catalog }: Pick<SettingsProps, 'value
   )
 }
 
-function TaskPreferences({ projectId, provider, catalog, providers }: {
-  projectId: string
-  provider?: string
-  catalog?: ModelCatalog
-  providers?: Provider[]
-}) {
-  const [rules, setRules] = useState(() => taskPreferences(projectId))
-  const [text, setText] = useState('')
-  const [model, setModel] = useState('')
-  const [error, setError] = useState('')
-  const match = text.trim()
-  const existing = rules.findIndex(rule =>
-    rule.settings.provider === provider && rule.text.toLowerCase() === match.toLowerCase())
-
-  function save(next: TaskPreference[]) {
-    try {
-      saveTaskPreferences(projectId, next)
-      setRules(next)
-      setError('')
-      return true
-    } catch (e) {
-      setError(message(e))
-      return false
-    }
-  }
-
-  function apply() {
-    const effort = provider ? undefined : catalog?.models.find(item => item.model === model)?.defaultEffort
-    const rule = { text: match, settings: { provider, model, effort } }
-    const next = [...rules]
-    if (existing < 0) next.push(rule)
-    else next[existing] = rule
-    if (save(next)) {
-      setText('')
-      setModel('')
-    }
-  }
-
-  return (
-    <details className="task-preferences">
-      <summary>Project task preferences</summary>
-      {rules.map(({ text, settings }, index) => {
-        const name = providers?.find(item => item.id === settings.provider)?.name
-        const source = name ?? settings.provider ?? 'Codex config'
-        const models = settings.provider === provider ? catalog?.models : undefined
-        const displayName = models?.find(item => item.model === settings.model)?.displayName
-        const target = displayName ?? (models ? 'Unavailable (' + settings.model + ')' : settings.model)
-        return (
-          <div className="task-preference" key={index}>
-            <span>{text} → {source} / {target}</span>
-            <button type="button" aria-label={'Remove ' + text + ' from ' + source}
-              onClick={() => save(rules.filter((_, i) => i !== index))}>Remove</button>
-          </div>
-        )
-      })}
-      {catalog && <>
-        <label>Task contains
-          <input value={text} onChange={event => setText(event.target.value)} />
-        </label>
-        <label>Task model
-          <select value={model} onChange={event => setModel(event.target.value)}>
-            <option value="" disabled>Select model</option>
-            {catalog.models.map(item => <option key={item.model} value={item.model}>{item.displayName}</option>)}
-          </select>
-          <ChevronDown />
-        </label>
-        <button type="button" disabled={!match || !model} onClick={apply}>
-          {existing < 0 ? 'Add preference' : 'Update preference'}
-        </button>
-      </>}
-      {error && <div role="alert">{error}</div>}
-    </details>
-  )
-}
-
-function ModelList({ projectId, value, onChange, rememberDefault, providers }: SettingsProps & {
-  rememberDefault: boolean
-  providers?: Provider[]
-}) {
+function ModelList({ projectId, value, onChange, rememberDefault }: SettingsProps & { rememberDefault: boolean }) {
   const provider = value?.provider
   const [catalog, setCatalog] = useState<ModelCatalog>()
   const [error, setError] = useState('')
@@ -181,19 +103,14 @@ function ModelList({ projectId, value, onChange, rememberDefault, providers }: S
     return () => { active = false }
   }, [projectId, provider, attempt, rememberDefault])
 
-  const preferences = <TaskPreferences projectId={projectId} provider={provider} providers={providers} catalog={catalog} />
   if (error) return <>
     <div role="alert">{error}</div>
     <button type="button" onClick={() => { setError(''); setAttempt(n => n + 1) }}>Retry</button>
-    {preferences}
   </>
   if (!catalog) return <div role="status">Loading models…</div>
-  if (!provider) return <>
-    <SettingsFields catalog={catalog} value={value} onChange={onChange} />
-    {preferences}
-  </>
+  if (!provider) return <SettingsFields catalog={catalog} value={value} onChange={onChange} />
   const current = value?.model ?? (isManagedProvider(provider) ? catalog.defaults.model : undefined)
-  return <>
+  return (
     <label>Model
       <select value={current ?? ''} onChange={event => onChange({ provider, model: event.target.value })}>
         {!current && <option value="" disabled>Select model</option>}
@@ -203,8 +120,7 @@ function ModelList({ projectId, value, onChange, rememberDefault, providers }: S
       </select>
       <ChevronDown />
     </label>
-    {preferences}
-  </>
+  )
 }
 
 function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
@@ -253,7 +169,7 @@ function SettingsPanel({ projectId, value, onChange }: SettingsProps) {
       {manual && named.trim() !== value?.provider
         ? <button type="button" disabled={!named.trim()} onClick={() => update({ provider: named.trim() })}>List models</button>
         : <ModelList key={value?.provider ?? ''} projectId={projectId} value={value} onChange={update}
-          providers={providers} rememberDefault={!!managed && picked === value?.provider} />}
+          rememberDefault={!!managed && picked === value?.provider} />}
     </>
   )
 }

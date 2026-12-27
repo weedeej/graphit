@@ -12,7 +12,7 @@ async function invoke(
   worker: Worker, ...[cwd, prompt, signal, respond, options = {}]: Parameters<NodeRuntime['runNode']>
 ): Promise<NodeResult> {
   signal.throwIfAborted()
-  const { onActivity, settings, fallbackEffort, live = {}, resolveProvider, onUsage } = options
+  const { onActivity, settings, live = {}, resolveProvider, onUsage } = options
   const { port1: host, port2: port } = new MessageChannel()
   const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   const calls = new Calls(host)
@@ -34,7 +34,7 @@ async function invoke(
     }),
   }
   const callbacks = new Map(Object.entries(hooks).filter(([, value]) => typeof value === 'function'))
-  const job: Job = { type: 'run', port, gate, cwd, prompt, settings, fallbackEffort,
+  const job: Job = { type: 'run', port, gate, cwd, prompt, settings,
     options: { step, developerSteering }, hooks: [...callbacks.keys()], canCall: !!call }
 
   try {

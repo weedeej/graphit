@@ -24,7 +24,6 @@ import { checkGraph, validModelSettings } from './graph-store'
 import { minute } from './interaction-time'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
-import { chatSelection, validTaskPreference, type TaskPreference } from './model-preferences'
 import { activeMentions, linkedReferences, validContext } from './node-context'
 import { PinSources } from './pin-sources'
 import { pinsFor } from './project-pins'
@@ -87,12 +86,6 @@ function validStageAction(value: unknown): value is GitStageAction {
     typeof action.revision === 'string' && !!action.revision.trim() && !action.revision.includes('\0') &&
     (action.hunk === undefined || (Number.isSafeInteger(action.hunk) && action.hunk >= 0)) &&
     Object.keys(action).every(key => key === 'kind' || key === 'revision' || key === 'hunk')
-}
-
-function checkPreferences(value: unknown): asserts value is TaskPreference[] | undefined {
-  if (value !== undefined && (!Array.isArray(value) || !value.every(validTaskPreference))) {
-    throw new Error('Invalid task preferences.')
-  }
 }
 
 function errorMessage(error: unknown) {
@@ -374,17 +367,16 @@ function startDesktop(build?: DesktopBuild) {
     const { canvasId, dispatchId, status, buildDecisions } = run
     send('build-decisions', first ? run : { canvasId, dispatchId, status, buildDecisions })
   }
-  handle('run', (graph, id, mode, preferences) => runCanvas(graph, id, mode, preferences))
-  async function runCanvas(graph: unknown, id: unknown, requestedMode: unknown, preferences: unknown, continuingRetry = false) {
+  handle('run', (graph, id, mode) => runCanvas(graph, id, mode))
+  async function runCanvas(graph: unknown, id: unknown, requestedMode: unknown, continuingRetry = false) {
     const canvas = store.canvas(id)
     const { id: canvasId, projectId } = canvas
     if (runs.has(canvasId)) throw new Error('This canvas is already running.')
     const mode = runMode(requestedMode)
     checkGraph(graph)
-    checkPreferences(preferences)
     // Bind the run to the saved project, never to whichever tab is currently visible.
     store.edit(canvasId, graph)
-    const progress = store.begin(canvasId, mode, preferences, continuingRetry)
+    const progress = store.begin(canvasId, mode, continuingRetry)
     const { dispatchId, folder } = canvas.run!
     const controller = new AbortController()
     const run: ActiveRun = { controller, dispatchId, stopping: false }
@@ -428,7 +420,7 @@ function startDesktop(build?: DesktopBuild) {
         live: (nodeId: string, mentions: Mention[]) => liveTurn(projectId, { canvasId, nodeId }, mentions),
       }
       await runGraph(graph, folder, emit, controller.signal, respond, {
-        mode, progress, continuingRetry, onUsage, onActivity, mentionContext, preferences, resolveProvider: providers.resolve,
+        mode, progress, continuingRetry, onUsage, onActivity, mentionContext, resolveProvider: providers.resolve,
         appRestart: { run: () => canvas.run! },
         buildBackend: desktopBuilds(folder, GRAPHIT_SOURCE_ROOT, userData),
         onBuildDecisions(decisions) {
@@ -535,7 +527,7 @@ function startDesktop(build?: DesktopBuild) {
     if (chat) return chat
     // Git review can start in a new Quick Chat before its first message.
     const created: Chat = {
-      transcript: { id: chatId, projectId: store.project(projectId).id, turns: [], manual: false },
+      transcript: { id: chatId, projectId: store.project(projectId).id, turns: [] },
       reviews: new Map(),
     }
     chats.set(chatId, created)
@@ -690,13 +682,11 @@ function startDesktop(build?: DesktopBuild) {
       }
     })
   }
-  handleChat(async (chatId, projectId, message, settings, mentions, preferences, defaults, context, restartApp) => {
+  handleChat(async (chatId, projectId, message, settings, mentions, context, restartApp) => {
     checkChatId(chatId)
     checkProjectId(projectId)
     if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a chat message.')
-    checkPreferences(preferences)
-    if (!validModelSettings(settings) || !validModelSettings(defaults) ||
-        (preferences && defaults?.provider !== settings?.provider)) throw new Error('Invalid model settings.')
+    if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
     if (!validRanges(message, mentions)) throw new Error('Invalid chat mentions.')
     if (!validContext(context)) throw new Error('Invalid chat context.')
     if (restartApp !== undefined && typeof restartApp !== 'boolean') throw new Error('Invalid restart setting.')
@@ -705,7 +695,7 @@ function startDesktop(build?: DesktopBuild) {
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
     const turn = pinSources.beginTurn(chatId, store.project(projectId).id)
     const { transcript } = state
-    Object.assign(transcript, { settings, defaults, manual: preferences === undefined })
+    transcript.settings = settings
     // Keep the original ranges and detached mentions for the reconnecting editor.
     transcript.submitted = { draft: { text: message, mentions: mentions ?? [] }, context, restartApp }
     transcript.turns.push({ text: message.trim(), activity: [], reply: '', status: 'waiting' })
@@ -748,11 +738,11 @@ function startDesktop(build?: DesktopBuild) {
       }
       const node = {
         id: chatId, title: '', x: 0, y: 0, context,
-        ...chatInstruction(transcript.submitted.draft, restartApp), ...chatSelection(transcript),
+        ...chatInstruction(transcript.submitted.draft, restartApp), modelSettings: settings,
       }
       const event = await runTask({
         node,
-        workspace: folder, prompt, signal: controller.signal, respond, preferences,
+        workspace: folder, prompt, signal: controller.signal, respond,
         ...taskCheckout(projectId, folder, () => transcript.turns.at(-1)!.activity.flatMap(completedEdits)),
         chat: () => currentChat.session ??= createChat(folder, controller.signal, respond, {
           onProgress: onActivity, resolveProvider: currentChat.resolveProvider,
@@ -917,9 +907,9 @@ function startDesktop(build?: DesktopBuild) {
   try {
     const token = app.commandLine.getSwitchValue(restartSwitch)
     for (const canvas of library().takeAppRestart(token, build, restartFailure)) {
-      const { mode, preferences } = canvas.run!
+      const { mode } = canvas.run!
       const retry = typeof mode === 'object'
-      void runCanvas(canvas.graph, canvas.id, retry ? mode : 'resume', preferences, retry).catch(error => {
+      void runCanvas(canvas.graph, canvas.id, retry ? mode : 'resume', retry).catch(error => {
         if (!connection) restartFailure(errorMessage(error))
       })
     }

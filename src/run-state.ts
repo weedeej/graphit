@@ -3,7 +3,6 @@ import { isAbsolute, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { validVerifiedBuild, type BuildDecision } from './build-needs'
 import { checkGraph } from './graph-store'
-import { validTaskPreference, type TaskPreference } from './model-preferences'
 import { interruptProgress, prepareRun, progressAfterEdit, runOrder, taskGraph } from './plan'
 import { referenceKey } from './run-references'
 import { hasPending, type CanvasDoc, type Graph, type Progress, type RunMode, type UsageAttempt } from './shared'
@@ -50,7 +49,6 @@ export type RunState = {
   folder: string
   mode: RunMode
   graph: Graph
-  preferences: TaskPreference[]
   nodes: RunNode[]
   pendingDecisions: PendingDecision[]
   appRestarts?: AppRestart[]
@@ -142,7 +140,6 @@ export function validRun(doc: CanvasDoc) {
     typeof run.canvasId !== 'string' ||
     (run.mode !== 'run' && run.mode !== 'resume' && typeof run.mode?.retry !== 'string') ||
     !['running', 'interrupted', 'stopped', 'failed', 'completed'].includes(run.status) ||
-    !Array.isArray(run.preferences) || !run.preferences.every(validTaskPreference) ||
     !Array.isArray(run.nodes) || !Array.isArray(run.pendingDecisions)) return false
   checkGraph(run.graph)
   const parents = dependencies(run.graph)
@@ -258,7 +255,7 @@ export function canContinueAppRestart(doc: CanvasDoc) {
   return doc.run?.status === 'interrupted' && canRelaunchApp(doc, 'consumed')
 }
 
-export function beginRun(doc: CanvasDoc, mode: RunMode, preferences: TaskPreference[], folder: string, docs: CanvasDoc[],
+export function beginRun(doc: CanvasDoc, mode: RunMode, folder: string, docs: CanvasDoc[],
   continuingRetry = false) {
   const prior = mode === 'run' ? undefined : doc.run
   const restarting = hasFailedRestart(prior) || prior?.appRestarts?.some(r => r.state === 'pending')
@@ -298,7 +295,7 @@ export function beginRun(doc: CanvasDoc, mode: RunMode, preferences: TaskPrefere
   const run: RunState = {
     id: prior?.id ?? randomUUID(), dispatchId, status: 'running',
     canvasId: doc.id, projectId: doc.projectId, folder, mode: structuredClone(mode), graph: structuredClone(doc.graph),
-    preferences: preferences.map(({ text, settings }) => ({ text, settings: { ...settings } })), nodes, pendingDecisions: [],
+    nodes, pendingDecisions: [],
     // Resume and Retry share a run. Never re-arm a restart already used by that node.
     ...(prior?.appRestarts && {
       appRestarts: prior.appRestarts.filter(record => nodes.some(n => n.nodeId === record.nodeId))

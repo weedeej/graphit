@@ -5,7 +5,7 @@ import type { DesktopSession } from './background'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
 import type { CodexAnswer } from './codex-request'
-import { dispatchModel, lastModelSettings, taskPreferences } from './model-preferences'
+import { lastModelSettings } from './model-preferences'
 import { activityAfterEdit, interruptProgress, progressAfterEdit, prepareRun, settledActivity } from './plan'
 import {
   hasPending, interruptedUsage, updateUsage, type CanvasDoc, type ChoicePin, type Graph, type Progress, type PromptRequest, type RunMode,
@@ -379,19 +379,15 @@ export function useWorkspace(initial: DesktopSession) {
     let retained: Progress[] | undefined
     try {
       // Retrying a failed desktop launch starts no workers in this process.
-      const { retained: progress, pending } = mode === 'resume' && hasFailedRestart(doc.run)
-        ? { retained: doc.progress, pending: [] } : prepareRun(doc.graph, doc.progress, mode)
-      const tasks = new Set(pending)
-      const preferences = taskPreferences(doc.projectId)
-      const nodes = doc.graph.nodes.map(node => tasks.has(node) ? dispatchModel(node, preferences) : node)
-      const graph = { ...doc.graph, nodes }
+      const progress = mode === 'resume' && hasFailedRestart(doc.run)
+        ? doc.progress : prepareRun(doc.graph, doc.progress, mode).retained
       retained = progress
       update(id, prev => ({
-        ...prev, graph, progress, run: undefined, selection: null, showActivity: true, busy: true, stopping: false,
+        ...prev, progress, run: undefined, selection: null, showActivity: true, busy: true, stopping: false,
         activityScope: { start: prev.activity.length },
       }))
       warn('')
-      const saved = await window.graphit.run(graph, id, mode, preferences)
+      const saved = await window.graphit.run(doc.graph, id, mode)
       update(id, prev => finishRun(saved ? { ...prev, run: saved } : prev, doc.graph))
     } catch (e) {
       // A rejected run can already have committed results. The invoke reply can

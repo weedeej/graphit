@@ -1,7 +1,8 @@
 import { copyFile, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { build } from 'esbuild'
 
+const repository = resolve(import.meta.dirname, '../../..')
 const args = process.argv.slice(2)
 const [mode, staging, target = 'Graphit', reuse] = args
 const desktop = target === 'Graphit' || target === 'Graphit.exe'
@@ -11,14 +12,14 @@ if (args.length) {
       (!desktop && !['main.cjs', 'preload.cjs', 'renderer.js'].includes(target))) {
     throw new Error('Expected --intermediate <absolute staging folder> <Graphit build target> [verified desktop folder].')
   }
-  const folder = relative(process.cwd(), await realpath(staging))
-  if (/^(dist|release)([\\/]|$)/i.test(folder) || (await readdir(staging)).length) {
+  const folder = relative(repository, await realpath(staging))
+  if (/^(?:apps[\\/]desktop[\\/])?(dist|release)([\\/]|$)/i.test(folder) || (await readdir(staging)).length) {
     throw new Error('Use an empty staging folder outside dist and release.')
   }
 }
 
 const outdir = staging ? join(reuse ?? staging, 'dist') : 'dist'
-const inputs = new Set(['scripts/build.mjs', 'tsconfig.json', 'package.json', 'package-lock.json'])
+const inputs = new Set(['scripts/build.mjs', 'tsconfig.json', 'package.json', '../../package.json', '../../package-lock.json'])
 if (reuse) {
   // The caller verified this desktop and its inputs. Only the new package goes into staging.
   const paths = JSON.parse(await readFile(join(reuse, 'inputs.json'), 'utf8'))
@@ -53,7 +54,7 @@ async function bundle(options) {
 
 async function copyAssets() {
   const { Resvg } = await import('@resvg/resvg-js')
-  for (const path of ['src/index.html', '../graphit/assets/icon.svg']) {
+  for (const path of ['src/index.html', 'assets/icon.svg']) {
     inputs.add(path)
     await copyFile(path, join(outdir, basename(path)))
   }
@@ -71,7 +72,7 @@ async function buildNode(entries) {
     entryPoints: entries.map(name => 'src/' + name + '.ts'),
     platform: 'node',
     external: ['electron'],
-    define: { GRAPHIT_SOURCE_ROOT: JSON.stringify(dirname(import.meta.dirname)) },
+    define: { GRAPHIT_SOURCE_ROOT: JSON.stringify(repository) },
     target: 'node22',
     outExtension: { '.js': '.cjs' },
     write: false,

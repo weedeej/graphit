@@ -88,21 +88,22 @@ function stage(t) {
     return root
   }
   const root = mkdtempSync(join(temp, 'graphit-handoff-'))
-  const source = join(import.meta.dirname, '..')
-  const folder = join(root, 'graphit-prototype')
+  const source = join(import.meta.dirname, '../../..')
+  const repository = join(root, 'graphit')
+  const folder = join(repository, 'apps/desktop')
   if (!process.env.GRAPHIT_TEST_KEEP) t.after(() => {
     rmSync(root, { recursive: true, force: true, maxRetries: 10 })
   })
   else t.diagnostic('Staged at ' + root)
-  for (const path of ['src', 'scripts/build.mjs', 'package.json', 'package-lock.json', 'tsconfig.json',
-    '../graphit/assets/icon.svg']) {
-    cpSync(join(source, path), join(folder, path), { recursive: true })
+  for (const path of ['package.json', 'package-lock.json', 'apps/desktop/src', 'apps/desktop/scripts/build.mjs',
+    'apps/desktop/package.json', 'apps/desktop/tsconfig.json', 'apps/desktop/assets/icon.svg']) {
+    cpSync(join(source, path), join(repository, path), { recursive: true })
   }
   // The verifier checks real input paths. A junction to the development
   // checkout would give esbuild paths outside this isolated project.
-  for (const [path, pkg] of Object.entries(json(join(folder, 'package-lock.json')).packages)) {
-    if (!path || (pkg.dev && !/esbuild|resvg/.test(path))) continue
-    if (existsSync(join(source, path))) cpSync(join(source, path), join(folder, path), { recursive: true })
+  for (const [path, pkg] of Object.entries(json(join(repository, 'package-lock.json')).packages)) {
+    if (!path.includes('node_modules/') || pkg.link || (pkg.dev && !/esbuild|resvg/.test(path))) continue
+    if (existsSync(join(source, path))) cpSync(join(source, path), join(repository, path), { recursive: true })
   }
   const stage = join(root, 'desktop')
   mkdirSync(stage)
@@ -140,7 +141,8 @@ test('a join switches only the dependent task and respects Stop and failed start
   })
   const root = stage(t)
   const profile = mkdtempSync(join(root, 'profile-'))
-  const folder = join(root, 'graphit')
+  const folder = join(root, 'graphit-workspace')
+  mkdirSync(folder, { recursive: true })
   gate = join(profile, 'release')
   const log = join(profile, 'turns')
   const cache = join(root, 'verified')

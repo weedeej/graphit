@@ -1,6 +1,5 @@
 import { lstat } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
-import { prototypeRulesPath } from './codex'
 import { openResultSource } from './result-source'
 
 async function entry(path: string) {
@@ -23,13 +22,31 @@ async function ruleFolders(folder: string) {
   }
 }
 
-// Only fixed local instruction names reach the guarded text preview. Never
-// resolve links from the document itself or pass its contents to a turn.
+// Only fixed local instruction names reach the guarded text preview.
+// Never resolve links from the document itself.
 async function readRule(root: string, name: string) {
   const path = join(root, name)
   const source = await openResultSource(root, name).catch(() => null)
   if (!source) throw new Error('Could not read project rules at ' + path)
   return { path, text: source.text }
+}
+
+// Codex discovers the checkout's own instructions. Only Graphit's source
+// checkout also uses the optional planning workspace beside it.
+export async function sharedGraphitRule(folder: string, sourceRoot: string) {
+  if (relative(sourceRoot, folder) && relative(join(sourceRoot, 'apps', 'desktop'), folder)) return
+  const parent = dirname(sourceRoot)
+  const workspace = join(parent, 'graphit-workspace')
+  const directory = await entry(workspace)
+  if (!directory) return
+  // Reject junctions before looking up the file. Keep the directory in the
+  // guarded read as well so the file and its parent are both checked.
+  if (!directory.isDirectory()) throw new Error('Could not read project rules at ' + workspace)
+  const path = join(workspace, 'AGENTS.md')
+  if (!await entry(path)) return
+  const rule = await readRule(parent, relative(parent, path))
+  if (!rule.text.trim()) throw new Error('Empty Graphit instructions at ' + path)
+  return rule
 }
 
 export async function projectRules(folder: string, sourceRoot: string) {
@@ -43,14 +60,7 @@ export async function projectRules(folder: string, sourceRoot: string) {
       break
     }
   }
-  const shared = prototypeRulesPath(folder, sourceRoot)
-  if (shared) {
-    // Keep the sibling directory within the checked path so a junction
-    // cannot redirect the shared instruction read.
-    const parent = dirname(sourceRoot)
-    const rule = await readRule(parent, relative(parent, shared))
-    if (!rule.text.trim()) throw new Error('Empty Graphit instructions at ' + shared)
-    rules.push(rule)
-  }
+  const shared = await sharedGraphitRule(folder, sourceRoot)
+  if (shared) rules.push(shared)
   return rules
 }

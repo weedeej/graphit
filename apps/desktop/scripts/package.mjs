@@ -6,18 +6,20 @@ import { Resvg } from '@resvg/resvg-js'
 import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit'
 
 if (process.platform !== 'win32') throw new Error('Build Graphit.exe on Windows.')
+const repository = resolve(import.meta.dirname, '../../..')
+const release = join(repository, 'release')
 const { name, productName, version, main } = JSON.parse(await readFile('package.json', 'utf8'))
 const executable = productName + '.exe'
 
 async function releaseDirectory() {
-  let output = join('release', productName)
+  let output = join(release, productName)
   // Check the executable without truncating it before copying any files into its release.
   try {
     const file = await open(join(output, executable), 'r+')
     await file.close()
   } catch (error) {
     if (['EBUSY', 'EPERM', 'EACCES'].includes(error.code)) {
-      output = await mkdtemp(join('release', productName + '-' + version + '-'))
+      output = await mkdtemp(join(release, productName + '-' + version + '-'))
     } else if (error.code !== 'ENOENT') throw error
   }
   return output
@@ -27,7 +29,8 @@ export async function packageIntermediate(staging, dist) {
   if (productName !== 'Graphit' || main !== 'dist/main.cjs') {
     throw new Error('Intermediate packages require Graphit.exe with the dist/main.cjs entry point.')
   }
-  if (!isAbsolute(staging) || !isAbsolute(dist) || /^(dist|release)([\\/]|$)/i.test(relative(process.cwd(), staging))) {
+  if (!isAbsolute(staging) || !isAbsolute(dist) ||
+      /^(?:apps[\\/]desktop[\\/])?(dist|release)([\\/]|$)/i.test(relative(repository, staging))) {
     throw new Error('Expected separate absolute staging and desktop paths.')
   }
   const output = join(staging, 'Graphit')
@@ -77,12 +80,16 @@ async function packageGraphit(output, dist) {
   resources.outputResource(exe)
   await writeFile(join(output, executable), Buffer.from(exe.generate()))
 
-  const { packages } = JSON.parse(await readFile('package-lock.json', 'utf8'))
+  const { packages } = JSON.parse(await readFile(join(repository, 'package-lock.json'), 'utf8'))
   const notices = []
   for (const [path, pkg] of Object.entries(packages)) {
-    if (!path || pkg.dev || path.startsWith('node_modules/@types/')) continue
-    const license = (await readdir(path)).find((file) => /^license(\.|$)/i.test(file))
-    if (license) notices.push(path.slice('node_modules/'.length) + '\n' + await readFile(join(path, license), 'utf8'))
+    // The lock also contains workspace manifests and symlinks to the workspaces.
+    if (pkg.dev || pkg.link || !/^(?:apps\/desktop\/)?node_modules\//.test(path)) continue
+    const packageName = path.split('node_modules/').at(-1)
+    if (packageName.startsWith('@types/')) continue
+    const directory = join(repository, path)
+    const license = (await readdir(directory)).find((file) => /^license(\.|$)/i.test(file))
+    if (license) notices.push(packageName + '\n' + await readFile(join(directory, license), 'utf8'))
   }
   await writeFile(join(output, 'THIRD-PARTY-NOTICES.txt'), notices.join('\n\n'))
   console.log('Built ' + resolve(output, executable))

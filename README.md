@@ -1,6 +1,6 @@
-# Graphit prototype
+# Graphit
 
-Open [Graphit.exe](release/Graphit/Graphit.exe) on Windows. Graphit uses your existing Codex CLI login. If needed, run `codex login` in PowerShell.
+On Windows, open `Graphit.exe` in the packaged Graphit folder. To build it locally, see [Run from source](#run-from-source). Graphit uses your existing Codex CLI login. If needed, run `codex login` in PowerShell.
 
 ## Projects and canvases
 
@@ -52,9 +52,9 @@ Codex subagents inherit the model settings of the node or Quick Chat that launch
 
 ### Build on demand
 
-In **Needs**, choose **Source** when a child only needs its parents’ edits. For **Built artifact**, the Graphit project and its sibling `graphit-prototype` support the exact names `main.cjs`, `preload.cjs`, `renderer.js`, `Graphit` (desktop bundle) and `Graphit.exe` (Windows package). Only `Graphit.exe` requests packaging. Graphit waits for the listed producers and shares verified outputs under `intermediate-builds` in its profile. It rechecks inputs and outputs before dispatch. These builds leave `dist`, `release` and the release version unchanged.
+In **Needs**, choose **Source** when a child only needs its parents’ edits. For **Built artifact**, the Graphit monorepo root, `apps/desktop` and the sibling planning workspace `graphit-workspace` support the exact names `main.cjs`, `preload.cjs`, `renderer.js`, `Graphit` (desktop bundle) and `Graphit.exe` (Windows package). Only `Graphit.exe` requests packaging. Graphit waits for the listed producers and shares verified outputs under `intermediate-builds` in its profile. It rechecks inputs and outputs before dispatch. These builds leave `apps/desktop/dist`, `release` and the release version unchanged.
 
-For **Loaded capability**, use the exact name from [the node runtime registry](src/runtime-capabilities.json), such as `graphit_canvas_progress`. Add new node features to the registry alongside their implementation. If the active runtime lacks a required feature, Graphit waits for the producers, restarts only the dependent node’s worker from a verified build and checks the feature before continuing the same run. The desktop and work already in progress keep running. If startup or verification fails, Graphit keeps the prior runtime and saved checkpoints. Fix the issue and click **Resume** to try again.
+For **Loaded capability**, use the exact name from [the node runtime registry](apps/desktop/src/runtime-capabilities.json), such as `graphit_canvas_progress`. Add new node features to the registry alongside their implementation. If the active runtime lacks a required feature, Graphit waits for the producers, restarts only the dependent node’s worker from a verified build and checks the feature before continuing the same run. The desktop and work already in progress keep running. If startup or verification fails, Graphit keeps the prior runtime and saved checkpoints. Fix the issue and click **Resume** to try again.
 
 ## Stop, retry and resume
 
@@ -78,7 +78,7 @@ Each attempt starts a fresh temporary Codex CLI thread in the canvas's project f
 
 Quick Chat uses the same Codex permissions and approvals. Peer assignments, progress and messages provide context only. They cannot authorize new work, grant permissions or share access to another canvas.
 
-The node's task and applicable `AGENTS.md` instructions can direct Codex to another folder if your permissions allow it. For example, when a node starts in `graphit`, the shared Graphit rules direct Codex to make desktop app changes in `graphit-prototype`, where the local prototype instructions also apply.
+The node's task and applicable `AGENTS.md` instructions can direct Codex to another folder if your permissions allow it. For example, a node starting in the optional `graphit-workspace` planning repository makes desktop changes in `graphit/apps/desktop` under the local monorepo instructions. When a node or Quick Chat starts in the Graphit monorepo root or `apps/desktop`, Graphit also loads the sibling workspace’s `AGENTS.md` if present.
 
 Open **Git changes** in a node or Quick Chat. Graphit finds Git worktrees by looking up the project folder and the paths Codex reported editing. Each worktree shows its root, current branch and changes, including work by others. A pencil means Codex reported editing that file in this node or chat. It doesn't identify which lines Codex changed. Click a file to open its diff, then click a line number to comment. Choose **History** to see the file's commits.
 
@@ -94,7 +94,9 @@ The `versions` folder beside each `canvas.json` holds previous graph snapshots. 
 
 ## Run from source
 
-From the `graphit-prototype` checkout, run `npm ci` and then `npm start`. To rebuild the Windows app, run `npm run build` followed by `npm run package`.
+The [desktop app](apps/desktop/) is an npm workspace. Its [source](apps/desktop/src/), [tests](apps/desktop/tests/), [scripts](apps/desktop/scripts/) and [icon](apps/desktop/assets/icon.svg) are in this repository. You can build the app without the separate planning workspace.
+
+From the monorepo root, run `npm ci` and then `npm start`. To rebuild the Windows app, run `npm run build` followed by `npm run package`. The build writes to `apps/desktop/dist/`. The package command places the app in `release/Graphit/` at the repository root.
 
 If Windows has locked the running app, packaging leaves that build untouched and creates a separate folder under `release`. The command prints the full path to the new executable. Let all work finish or stop it, close the window and wait for the running build to exit before opening the new one.
 

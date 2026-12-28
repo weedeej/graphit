@@ -15,18 +15,19 @@ const runtimeBundle = 'node-runtime.cjs'
 const desktop = 'Graphit'
 const executable = 'Graphit.exe'
 const targets = [desktop, executable, 'main.cjs', 'preload.cjs', 'renderer.js']
-const shared = ['package.json', 'package-lock.json', 'tsconfig.json', 'scripts/build.mjs']
-const icon = '../graphit/assets/icon.svg'
+const shared = ['../../package.json', '../../package-lock.json', 'package.json', 'tsconfig.json', 'scripts/build.mjs']
+const icon = 'assets/icon.svg'
+const dependency = /^(?:\.\.\/\.\.\/)?node_modules\//
 const jobs = new Map<string, Promise<void>>()
 
 function checkTarget(target: string) {
   if (!targets.includes(target)) throw new BuildError('No Graphit build recipe is registered for this artifact.')
 }
 
-async function checkWorkspace(folder: string, root: string) {
+async function checkWorkspace(folder: string, repository: string, root: string) {
   const workspace = await realpath(folder)
-  if (relative(root, await realpath(root)) ||
-    (relative(root, workspace) && relative(join(root, '..', 'graphit'), workspace))) {
+  const allowed = [repository, root, join(repository, '..', 'graphit-workspace')]
+  if (!allowed.some(path => !relative(path, workspace)) || relative(root, await realpath(root))) {
     throw new BuildError('This project has no registered Graphit build recipe.')
   }
 }
@@ -68,6 +69,14 @@ function fixedInputs(root: string, target: string) {
 
 type Snapshot = { key: string; hashes: Map<string, string>; sourceNames?: string }
 
+// Only the hoisted dependency directory may introduce parent components in
+// esbuild's discovered paths. The repository manifests are fixed inputs.
+function discoveredInput(path: string) {
+  const prefix = dependency.exec(path)?.[0] ?? 'src/'
+  return path.startsWith(prefix) && !/[\\:]/.test(path) &&
+    path.slice(prefix.length).split('/').every(part => part && part !== '.' && part !== '..')
+}
+
 // The first build discovers its dependency graph. Capture candidate files before
 // it starts, then compare only those that esbuild actually used.
 async function snapshot(root: string, target: string, signal: AbortSignal, paths?: string[]): Promise<Snapshot> {
@@ -79,12 +88,14 @@ async function snapshot(root: string, target: string, signal: AbortSignal, paths
   if (!paths) {
     paths = [...new Set([...required, ...names.map(path => 'src/' + path)])].sort()
   } else if (!Array.isArray(paths) || required.some(path => !paths?.includes(path)) ||
-    paths.some(path => typeof path !== 'string' || (!required.includes(path) &&
-      (!/^(src|node_modules)\//.test(path) || /[\\:]/.test(path) || path.split('/').includes('..'))))) {
+    paths.some(path => typeof path !== 'string' || (!required.includes(path) && !discoveredInput(path)))) {
     throw new BuildError('Incomplete Graphit build input list.')
   }
-  const inputs = await Promise.all(paths.map(async path =>
-    [path, hash(await readFile(join(root, path), { signal }))] as const))
+  const inputs = await Promise.all(paths.map(async path => {
+    const file = join(root, path)
+    if (relative(file, await realpath(file))) throw new BuildError('A Graphit build input is redirected.')
+    return [path, hash(await readFile(file, { signal }))] as const
+  }))
   return { key: hash(JSON.stringify([root, target, inputs])), hashes: new Map(inputs),
     sourceNames: full ? hash(JSON.stringify(names)) : undefined }
 }
@@ -212,7 +223,7 @@ async function build(root: string, cache: string, target: string, before: Snapsh
   for (const [path, digest] of after.hashes) {
     // The lockfile pins installed dependencies before compilation. Keep the
     // actual imported files in the evidence as well for subsequent checks.
-    if (!path.startsWith('node_modules/') && digest !== before.hashes.get(path)) {
+    if (!dependency.test(path) && digest !== before.hashes.get(path)) {
       throw new BuildError('The Graphit build inputs changed. Check the requirement again.')
     }
   }
@@ -254,7 +265,8 @@ async function share(root: string, cache: string, target: string, before: Snapsh
   }
 }
 
-export function desktopBuilds(folder: string, root: string, userData: string): BuildBackend {
+export function desktopBuilds(folder: string, repository: string, userData: string): BuildBackend {
+  const root = join(repository, 'apps', 'desktop')
   const cache = join(userData, 'intermediate-builds', hash(root))
   const pending = new WeakMap<BuildTarget, Snapshot>()
   // A published decision describes a build, but only a fresh local inspection
@@ -263,7 +275,7 @@ export function desktopBuilds(folder: string, root: string, userData: string): B
 
   async function verifyRuntime(build: VerifiedBuild, required: string[], signal: AbortSignal) {
     signal.throwIfAborted()
-    await checkWorkspace(folder, root)
+    await checkWorkspace(folder, repository, root)
     const match = await lookup(root, cache, desktop, signal)
     signal.throwIfAborted()
     if (!match?.code || inspected.get(build) !== match.proof || !isDeepStrictEqual(build, match.build) ||
@@ -279,7 +291,7 @@ export function desktopBuilds(folder: string, root: string, userData: string): B
       signal.throwIfAborted()
       const target = need.kind === 'runtime' ? desktop : need.target
       checkTarget(target)
-      await checkWorkspace(folder, root)
+      await checkWorkspace(folder, repository, root)
       if (need.kind === 'runtime' && !(await readCapabilities(root)).includes(need.target)) {
         throw new BuildError('The requested capability is missing from the Graphit source registry.')
       }
@@ -298,7 +310,7 @@ export function desktopBuilds(folder: string, root: string, userData: string): B
     async build(request, signal) {
       signal.throwIfAborted()
       checkTarget(request.target)
-      await checkWorkspace(folder, root)
+      await checkWorkspace(folder, repository, root)
       const before = pending.get(request) ?? await snapshot(root, request.target, signal)
       if (before.key !== request.inputKey) throw new BuildError('The Graphit build inputs changed.')
       await share(root, cache, request.target, before, signal)

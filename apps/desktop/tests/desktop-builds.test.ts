@@ -1,7 +1,7 @@
-// node_modules/.bin/esbuild tests/desktop-builds.test.ts --bundle --platform=node | node
+// ../../node_modules/.bin/esbuild tests/desktop-builds.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, watch, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, watch, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -21,7 +21,7 @@ import { join } from 'node:path'
 const [flag, stage, target, reuse] = process.argv.slice(2)
 if (flag !== '--intermediate') throw Error()
 await appendFile('requests', target + (reuse ? ' from desktop' : '') + '\\n')
-const inputs = ['scripts/build.mjs', 'package.json', 'package-lock.json', 'tsconfig.json']
+const inputs = ['scripts/build.mjs', 'package.json', '../../package.json', '../../package-lock.json', 'tsconfig.json']
 const dist = join(stage, 'dist')
 const full = target === 'Graphit' || target === 'Graphit.exe'
 if (reuse) {
@@ -34,7 +34,7 @@ if (reuse) {
     await writeFile(join(dist, 'main.cjs'), '// Graphit runtime capabilities: ' + JSON.stringify(names) + '\\nmain')
   }
   if (full || target === 'preload.cjs') {
-    inputs.push('src/preload.ts', 'src/shared.ts')
+    inputs.push('src/preload.ts', 'src/shared.ts', '../../node_modules/example/index.js', 'node_modules/local/index.js')
     await writeFile(join(dist, 'preload.cjs'), 'preload')
   }
   if (full || target === 'renderer.js') {
@@ -43,7 +43,7 @@ if (reuse) {
     await writeFile(join(dist, 'renderer.css'), 'css')
   }
   if (full) {
-    inputs.push('src/index.html', '../graphit/assets/icon.svg')
+    inputs.push('src/index.html', 'assets/icon.svg')
     for (const path of ['index.html', 'icon.svg', 'icon.png']) await writeFile(join(dist, path), path)
     if (existsSync('src/node-runtime.ts')) {
       inputs.push('src/node-runtime.ts')
@@ -67,22 +67,26 @@ await writeFile(join(stage, 'inputs.json'), JSON.stringify(inputs))
 async function fixture(t: TestContext, extra = '') {
   const dir = await mkdtemp(join(tmpdir(), 'graphit-intermediate-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const root = join(dir, 'graphit-prototype')
-  const other = join(dir, 'graphit')
+  const repository = join(dir, 'graphit')
+  const root = join(repository, 'apps', 'desktop')
+  const other = join(dir, 'graphit-workspace')
+  await mkdir(other)
   const profile = join(dir, 'profile')
   const write = async (path: string, text: string) => {
     const file = join(root, path)
     await mkdir(dirname(file), { recursive: true })
     await writeFile(file, text)
   }
-  for (const path of ['tsconfig.json', 'package-lock.json', 'src/main.ts', 'src/shared.ts', 'src/preload.ts',
-    'src/renderer.tsx', 'src/index.html', 'scripts/package.mjs', '../graphit/assets/icon.svg']) await write(path, path)
-  await write('package.json', JSON.stringify({ name: 'graphit-prototype', productName: 'Graphit', version: 'test', main: 'dist/main.cjs' }))
+  for (const path of ['tsconfig.json', '../../package.json', '../../package-lock.json', 'src/main.ts', 'src/shared.ts',
+    'src/preload.ts', 'src/renderer.tsx', 'src/index.html', 'scripts/package.mjs', 'assets/icon.svg',
+    '../../node_modules/example/index.js', 'node_modules/local/index.js']) await write(path, path)
+  await write('package.json', JSON.stringify({ name: '@graphit/desktop', productName: 'Graphit', version: 'test', main: 'dist/main.cjs' }))
   await write('src/runtime-capabilities.json', JSON.stringify(['Preview', 'Compare']))
   await write('scripts/build.mjs', recipe + extra)
-  const backend = desktopBuilds(root, root, profile)
-  const sibling = desktopBuilds(other, root, profile)
-  return { root, profile, write, backend, sibling }
+  const backend = desktopBuilds(repository, repository, profile)
+  const sibling = desktopBuilds(other, repository, profile)
+  const app = desktopBuilds(root, repository, profile)
+  return { repository, root, profile, write, backend, sibling, app }
 }
 
 async function build(backend: BuildBackend, target: string) {
@@ -97,20 +101,20 @@ async function build(backend: BuildBackend, target: string) {
 }
 
 test('only exact local recipes are allowed, and missing capabilities cannot trigger speculative builds', async t => {
-  const { backend, root, profile } = await fixture(t)
+  const { backend, repository, root, profile } = await fixture(t)
   assert.ok(backend.loaded('graphit_canvas_progress'))
   assert.ok(!backend.loaded('Preview'))
   await assert.rejects(backend.inspect(runtime('preview'), signal), /source registry/)
   await assert.rejects(backend.inspect(artifact('Graphit.exe --release'), signal), /recipe/)
-  const foreign = desktopBuilds(dirname(root), root, profile)
+  const foreign = desktopBuilds(dirname(root), repository, profile)
   const { target } = await backend.inspect(artifact('Graphit'), signal)
   await assert.rejects(foreign.inspect(artifact('Graphit'), signal), /recipe/)
   await assert.rejects(foreign.build(target, signal), /recipe/)
   assert.equal(existsSync(profile), false)
 })
 
-test('sibling declarations share a verified desktop and its individual outputs without changing the live registry', async t => {
-  const { backend, sibling, root } = await fixture(t)
+test('the repo, desktop and workspace share a verified desktop without changing the live registry', async t => {
+  const { backend, sibling, app, root } = await fixture(t)
   const first = await backend.inspect(runtime('Preview'), signal)
   const second = await sibling.inspect(runtime('Compare'), signal)
   assert.deepEqual(first.target, second.target)
@@ -119,10 +123,44 @@ test('sibling declarations share a verified desktop and its individual outputs w
   assert.deepEqual(desktop.target, first.target)
   assert.deepEqual(desktop.verified?.capabilities, ['Preview', 'Compare'])
   assert.equal(backend.loaded('Preview'), false)
-  const entry = await backend.inspect(artifact('renderer.js'), signal)
+  const entry = await app.inspect(artifact('renderer.js'), signal)
   assert.equal(entry.verified?.path, join(desktop.verified!.path, 'renderer.js'))
   assert.equal(await readFile(join(root, 'requests'), 'utf8'), 'Graphit\n')
   for (const path of ['release', 'dist']) assert.equal(existsSync(join(root, path)), false)
+})
+
+test('workspace metadata, desktop assets and imported local or hoisted files invalidate cached builds', async t => {
+  const { backend, write } = await fixture(t)
+  const verified = await build(backend, 'Graphit')
+  const need = artifact('Graphit')
+  for (const path of ['../../package.json', '../../package-lock.json', 'assets/icon.svg',
+    '../../node_modules/example/index.js', 'node_modules/local/index.js']) {
+    await write(path, 'changed')
+    assert.equal((await backend.inspect(need, signal)).verified, undefined, path)
+    await write(path, path)
+    assert.deepEqual((await backend.inspect(need, signal)).verified, verified, path)
+  }
+})
+
+test('input evidence cannot traverse out of the hoisted dependency directory', async t => {
+  const { backend } = await fixture(t, `
+    inputs.push('../../node_modules/../package.json')
+    await writeFile(join(stage, 'inputs.json'), JSON.stringify(inputs))
+  `)
+  const need = artifact('Graphit')
+  const { target } = await backend.inspect(need, signal)
+  await assert.rejects(backend.build(target, signal), /input list/)
+  assert.equal((await backend.inspect(need, signal)).verified, undefined)
+})
+
+test('a redirected hoisted dependency cannot supply build evidence', async t => {
+  const { backend, repository, root } = await fixture(t, `
+    inputs.push('../../node_modules/redirected/main.ts')
+    await writeFile(join(stage, 'inputs.json'), JSON.stringify(inputs))
+  `)
+  await symlink(join(root, 'src'), join(repository, 'node_modules', 'redirected'), 'junction')
+  const { target } = await backend.inspect(artifact('Graphit'), signal)
+  await assert.rejects(backend.build(target, signal), /redirected/)
 })
 
 test('a partial bundle stays valid across unrelated edits but a changed dependency or output prevents reuse', async t => {
@@ -154,9 +192,9 @@ test('packaging can reuse a desktop, preserves the original version and verifies
 })
 
 test('packaged artifacts stay bound to their profile and current input graph', async t => {
-  const { backend, root, profile, write } = await fixture(t)
+  const { backend, repository, root, profile, write } = await fixture(t)
   const request = artifact('Graphit.exe')
-  const other = desktopBuilds(root, root, join(profile, 'other'))
+  const other = desktopBuilds(root, repository, join(profile, 'other'))
   const original = await build(backend, request.target)
   assert.equal((await other.inspect(request, signal)).verified, undefined)
   await writeFile(join(dirname(original.path), 'debug.log'), 'Crashpad: startup diagnostic')
@@ -280,8 +318,8 @@ test('a desktop without a worker can serve artifacts but must be rebuilt once th
 })
 
 test('only the locally inspected desktop can supply a worker for all requested capabilities', async t => {
-  const { backend, root, profile, verified, marker } = await replacement(t)
-  const foreign = desktopBuilds(dirname(root), root, profile)
+  const { backend, repository, root, profile, verified, marker } = await replacement(t)
+  const foreign = desktopBuilds(dirname(root), repository, profile)
   await assert.rejects(foreign.restart!(verified, ['Preview'], signal), /recipe/)
   await assert.rejects(backend.restart!(structuredClone(verified), ['Preview'], signal), /could not be verified/)
   await assert.rejects(backend.restart!(verified, ['Preview', 'Missing'], signal), /could not be verified/)

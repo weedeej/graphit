@@ -359,13 +359,13 @@ If a selection is stale or an error reports that a rejection took effect, refres
 
 ## Host integration
 
-The [desktop host](../src/mcp-host.ts) authenticates each request before passing it to the [server](../src/external-mcp.ts). Its `ExternalConnection` provides a nonblank `connectionId` and a synchronous `authorize({ connectionId, tool, projectId })` callback. Graphit requires an explicit `true` for tool discovery and invocation, then checks each project before returning data. Custom hosts must return `true` from the optional `allProjects()` callback to allow `graphit_branch_result` or Git access to additional checkouts outside saved projects. Client metadata and arguments grant no access.
+The [desktop host](../apps/desktop/src/mcp-host.ts) authenticates each request before passing it to the [server](../apps/desktop/src/external-mcp.ts). Its `ExternalConnection` provides a nonblank `connectionId` and a synchronous `authorize({ connectionId, tool, projectId })` callback. Graphit requires an explicit `true` for tool discovery and invocation, then checks each project before returning data. Custom hosts must return `true` from the optional `allProjects()` callback to allow `graphit_branch_result` or Git access to additional checkouts outside saved projects. Client metadata and arguments grant no access.
 
 External clients can review canvas proposals within their grants. They cannot manage keys, answer agent approval requests or invoke internal agent tools. The `graphit_request_user_input` fallback belongs to node and Quick Chat agents. MCP authorization keys grant no additional permissions to those agents.
 
-Run the [HTTP client checks](../tests/external-mcp-http.test.mjs) and [isolated checks](../tests/external-mcp.test.mjs) from the repository root. The [stdio test host](../tests/external-mcp-host.mjs) always creates a temporary example profile and accepts no profile arguments.
+Run the [HTTP client checks](../apps/desktop/tests/external-mcp-http.test.mjs) and [isolated checks](../apps/desktop/tests/external-mcp.test.mjs) from the repository root. The [stdio test host](../apps/desktop/tests/external-mcp-host.mjs) always creates a temporary example profile and accepts no profile arguments.
 
 ```sh
-node --test tests/external-mcp-branches.test.mjs
-node --test tests/external-mcp-http.test.mjs tests/external-mcp-git.test.mjs tests/external-mcp-graph.test.mjs tests/external-mcp-inputs.test.mjs tests/external-mcp.test.mjs
+node --test apps/desktop/tests/external-mcp-branches.test.mjs
+node --test apps/desktop/tests/external-mcp-http.test.mjs apps/desktop/tests/external-mcp-git.test.mjs apps/desktop/tests/external-mcp-graph.test.mjs apps/desktop/tests/external-mcp-inputs.test.mjs apps/desktop/tests/external-mcp.test.mjs
 ```

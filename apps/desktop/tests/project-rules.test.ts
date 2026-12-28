@@ -1,4 +1,4 @@
-// node_modules/.bin/esbuild tests/project-rules.test.ts --bundle --platform=node --external:electron | node
+// node_modules/.bin/esbuild apps/desktop/tests/project-rules.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,7 +9,7 @@ import { projectRules } from '../src/project-rules'
 function setup(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-rules-')))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const source = join(root, 'graphit-prototype')
+  const source = join(root, 'graphit')
   const other = join(root, 'other')
   mkdirSync(source)
   mkdirSync(other)
@@ -46,15 +46,29 @@ test('outside Git only current local rules appear and links in the text are left
   assert.deepEqual(await read(other), [local])
 })
 
-test('only the prototype checkout includes the additional shared Graphit guidance', async t => {
+test('only the Graphit checkout and desktop workspace include the shared planning guidance', async t => {
   const { root, source, other, write, read } = setup(t)
-  const shared = join(root, 'graphit')
+  const shared = join(root, 'graphit-workspace')
+  const desktop = join(source, 'apps', 'desktop')
+  mkdirSync(join(source, '.git'))
+  mkdirSync(desktop, { recursive: true })
   mkdirSync(shared)
   const guidance = write(shared, 'Shared project rules')
-  const local = write(source, 'Prototype rules')
+  const local = write(source, 'Monorepo rules')
+  const app = write(desktop, 'Desktop rules')
   const unrelated = write(other, 'Other project rules')
   assert.deepEqual(await read(source), [local, guidance])
+  assert.deepEqual(await read(desktop), [local, app, guidance])
+  assert.deepEqual(await read(shared), [guidance])
   assert.deepEqual(await read(other), [unrelated])
+})
+
+test('a standalone checkout works without the planning workspace or its instructions', async t => {
+  const { root, source, write, read } = setup(t)
+  const local = write(source, 'Monorepo rules')
+  assert.deepEqual(await read(source), [local])
+  mkdirSync(join(root, 'graphit-workspace'))
+  assert.deepEqual(await read(source), [local])
 })
 
 test('rules never preview hard-linked files or follow a redirected shared folder', async t => {
@@ -65,6 +79,15 @@ test('rules never preview hard-linked files or follow a redirected shared folder
   const target = join(root, 'target')
   mkdirSync(target)
   write(target, 'Unrelated rules')
-  symlinkSync(target, join(root, 'graphit'), 'junction')
+  symlinkSync(target, join(root, 'graphit-workspace'), 'junction')
+  await assert.rejects(read(source), /Could not read project rules/)
+})
+
+test('shared Graphit instructions cannot redirect to a hard-linked file', async t => {
+  const { root, source, write, read } = setup(t)
+  const shared = join(root, 'graphit-workspace')
+  mkdirSync(shared)
+  const privateFile = write(root, 'Private', 'private.txt')
+  linkSync(privateFile.path, join(shared, 'AGENTS.md'))
   await assert.rejects(read(source), /Could not read project rules/)
 })

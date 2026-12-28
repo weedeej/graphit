@@ -7,7 +7,9 @@ Graphit starts a [Streamable HTTP](https://modelcontextprotocol.io/specification
 1. In Graphit, open **Settings → MCP Server**. Copy the URL with `127.0.0.1` for a client on the same computer. For another device, copy the URL for the IPv4 network the devices share.
 2. Under **Authorization Keys**, choose **Create key**. Select the projects this client may access or choose **All projects** to include current and future projects. Choose **Create key** and copy the full key before selecting **Done**. Graphit saves a digest and cannot display the secret again.
 3. In the client, choose **Streamable HTTP**, paste the URL including `/mcp`, and send the header `Authorization: Bearer <key>` with every request. If the client has a bearer token field, enter only the key. Keep the key out of URLs, command history and source control.
-4. Connect and run `tools/list` to see the available tools and their input schemas. In each project the key grants access to, the client can read saved graphs and project rules, change canvases and models, and read, message or close the shared Quick Chat. It can also [review and revert eligible edits, stage files and commit locally](#git-review-and-local-commits) and [compare experiments and adopt changes](#isolated-branches-and-adoption). All keys can inspect provider metadata and profile settings. **All projects** keys can also create isolated branches and manage providers and automatic canvas completion across the profile.
+4. Connect and run `tools/list` to see the available tools and their input schemas.
+
+In each authorized project, a client can read graphs and rules, edit canvases, select models, start and stop runs, and read, message or close the shared Quick Chat. It can also [review and revert eligible edits, stage files and commit locally](#git-review-and-local-commits) and [compare experiments and adopt changes](#isolated-branches-and-adoption). Any key can inspect provider metadata, list models for saved providers and read profile settings. Only **All projects** keys can add a new project folder, create isolated branches, manage providers or change automatic canvas completion.
 
 Use a separate key per client. The public key ID is the client's `connectionId` across stateless HTTP requests. Clients sharing a key share the same identity and access. To end access, revoke the matching ID under **Authorization Keys**. To change a scope, create a replacement key and revoke the old one.
 
@@ -66,6 +68,17 @@ Read `structuredContent` for the inventory or the resolved `target`. Both includ
 
 An unavailable tool raises `ProtocolError`. Invalid arguments or an unavailable target return `isError: true` with an explanation in `content`. Refresh the list if IDs are stale or mismatched. Graphit never substitutes the active canvas.
 
+## Run the Start Node and open Quick Chat
+
+The [desktop tour](../README.md#get-started) highlights controls and offers **Use Codex** or **Add provider** → **Save** → **Use** in **Settings**. These client calls work independently of the tour. Both nodes and Quick Chat use the installed Codex CLI for tools and approvals, even when a provider supplies the model.
+
+1. Call `graphit_get_codex_status` and check `status.installed`. For Codex, also check `status.signedIn`. For a saved provider, pass its `id` from `graphit_list_providers` as `provider` to `graphit_list_models` and check that `models` is nonempty. This lookup requires neither a project nor a Codex login.
+2. Find the folder's `projectId` in `graphit_list_projects`. To use a project-scoped key for a new folder, first add it with **New Project** on the desktop and create a key that includes it. An **All projects** client can call `graphit_open_project` with the absolute local `folder` and use `project.projectId`.
+3. Call `graphit_create_canvas` with `projectId`. Keep `canvas.canvasId` and use `canvas.graph.startId` as the Start Node's `nodeId`.
+4. For a saved provider, call `graphit_set_model_settings` with `projectId`, `canvasId`, `nodeId` and `modelSettings: { provider, model }`. Use the provider ID and a listed `model`. For either connection, call `graphit_edit_node` with the three IDs and your task in `instruction`.
+5. Call `graphit_start_run` with `projectId`, `canvasId` and a new `requestId`. [Follow the run](#follow-a-run) using the returned IDs. Check that the run and Start Node both have `status: "completed"` and that the node has nonempty `output`. This is the result shown under **Output**.
+6. Call `graphit_open_chat` with the same `projectId`. A new Quick Chat focuses **Message** without sending anything.
+
 ## Quick Chat
 
 Each project has one temporary Quick Chat shared by the desktop and clients with project access. Unsent desktop drafts stay local. Use `graphit_list_targets` to find an open chat without bringing it to the front. Reopening Quick Chat after closing it starts an empty chat with a new `chatId`.
@@ -121,7 +134,7 @@ For results, code and pins, supply optional `editedText` inside `selection` to r
 | Tool | Arguments | Result alongside `connectionId` |
 | --- | --- | --- |
 | `graphit_get_codex_status` | `{}` | `status` with `installed`, plus `version` and `signedIn` when known |
-| `graphit_list_models` | `projectId`, optional `provider` | `defaults` and `models` for the project. Omit `provider` for Codex, use a saved provider ID from Graphit, or supply a named provider ID from Codex configuration. |
+| `graphit_list_models` | `provider` or `projectId` or both | Returns `defaults` and `models`. A saved Graphit provider ID works with or without `projectId`. For Codex, supply `projectId` and optionally a named provider ID from Codex configuration. |
 | `graphit_list_providers` | `{}` | `providers` with IDs, names, base URLs, `hasApiKey` and `headerNames` |
 | `graphit_save_provider` | `name`, `baseUrl`, optional `id`, `apiKey`, `headers` | Updated `providers`. Omit `id` to add a provider or supply its ID to edit it. |
 | `graphit_delete_provider` | `id`, `confirm: true` | Verify the provider in `graphit_list_providers` before confirming. Removes its project defaults and returns the remaining `providers`. |
@@ -355,6 +368,7 @@ If a selection is stale or an error reports that a rejection took effect, refres
 - HTTP 401 means the bearer key is missing, incorrect or revoked. Check the header on every request.
 - HTTP 403 means the address or origin check failed. Use a URL from Settings on the same machine or a directly connected IPv4 subnet. Clients that send `Origin` must use the server's own origin.
 - If a target is missing, check the key's project selection and refresh `graphit_list_targets`. A closed Quick Chat is unavailable.
+- If Graphit cannot read a saved `canvas.json` at startup, it leaves the file in place and omits that canvas from the client inventory. Call `graphit_get_project` with `projectId` to find healthy canvases, including closed and completed ones. Use their IDs with `graphit_get_canvas`. Snapshots in `versions` contain earlier graphs only. A complete backup of `canvas.json` can also restore saved run results and activity. See [Local storage](../README.md#local-storage) for manual recovery.
 
 ## Host integration
 

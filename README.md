@@ -1,10 +1,22 @@
 # Graphit
 
-On Windows, open `Graphit.exe` in the packaged Graphit folder. To build it locally, see [Run from source](#run-from-source). Graphit uses your existing Codex CLI login. If needed, run `codex login` in PowerShell.
+On Windows, open the packaged Graphit folder in File Explorer and double-click `Graphit.exe`. Keep the other files and folders alongside it. To build Graphit locally, see [Run from source](#run-from-source).
+
+## Get started
+
+Graphit needs the Codex CLI for both nodes and Quick Chat. If you use an [OpenAI-compatible provider](#openai-compatible-providers), the provider handles model requests and receives the task context. The installed CLI still runs tools and manages approvals.
+
+1. Open **Settings** in the sidebar or use the gear in the tab bar if the sidebar is hidden. Check the Codex CLI status under **Providers**. If the CLI is missing, make sure Node.js and npm are installed, run `npm install -g @openai/codex` in PowerShell and click **Check again**. The first-run tour offers two ways to connect.
+   - To use Codex, click **Use Codex** when the status reads **Signed in**. If you're signed out, first run `codex login` in PowerShell, finish signing in and click **Check again**.
+   - To use a provider, click **Add provider**. Enter its **Name**, **Base URL** and any required credentials. Click **Save**, then **Use** beside the saved provider. Graphit checks that it can list the provider's models. This option does not require a Codex login.
+2. Click **New Project** and choose the folder where Codex should work. Graphit adds the project without creating a canvas.
+3. Click **Add canvas** (**+**) beside the project. Graphit opens a blank canvas with the **Start Node** selected.
+4. If you connected a provider, open **Model settings** and choose the **Provider** and **Model**. In the **Start Node**, enter your task in **Instructions** and click **Run**. Respond to any questions or approval requests. When the run succeeds, read the result under **Output**.
+5. If the sidebar is hidden, click **Show sidebar**. Click **Quick Chat** beside the same project. Graphit focuses the **Message** field without sending anything.
 
 ## Projects and canvases
 
-Click **New Project** and choose a folder. Choosing a folder you've already opened returns to its project. Each project can have multiple saved canvases. Use **+** beside the project or in the tab row to add a canvas and edit its title to rename it.
+If you choose a folder you've already added, Graphit returns to the existing project. Each project can have multiple saved canvases. Use **+** beside the project or in the tab row to add a canvas and edit its title to rename it.
 
 Switch canvases by clicking a tab or a canvas in the sidebar. Closing a tab leaves the saved canvas in the sidebar. Each canvas keeps its graph, results and activity.
 
@@ -88,25 +100,41 @@ On a node or Quick Chat result, choose **Try an isolated branch**. Check the sta
 
 ## Local storage
 
-Graphit stores the project list and tabs in `%APPDATA%\graphit-prototype\library.json`. Each `canvases\<canvas-id>\canvas.json` contains the graph, progress and activity for that canvas. Upgrading imports the previous `workspace.json` and `graph.json` once and leaves them and the old `versions` folder intact.
+On Windows, enter `%APPDATA%\graphit-prototype` in the File Explorer address bar to open Graphit's default profile. The `library.json` file lists projects, canvas IDs and open tabs. Each `canvases\<canvas-id>\canvas.json` stores that canvas's graph, run results, progress and activity. Upgrading imports the previous `workspace.json` and `graph.json` once and leaves them and the old `versions` folder intact.
 
-The `versions` folder beside each `canvas.json` holds previous graph snapshots. To restore one, let all work finish or stop it, close the window and wait for Graphit to exit. Back up the canvas folder. Replace only the `graph` property in `canvas.json` with the snapshot's contents, set `progress` and `activity` to `[]`, then reopen Graphit.
+If a `canvas.json` file is missing or damaged, Graphit skips that canvas at startup and keeps its ID in the library. You can still open healthy canvases from their tabs or expand the project in the sidebar and select a canvas. Look under **Completed** for canvases marked done. A damaged `library.json` can still prevent the library from opening.
+
+On linked canvases, Graphit clears results that depended on the unavailable canvas. After restoring the source, click **Resume** to rerun the affected tasks and reuse independent results. If no progress remains, click **Run**.
+
+A valid backup of the complete `canvas.json` file can restore the graph, results and activity saved at the time of the backup.
+
+1. Let all work finish or stop it. Close the window and wait for Graphit to exit.
+2. Copy the affected canvas folder to a safe location, including the damaged file and its `versions` folder if present.
+3. Restore the backed-up file to its original path, `canvases\<canvas-id>\canvas.json`. Keep the original canvas and project IDs.
+4. Reopen Graphit and select the restored canvas in the sidebar.
+
+The `versions` folder beside `canvas.json` holds earlier graph snapshots. If you have only a snapshot, you can use its nodes, instructions and connections to rebuild the graph on a new canvas. A snapshot cannot replace `canvas.json` or recover run results, progress or activity.
 
 ## Run from source
 
-The [desktop app](apps/desktop/) is an npm workspace. Its [source](apps/desktop/src/), [tests](apps/desktop/tests/), [scripts](apps/desktop/scripts/) and [icon](apps/desktop/assets/icon.svg) are in this repository. You can build the app without the separate planning workspace.
+The [desktop app](apps/desktop/) is an npm workspace. Its [source](apps/desktop/src/), [tests](apps/desktop/tests/) and [scripts](apps/desktop/scripts/) are in this repository. You can build the app from a single checkout.
 
-From the monorepo root, run `npm ci` and then `npm start`. To rebuild the Windows app, run `npm run build` followed by `npm run package`. The build writes to `apps/desktop/dist/`. The package command places the app in `release/Graphit/` at the repository root.
+Install Node.js 22.12.0 or later with npm. Open PowerShell in the monorepo root, where [package.json](package.json) and [package-lock.json](package-lock.json) are located. Run `npm ci` to install the workspace dependencies.
+
+- Run `npm start` to build and launch the desktop app from source.
+- On Windows, run `npm run build` and then `npm run package` to create a package. The build writes to `apps/desktop/dist/`. The package command uses that build to create `release/Graphit/Graphit.exe`.
+
+The [build script](apps/desktop/scripts/build.mjs) copies [apps/desktop/assets/icon.svg](apps/desktop/assets/icon.svg) into `apps/desktop/dist/`. The [packaging script](apps/desktop/scripts/package.mjs) renders the SVG at multiple sizes and embeds the icons in `Graphit.exe`.
 
 If Windows has locked the running app, packaging leaves that build untouched and creates a separate folder under `release`. The command prints the full path to the new executable. Let all work finish or stop it, close the window and wait for the running build to exit before opening the new one.
 
 ## OpenAI-compatible providers
 
-Graphit uses the installed Codex CLI. Choose a provider that supports OpenAI model listing (`GET /models`) and the Responses API (`POST /responses`) with streaming, tool calls and structured results for runnable nodes. The selected provider receives task context. Codex continues to handle tools and approvals.
+Choose a provider that supports OpenAI model listing (`GET /models`) and the Responses API (`POST /responses`) with streaming, tool calls and structured results for runnable nodes.
 
 1. Open **Settings** in the sidebar or use the gear in the tab bar when the sidebar is hidden. **Providers** shows the Codex CLI status and saved providers.
-2. Choose **Add provider**. Enter a name and the API base URL (for example, `http://127.0.0.1:1234/v1`, without `/responses`).
-3. For Bearer authentication, enter the key in **API key**. If your provider expects the key in a header such as `X-API-Key`, leave **API key** blank and use **Add header** to enter the header name and its full value. Graphit sends these credentials for model discovery and model requests. Click **Save**.
+2. Choose **Add provider**. Enter a name and the API base URL without the `/responses` suffix.
+3. For Bearer authentication, enter the key in **API key**. If your provider expects the key in a header such as `X-API-Key`, leave **API key** blank and use **Add header** to enter the header name and its full value. Graphit sends these credentials for model discovery and model requests. Click **Save**. During the tour, click **Use** beside the saved provider.
 4. Choose the saved **Provider** and a **Model** from its list in the canvas toolbar, a node, Quick Chat or **Settings → Default Models**. Switching providers or editing the selected provider keeps your Quick Chat draft and conversation. When you next send a message, the selected provider receives previous messages, confirmed guidance and replies for context.
 
 Click a provider in **Settings** to edit or delete it. Graphit encrypts saved keys and header values locally and keeps them separate from canvases. Leave a saved value blank to keep it. Use **Clear saved API key** or **Remove header** to remove credentials. If the URL’s origin changes, re-enter or remove saved credentials.

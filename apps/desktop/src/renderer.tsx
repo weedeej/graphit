@@ -419,17 +419,19 @@ function App({ initial }: { initial: DesktopSession }) {
       if (compact.matches && setup?.project) return setSidebar('overlay')
       if (compact.matches && document.activeElement?.closest('.sidebar, .quick-chat')) {
         afterNavigation.current = () => document.getElementById('show-sidebar')?.focus()
-      } else if (!compact.matches && document.activeElement?.id === 'show-sidebar') {
+      } else if (!compact.matches && !setup?.result && document.activeElement?.id === 'show-sidebar') {
         afterNavigation.current = () => document.getElementById('hide-sidebar')?.focus()
       }
       setSidebar(compact.matches ? 'hidden' : 'docked')
     }
     compact.addEventListener('change', adapt)
     return () => compact.removeEventListener('change', adapt)
-  }, [setup?.project])
+  }, [setup?.project, setup?.result])
 
   function toggle() {
     setSidebar(visible ? 'hidden' : compact.matches ? 'overlay' : 'docked')
+    // When revealing the sidebar, let the tour focus the launcher or the ready chat.
+    if (!visible && setup?.result) return
     afterNavigation.current = () => document.getElementById(visible ? 'show-sidebar' : 'hide-sidebar')?.focus()
   }
   function hideOverlay(target?: 'inspector') {

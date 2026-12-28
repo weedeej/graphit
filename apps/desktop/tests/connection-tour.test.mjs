@@ -210,8 +210,26 @@ async function appServer() {
   }
 }
 
-async function guidedRun(t) {
+function reachable(element) {
+  const { x, y, width, height } = element.getBoundingClientRect()
+  return element.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+}
+
+async function guidedRun(t, { colorScheme, compact } = {}) {
   const { app, profile, page, button, cli } = await desktop(t)
+  if (colorScheme) await page.emulateMedia({ colorScheme })
+  if (compact) {
+    const win = await app.browserWindow(page)
+    await win.evaluate(win => win.setSize(...win.getMinimumSize()))
+    await button('Show sidebar').waitFor()
+  }
+  async function highlight(title, target) {
+    const prompt = page.getByRole('group', { name: title, exact: true })
+    await prompt.waitFor()
+    assert.equal(await target.evaluate(el => el.ariaDescribedByElements[0]?.textContent), title)
+    assert.ok(await target.evaluate(reachable), title + ' target is reachable without scrolling')
+    return prompt
+  }
   const project = join(profile, 'Website')
   mkdirSync(project)
   writeFileSync(join(project, 'app-server'), '(' + appServer.toString() + ')()')
@@ -220,14 +238,17 @@ async function guidedRun(t) {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [project] })
   }, { project, node: process.execPath })
   await cli('in')
+  await highlight('Open Settings to connect Codex or a provider', button('Settings'))
   await button('Settings').click()
   await button('Use Codex').click()
-  await button('New Project').and(page.locator(':focus')).click()
+  const picker = button('New Project').and(page.locator(':focus'))
+  await highlight('Choose a project folder', picker)
+  await picker.click()
+  await highlight('Add a canvas', button('Add canvas to Website'))
   await button('Add canvas to Website').click()
-  const guide = page.getByRole('group', { name: 'Enter your own instructions in the Start Node and choose Run' })
-  await guide.waitFor()
   const inspector = page.getByRole('complementary', { name: 'Node' })
   const instructions = inspector.getByLabel('Instructions', { exact: true })
+  const guide = await highlight('Enter your own instructions in the Start Node and choose Run', instructions)
   await instructions.and(page.locator(':focus')).waitFor()
   assert.equal(await instructions.inputValue(), '')
   const saved = () => page.evaluate(async () => (await window.graphit.load()).canvases[0])
@@ -245,16 +266,104 @@ async function guidedRun(t) {
     await inspector.getByRole('heading', { name: 'Output' }).waitFor()
     const output = inspector.getByText('Check links / Home / decline', { exact: true })
     await output.waitFor()
-    assert.ok(await output.evaluate(element => {
-      const { x, y, width, height } = element.getBoundingClientRect()
-      return element.contains(document.elementFromPoint(x + width / 2, y + height / 2))
-    }), 'The completed output is visible without scrolling')
+    assert.ok(await output.evaluate(reachable), 'The completed output is visible without scrolling')
     const { run } = await saved()
     assert.equal(run.status, 'completed')
     return run
   }
-  return { app, page, button, guide, instructions, inspector, question, saved, answer, completed }
+  return { app, page, button, guide, instructions, inspector, question, saved, answer, completed, highlight }
 }
+
+async function guidedChat(t, options) {
+  const { app, page, button, instructions, answer, completed, highlight } = await guidedRun(t, options)
+  await instructions.fill('Check links')
+  await button('Run').click()
+  await answer()
+  const run = await completed()
+  if (options?.compact) {
+    await highlight('Show sidebar', button('Show sidebar'))
+    await button('Show sidebar').click()
+  }
+  const open = button('Quick Chat for Website')
+  const guide = await highlight('Open Quick Chat', open)
+  const chat = page.getByRole('region', { name: 'Quick Chat for Website' })
+  const message = chat.getByRole('textbox', { name: 'Message' })
+  const sessions = () => page.evaluate(async () => (await window.graphit.connect()).live.chats)
+  assert.deepEqual(await sessions(), [])
+  return { app, page, button, run, open, guide, chat, message, sessions }
+}
+
+for (const colorScheme of ['light', 'dark']) {
+  for (const compact of [false, true]) {
+    test(`Settings through Quick Chat with the sidebar ${compact ? 'collapsed' : 'docked'} in ${colorScheme} mode`, async t => {
+      const { page, button, run, open, guide, chat, message, sessions } = await guidedChat(t, { colorScheme, compact })
+      await open.click()
+      await guide.waitFor({ state: 'detached' })
+      assert.equal(await page.locator('.driver-overlay').count(), 0)
+      assert.equal(await open.getAttribute('aria-describedby'), null)
+      await message.and(page.locator(':focus')).waitFor()
+      assert.equal(await message.inputValue(), '')
+      await page.keyboard.type('Unsent draft')
+      assert.ok(await button('Send message').isEnabled())
+      assert.deepEqual((await sessions()).map(({ projectId, turns }) => ({ projectId, turns })),
+        [{ projectId: run.projectId, turns: [] }])
+
+      await button('Minimize chat').click()
+      await chat.waitFor({ state: 'hidden' })
+      await button('Chat for Website').click()
+      assert.equal(await message.inputValue(), 'Unsent draft')
+      if (compact) await page.keyboard.press('Escape')
+      else await button('Hide sidebar').click()
+      await button('Show sidebar').click()
+      await button('Close chat').click()
+      await open.and(page.locator(':focus')).waitFor()
+      assert.deepEqual(await sessions(), [])
+      assert.equal(await button('Dismiss tour').count(), 0)
+    })
+  }
+}
+
+test('another project’s chat leaves the guided Quick Chat reachable by keyboard', async t => {
+  const { app, page, button, open, guide, message } = await guidedChat(t)
+  const reports = join(await app.evaluate(({ app }) => app.getPath('userData')), 'Reports')
+  mkdirSync(reports)
+  await app.evaluate(({ dialog }, folder) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] })
+  }, reports)
+  await button('New Project').click()
+  await button('Quick Chat for Reports').click()
+  await page.getByRole('region', { name: 'Quick Chat for Reports' }).waitFor()
+  assert.ok(await guide.isVisible())
+
+  await button('Hide sidebar').click()
+  await page.getByRole('group', { name: 'Show sidebar' }).waitFor()
+  await button('Show sidebar').click()
+  await guide.waitFor()
+  await open.and(page.locator(':focus')).waitFor()
+  await page.keyboard.press('Enter')
+  await guide.waitFor({ state: 'detached' })
+  await message.and(page.locator(':focus')).waitFor()
+})
+
+test('the tour waits for Quick Chat registration and allows retry after a rejected open', async t => {
+  const { app, page, button, open, guide, message } = await guidedChat(t)
+  const win = await app.browserWindow(page)
+  const reject = await win.evaluateHandle(win => {
+    const { promise, resolve } = Promise.withResolvers()
+    win.webContents.ipc.handleOnce('open-chat', () => promise)
+    return () => resolve({ error: 'Chat unavailable' })
+  })
+  await open.click()
+  await message.waitFor()
+  assert.ok(await guide.isVisible())
+  await reject.evaluate(reject => reject())
+  await page.getByRole('alert').filter({ hasText: 'Chat unavailable' }).waitFor()
+  await button('Dismiss').click()
+  await guide.waitFor()
+  await open.click()
+  await guide.waitFor({ state: 'detached' })
+  await message.and(page.locator(':focus')).waitFor()
+})
 
 // Hold the actual completion notification until after the desktop reply.
 async function runWithDelayedEnd({ app, page, button, instructions, question, saved, answer }) {

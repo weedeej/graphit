@@ -48,9 +48,11 @@ type NavigationProps = {
   choose: (projectId?: string) => void
 }
 
-function SidebarToggle({ visible, toggle, waiting }: Pick<NavigationProps, 'visible' | 'toggle'> & { waiting?: boolean }) {
+function SidebarToggle({ visible, toggle, waiting, ref }: Pick<NavigationProps, 'visible' | 'toggle'> & {
+  waiting?: boolean; ref?: React.Ref<HTMLButtonElement>
+}) {
   const label = visible ? 'Hide sidebar' : 'Show sidebar'
-  return <button id={visible ? 'hide-sidebar' : 'show-sidebar'} title={label} aria-label={label}
+  return <button ref={ref} id={visible ? 'hide-sidebar' : 'show-sidebar'} title={label} aria-label={label}
     aria-description={waiting ? waitingLabel : undefined} className={waiting ? 'waiting' : undefined} onClick={toggle}>
     {visible ? <PanelLeftClose /> : <PanelLeft />}
   </button>
@@ -71,7 +73,8 @@ export function useSettings({ activeId, documents, projects, autoCompleteDays, s
   return { openSettings, dialog }
 }
 
-type Chat = { id: string; project: Project; restored?: LiveChat; needsInput?: boolean }
+type ChatStatus = { needsInput?: boolean; registration?: 'ready' | 'failed' }
+type Chat = ChatStatus & { id: string; project: Project; restored?: LiveChat }
 
 export function useChats({ projects, live }: DesktopSession, showSidebar: () => void) {
   const [chats, setChats] = useState<{ list: Chat[]; expandedId?: string }>(() => ({
@@ -131,18 +134,19 @@ export function useChats({ projects, live }: DesktopSession, showSidebar: () => 
   })
   useLayoutEffect(() => window.graphit.onChatSession?.(event => receive(event)), [])
 
-  const setNeedsInput = useCallback((id: string, needsInput: boolean) => {
+  const updateStatus = useCallback((id: string, status: ChatStatus) => {
     setChats(previous => ({
-      ...previous, list: previous.list.map(chat => chat.id === id ? { ...chat, needsInput } : chat),
+      ...previous, list: previous.list.map(chat => chat.id === id ? { ...chat, ...status } : chat),
     }))
   }, [])
 
-  return { ...chats, expand, open, close, setNeedsInput }
+  return { ...chats, expand, open, close, updateStatus }
 }
 
 type ChatProps = {
   chat: Chat
-  setNeedsInput: ReturnType<typeof useChats>['setNeedsInput']
+  updateStatus: ReturnType<typeof useChats>['updateStatus']
+  onReady?: () => void
   visible: boolean
   minimize: () => void
   onBranched: () => void
@@ -155,10 +159,11 @@ function focusChat(panel: HTMLElement | null) {
   const field = form?.querySelector<HTMLElement>('.message-field textarea, .answer-choice[aria-pressed=true]:enabled')
     ?? form?.querySelector<HTMLElement>('textarea, input, select, .answer-choice:enabled')
   field?.focus()
+  return field === document.activeElement
 }
 
-function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, workspace, setNeedsInput }: ChatProps) {
-  const { id, project, restored } = chat
+function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, workspace, updateStatus, onReady }: ChatProps) {
+  const { id, project, restored, registration } = chat
   const { warn } = workspace
   const label = projectName(project)
   const [turns, setTurns] = useState<ChatTurn[]>(restored?.turns ?? [])
@@ -189,8 +194,8 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   // The sidebar and its hidden toggle should announce only questions this chat can answer.
   const needsInput = prompts.length > 0
   useLayoutEffect(() => {
-    if (needsInput !== !!chat.needsInput) setNeedsInput(id, needsInput)
-  }, [id, needsInput, chat.needsInput, setNeedsInput])
+    if (needsInput !== !!chat.needsInput) updateStatus(id, { needsInput })
+  }, [id, needsInput, chat.needsInput, updateStatus])
   const running = waiting && !prompts.length
   const steerId = running && liveAttempt && !closing ? current.steerId : undefined
   useChatSteeringTarget(project.id, id, steerId, submitted?.context)
@@ -213,8 +218,17 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   }
 
   useLayoutEffect(() => {
-    if (!restored) window.graphit.openChat?.(id, project.id).catch(e => warn(message(e)))
-  }, [id, project.id, restored, warn])
+    if (restored || registration) return
+    let active = true
+    window.graphit.openChat?.(id, project.id).then(() => {
+      if (active) updateStatus(id, { registration: 'ready' })
+    }, e => {
+      if (!active) return
+      updateStatus(id, { registration: 'failed' })
+      warn(message(e))
+    })
+    return () => { active = false }
+  }, [id, project.id, restored, registration, updateStatus, warn])
 
   useLayoutEffect(() => {
     if (!restored || restored === snapshot.current) return
@@ -252,11 +266,15 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
     })
   }
 
+  // A newly mounted panel can still be waiting for the desktop to register the chat.
+  const ready = (restored || registration === 'ready') && !waiting && !closing && !composer.pending ? onReady : undefined
   useLayoutEffect(() => {
     // A question replaces the composer. Leave focus alone if the user moved elsewhere.
-    if (visible && (!wasVisible.current || document.activeElement === document.body)) focusChat(panel.current)
+    if (visible && (ready || !wasVisible.current || document.activeElement === document.body)) {
+      if (focusChat(panel.current)) ready?.()
+    }
     wasVisible.current = visible
-  }, [visible, prompts.length, prompts[0]?.attemptId, prompts[0]?.id])
+  }, [visible, ready, prompts.length, prompts[0]?.attemptId, prompts[0]?.id])
 
   const followLatest = useCallback(() => {
     if (!visible || !follow.current) return
@@ -585,9 +603,11 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
                   </button>
                   <ProjectPinsButton projectId={id} title={'Project pins for ' + label} canvases={canvases} />
                   <button id={'project-chat-' + id} title="Quick Chat" aria-label={'Quick Chat for ' + label}
+                    ref={visible && tour?.result?.projectId === id ? tour.guideChat : undefined}
                     aria-description={chatWaiting ? waitingLabel : undefined}
                     aria-pressed={!!chat}
                     onClick={() => {
+                      if (chat?.registration === 'failed') chats.updateStatus(chat.id, { registration: undefined })
                       if (chat && chat.id === chats.expandedId) focusChat(document.getElementById('quick-chat-' + chat.id))
                       else chats.open(project)
                     }}>
@@ -641,7 +661,8 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
           </button>
         </footer>
       </nav>
-      {chats.list.map(chat => <QuickChat key={chat.id} chat={chat} setNeedsInput={chats.setNeedsInput}
+      {chats.list.map(chat => <QuickChat key={chat.id} chat={chat} updateStatus={chats.updateStatus}
+        onReady={tour?.result?.projectId === chat.project.id ? tour.onChatReady : undefined}
         visible={visible && chat.id === chats.expandedId}
         minimize={() => {
           chats.expand(undefined)
@@ -668,7 +689,7 @@ export function Tabs({ workspace, visible, toggle, activate, choose, chats, clos
   }, [activeId, visible])
   return (
     <div className="tabs-row">
-      {!visible && <SidebarToggle visible={visible} toggle={toggle}
+      {!visible && <SidebarToggle visible={visible} toggle={toggle} ref={tour?.guideChat}
         waiting={chats.list.some(chat => chat.needsInput) ||
           workspace.prompts.some(request => request.canvasId !== undefined && !tabs.includes(request.canvasId))} />}
       <div className="tabs" role="tablist" aria-label="Open canvases" ref={list}

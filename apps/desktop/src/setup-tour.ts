@@ -19,12 +19,14 @@ const titles = {
   folder: 'Choose a project folder',
   project: 'Add a canvas',
   canvas: 'Enter your own instructions in the Start Node and choose Run',
+  result: 'Open Quick Chat',
 }
 
 export function useSetupTour({ projects, documents, activeId, tabs, update }: Workspace) {
   const empty = !projects.length && !documents.length
   const [step, setStep] = useState<Step | undefined>(() => empty ? { kind: 'settings' } : undefined)
   const [candidate, setCandidate] = useState<{ canvasId: string; dispatchId?: string }>()
+  const finish = useCallback(() => setStep(undefined), [])
 
   // Check each reply against the committed document once. Navigation can overtake
   // Add canvas, and an edit can retire the result before run-ended arrives.
@@ -54,7 +56,7 @@ export function useSetupTour({ projects, documents, activeId, tabs, update }: Wo
   // Detaching the ref removes Driver's overlay and keyboard handlers while a
   // dialog or a live run needs input. Editing can change Resume back to Run.
   const highlight = useCallback((element: HTMLElement | null, resumable = false) => {
-    if (!element || !step || step.kind === 'result') return
+    if (!element || !step) return
     const instructions = element instanceof HTMLTextAreaElement
     const editing = step.kind === 'canvas' && document.activeElement?.matches('input, textarea, select')
     const guide = driver({
@@ -65,19 +67,20 @@ export function useSetupTour({ projects, documents, activeId, tabs, update }: Wo
       stagePadding: 4,
       stageRadius: 8,
       allowKeyboardControl: false,
-      allowPageInteraction: step.kind === 'canvas',
+      allowPageInteraction: step.kind === 'canvas' || step.kind === 'result',
       allowedElements: instructions
         ? '.canvas-page > header, .node-inspector .retry, .node-inspector button:has(+ .model-settings), .workbench > .alert'
         : step.kind === 'settings' ? undefined : '.workbench > .alert',
       onDestroyed: (_, __, { reason }) => {
         element.removeAttribute('aria-describedby')
-        if (reason !== 'api') setStep(undefined)
+        if (reason !== 'api') finish()
       },
     })
     guide.highlight({
       element,
       popover: {
-        title: resumable ? 'Review the Start Node instructions and choose Resume'
+        title: element.id === 'show-sidebar' ? 'Show sidebar'
+          : resumable ? 'Review the Start Node instructions and choose Resume'
           : step.kind === 'canvas' && step.connection !== 'codex'
             ? 'Choose your provider and model in Model settings, enter your own instructions in the Start Node and choose Run'
             : titles[step.kind],
@@ -99,16 +102,16 @@ export function useSetupTour({ projects, documents, activeId, tabs, update }: Wo
       if (event.key !== 'Escape' || event.isComposing || document.querySelector(':popover-open, :modal') ||
         (event.target instanceof Element && event.target.hasAttribute('aria-activedescendant'))) return
       event.preventDefault()
-      setStep(undefined)
+      finish()
     }
     window.addEventListener('keydown', escape, true)
     return () => {
       window.removeEventListener('keydown', escape, true)
       guide.destroy()
     }
-  }, [step])
+  }, [step, finish])
 
-  if (step?.kind === 'result') return { result: step }
+  if (step?.kind === 'result') return { result: step, guideChat: highlight, onChatReady: finish }
   if (step?.kind === 'canvas') return {
     canvas: step,
     guideRun: highlight,

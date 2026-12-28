@@ -32,6 +32,7 @@ type EditorProps = {
   choose: () => void
   viewports: Map<string, Viewport>
   tour: ReturnType<typeof useSetupTour>
+  onTourCanvas: boolean
 }
 
 // A review action can be replaced by Run or Set as Start under the pointer.
@@ -95,7 +96,7 @@ function focusInspector() {
   return !!heading && document.activeElement === heading
 }
 
-function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProps) {
+function Editor({ doc, project, workspace, choose, viewports, tour, onTourCanvas }: EditorProps) {
   const { folder } = project
   const { update, warn, error, choosing } = workspace
   const { graph, id, busy, past, future, selection, progress, activity, activityScope, usageAttempts, stopping } = doc
@@ -116,10 +117,16 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
   const start = startNodeId(graph)
   const guided = tour?.canvas?.canvasId === id && tour.canvas.projectId === doc.projectId ? tour : undefined
+  // Keep the gate active while revisiting earlier steps, even if the overlay is hidden.
+  const needsSecondNode = onTourCanvas && order.length < 2
+  const instruction = !needsSecondNode ? undefined : !start ? 'start'
+    : graph.nodes.some(node => node.id !== start && !node.additionOf && !node.rejected) ? 'connect' : 'add'
   const highlight = guided?.guideRun
-  const attachGuide = useCallback((element: HTMLElement | null) => highlight?.(element, resumable), [highlight, resumable])
+  const attachGuide = useCallback((element: HTMLElement | null) => highlight?.(element, resumable, instruction),
+    [highlight, resumable, instruction])
   const guideRun = !structureLocked && !prompts.length && highlight ? attachGuide : undefined
-  const guideInstructions = selected?.id === start
+  const guideAdd = instruction === 'add' || instruction === 'start'
+  const guideInstructions = !instruction && !!selected && order.includes(selected)
 
   const waiting = (nodeId: string) => prompts.some(request => request.nodeId === nodeId)
   const questions = (nodeId: string, view: 'card' | 'inspector' = 'card') => {
@@ -238,16 +245,15 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
   })
 
   function run(mode: RunMode) {
-    if (structureLocked) return
+    if (structureLocked || needsSecondNode) return
     const missing = order.find(step => !step.instruction.trim() && (typeof mode === 'string' || step.id === mode.retry))
     if (missing) {
       select(missing.id)
       warn('Add instructions to this node before running.')
       return
     }
-    const guide = start && (typeof mode === 'string' || mode.retry === start) ? guided : undefined
-    void workspace.run(doc, mode, guide?.onRunCompleted)
-    if (guide && start) select(start)
+    void workspace.run(doc, mode, guided?.onRunCompleted)
+    if (guided && start) select(typeof mode === 'string' ? start : mode.retry)
     fit()
   }
 
@@ -275,7 +281,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
     )
   }
 
-  const canRun = !structureLocked && !choosing && !!folder && !!order.length
+  const canRun = !structureLocked && !choosing && !!folder && !!order.length && !needsSecondNode
   return (
     <div className="canvas-page" onBlur={() => { lastField.current = undefined }}
       onPointerDownCapture={interact} onWheelCapture={interact}
@@ -321,7 +327,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
           <>
             {resumable && <button aria-label="Run" title="Run from Start Node" className="restart" disabled={!canRun}
               onClick={singleClick(() => run('run'))}><RotateCcw /></button>}
-            <button ref={guideInstructions ? undefined : guideRun}
+            <button ref={guideInstructions || guideAdd ? undefined : guideRun}
               className="run" disabled={!canRun} onClick={singleClick(() => run(resumable ? 'resume' : 'run'))}>
               <Play fill="currentColor" />{resumable ? 'Resume' : 'Run'}
             </button>
@@ -330,6 +336,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
       </header>
       <div className="workspace-body">
         <Canvas projectId={doc.projectId} graph={graph} locked={structureLocked} events={results} selection={selection}
+          guideAddNode={guideAdd ? guideRun : undefined}
           groups={doc.groups} onGroupsChange={groups => workspace.changeGroups(doc, groups)}
           modelControl={<CanvasModelSettingsButton projectId={doc.projectId} value={graph.modelSettings}
             disabled={locked} onChange={settings => workspace.setCanvasModel(doc, settings)} />}
@@ -354,7 +361,8 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
             close={() => select(null)} remove={pending ? undefined : remove}
             start={!pending && start !== selected.id
               ? singleClick(() => edit(editGraph(graph, doc.groups, { kind: 'start', nodeId: selected.id }).graph)) : undefined}
-            retry={results.has(selected.id) || retryAfterModelChange(doc.run, selected.id) ? () => run({ retry: selected.id }) : undefined}
+            retry={!needsSecondNode && (results.has(selected.id) || retryAfterModelChange(doc.run, selected.id))
+              ? () => run({ retry: selected.id }) : undefined}
             update={(updated, field) => {
               const nodes = graph.nodes.map(node => node === selected ? updated : node)
               edit({ ...graph, nodes }, field && field + ':' + selected.id)
@@ -392,8 +400,9 @@ function wrapSidebarFocus(event: React.KeyboardEvent<HTMLElement>) {
 function App({ initial }: { initial: DesktopSession }) {
   const [sidebar, setSidebar] = useState<'hidden' | 'docked' | 'overlay'>(compact.matches ? 'hidden' : 'docked')
   const showSidebar = useCallback(() => setSidebar(compact.matches ? 'overlay' : 'docked'), [])
+  const hideTourOverlay = useCallback(() => setSidebar(current => current === 'overlay' ? 'hidden' : current), [])
   const workspace = useWorkspace(initial, showSidebar)
-  const setup = useSetupTour(workspace)
+  const setup = useSetupTour(workspace, showSidebar, hideTourOverlay)
   const { projects, documents, activeId, error, warn } = workspace
   const doc = documents.find(d => d.id === activeId)
   const project = projects.find(p => p.id === doc?.projectId)
@@ -416,7 +425,7 @@ function App({ initial }: { initial: DesktopSession }) {
 
   useEffect(() => {
     function adapt() {
-      if (compact.matches && setup?.project) return setSidebar('overlay')
+      if (compact.matches && (setup?.project || (setup?.folder && activeId))) return setSidebar('overlay')
       if (compact.matches && document.activeElement?.closest('.sidebar, .quick-chat')) {
         afterNavigation.current = () => document.getElementById('show-sidebar')?.focus()
       } else if (!compact.matches && !setup?.result && document.activeElement?.id === 'show-sidebar') {
@@ -426,7 +435,7 @@ function App({ initial }: { initial: DesktopSession }) {
     }
     compact.addEventListener('change', adapt)
     return () => compact.removeEventListener('change', adapt)
-  }, [setup?.project, setup?.result])
+  }, [setup?.project, setup?.folder, setup?.result, activeId])
 
   function toggle() {
     setSidebar(visible ? 'hidden' : compact.matches ? 'overlay' : 'docked')
@@ -491,6 +500,7 @@ function App({ initial }: { initial: DesktopSession }) {
         {doc && project ? (
           <ReactFlowProvider key={doc.id}>
             <Editor workspace={workspace} doc={doc} project={project} tour={overlay ? undefined : tour}
+              onTourCanvas={setup?.guidedCanvasId === doc.id}
               choose={() => choose()} viewports={viewports.current} />
           </ReactFlowProvider>
         ) : (

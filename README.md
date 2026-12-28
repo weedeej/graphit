@@ -6,12 +6,14 @@ On Windows, open the packaged Graphit folder in File Explorer and double-click `
 
 Graphit needs the Codex CLI for both nodes and Quick Chat. If you use an [OpenAI-compatible provider](#openai-compatible-providers), the provider handles model requests and receives the task context. The installed CLI still runs tools and manages approvals.
 
+The first-run tour advances automatically when each action succeeds. Choose **Previous** to revisit a completed step and **Next** to move forward again without repeating it. **Skip** ends the tour and keeps your work.
+
 1. Open **Settings** in the sidebar or use the gear in the tab bar if the sidebar is hidden. Check the Codex CLI status under **Providers**. If the CLI is missing, make sure Node.js and npm are installed, run `npm install -g @openai/codex` in PowerShell and click **Check again**. The first-run tour offers two ways to connect.
    - To use Codex, click **Use Codex** when the status reads **Signed in**. If you're signed out, first run `codex login` in PowerShell, finish signing in and click **Check again**.
    - To use a provider, click **Add provider**. Enter its **Name**, **Base URL** and any required credentials. Click **Save**, then **Use** beside the saved provider. Graphit checks that it can list the provider's models. This option does not require a Codex login.
 2. Click **New Project** and choose the folder where Codex should work. Graphit adds the project without creating a canvas.
 3. Click **Add canvas** (**+**) beside the project. Graphit opens a blank canvas with the **Start Node** selected.
-4. If you connected a provider, open **Model settings** and choose the **Provider** and **Model**. In the **Start Node**, enter your task in **Instructions** and click **Run**. Respond to any questions or approval requests. When the run succeeds, read the result under **Output**.
+4. If you connected a provider, open **Model settings** in the canvas toolbar and choose the **Provider** and **Model**. Click the highlighted **Add node** button to connect a second node to the **Start Node**. The tour requires both nodes before you can run. Enter **Instructions** for each node and click **Run**. Respond to any questions or approval requests. When the run succeeds, read the result under **Output**.
 5. If the sidebar is hidden, click **Show sidebar**. Click **Quick Chat** beside the same project. Graphit focuses the **Message** field without sending anything.
 
 ## Projects and canvases
@@ -44,7 +46,7 @@ Both choices keep the nodes and stop the pulse. Rejected nodes turn amber. Graph
 ## Run a graph
 
 1. Click the **Start Node** on a fresh canvas and enter its instructions. To start elsewhere, select a task and choose **Set as Start Node**.
-2. Drag from a task's right port to empty space to create a connected task, or to the left port of an existing task. **Add node** creates a separate task.
+2. Drag from a task's right port to empty space to create a connected task, or to the left port of an existing task. Outside the tour, **Add node** creates a separate task and you can run a single node.
 3. Click **Run**. Graphit follows arrows from Start and automatically starts each approved task when its dependencies are ready. Tasks outside those paths stay idle.
 4. Open **Activity** for live Codex commentary and tool actions. Select a task to see its own activity and output. Respond in Graphit if Codex asks for approval or more information.
 

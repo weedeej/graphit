@@ -8,6 +8,10 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { _electron } from 'playwright-core'
 
+const connectTitle = 'Connect Codex or a provider'
+const addTitle = 'Add a second node'
+const runTitle = 'Run both nodes'
+
 async function desktop(t) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-connection-')))
   const env = { ...process.env, GRAPHIT_CODEX: join(profile, 'fixture-codex'), GRAPHIT_TEST_LOGIN: 'missing' }
@@ -37,7 +41,7 @@ async function desktop(t) {
   const button = name => page.getByRole('button', { name, exact: true })
   const settings = page.getByRole('dialog', { name: 'Settings', exact: true })
   const prompt = name => page.getByRole('group', { name, exact: true })
-  const start = prompt('Open Settings to connect Codex or a provider')
+  const start = prompt(connectTitle)
   const folder = prompt('Choose a project folder')
   await start.waitFor()
   async function connected() {
@@ -51,6 +55,9 @@ async function desktop(t) {
 
 test('the tour waits for a current Codex sign-in, including after closing Settings or signing out', async t => {
   const { page, cli, button, start, settings, connected } = await desktop(t)
+  assert.ok(await button('Skip').isVisible())
+  assert.equal(await button('Previous').count(), 0)
+  assert.equal(await button('Next').count(), 0)
   await page.keyboard.press('ArrowRight')
   await start.waitFor()
   await button('Settings').click()
@@ -194,6 +201,12 @@ async function appServer() {
     } else if (method === 'turn/start') {
       const { currentNode } = JSON.parse(params.input[0].text)
       send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
+      if (currentNode.instruction === 'Summarize link checks') {
+        const text = JSON.stringify({ status: 'completed', output: 'Links checked', additions: [] })
+        event('item/completed', { item: { id: 'reply', type: 'agentMessage', phase: 'final_answer', text } })
+        event('turn/completed', { turn: { id: turnId, status: 'completed' } })
+        continue
+      }
       event('item/tool/requestUserInput', { questions: [{ id: 'page', question: 'Which page?' }] }, 'question')
       const answer = await input.next()
       if (answer.done) return
@@ -215,7 +228,17 @@ function reachable(element) {
   return element.contains(document.elementFromPoint(x + width / 2, y + height / 2))
 }
 
-async function guidedRun(t, { colorScheme, compact } = {}) {
+async function checkGuide(prompt, title, descriptionPattern) {
+  await prompt.waitFor()
+  const description = await prompt.evaluate(el => el.ariaDescribedByElements[0]?.innerText)
+  assert.match(description, descriptionPattern)
+  const heading = await prompt.getByText(title, { exact: true }).boundingBox()
+  const detail = await prompt.getByText(description, { exact: true }).boundingBox()
+  assert.ok(heading && detail && detail.y >= heading.y + heading.height, title + ' has a visible explanation below it')
+  return description
+}
+
+async function guidedCanvas(t, { colorScheme, compact } = {}) {
   const { app, profile, page, button, cli } = await desktop(t)
   if (colorScheme) await page.emulateMedia({ colorScheme })
   if (compact) {
@@ -223,10 +246,10 @@ async function guidedRun(t, { colorScheme, compact } = {}) {
     await win.evaluate(win => win.setSize(...win.getMinimumSize()))
     await button('Show sidebar').waitFor()
   }
-  async function highlight(title, target) {
+  async function highlight(title, target, descriptionPattern) {
     const prompt = page.getByRole('group', { name: title, exact: true })
-    await prompt.waitFor()
-    assert.equal(await target.evaluate(el => el.ariaDescribedByElements[0]?.textContent), title)
+    const description = await checkGuide(prompt, title, descriptionPattern)
+    assert.deepEqual(await target.evaluate(el => el.ariaDescribedByElements.map(item => item.innerText)), [title, description])
     assert.ok(await target.evaluate(reachable), title + ' target is reachable without scrolling')
     return prompt
   }
@@ -238,17 +261,75 @@ async function guidedRun(t, { colorScheme, compact } = {}) {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [project] })
   }, { project, node: process.execPath })
   await cli('in')
-  await highlight('Open Settings to connect Codex or a provider', button('Settings'))
+  await highlight(connectTitle, button('Settings'), /Settings.*tasks/i)
   await button('Settings').click()
   await button('Use Codex').click()
   const picker = button('New Project').and(page.locator(':focus'))
-  await highlight('Choose a project folder', picker)
+  await highlight('Choose a project folder', picker, /folder.*run/i)
   await picker.click()
-  await highlight('Add a canvas', button('Add canvas to Website'))
+  await highlight('Add a canvas', button('Add canvas to Website'), /connect tasks/i)
   await button('Add canvas to Website').click()
   const inspector = page.getByRole('complementary', { name: 'Node' })
   const instructions = inspector.getByLabel('Instructions', { exact: true })
-  const guide = await highlight('Enter your own instructions in the Start Node and choose Run', instructions)
+  const add = button('Add node')
+  const addGuide = await highlight(addTitle, add, /Start Node.*output/i)
+  assert.ok(await button('Run').isDisabled())
+  assert.equal(await button('Next').count(), 0)
+  return { app, page, button, highlight, inspector, instructions, add, addGuide }
+}
+
+test('undoing the second node restores the tour gate and Skip allows a single-node run', async t => {
+  const { page, button, add, addGuide, highlight } = await guidedCanvas(t)
+  await button('Delete node').click()
+  await highlight('Add a Start Node', add, /first task/i)
+  assert.ok(await button('Run').isDisabled())
+  await add.click()
+  await addGuide.waitFor()
+  assert.ok(await button('Run').isDisabled())
+  await add.click()
+  await page.getByRole('group', { name: runTitle }).waitFor()
+  assert.ok(await button('Run').isEnabled())
+  await button('Undo').click()
+  await addGuide.waitFor()
+  assert.ok(await button('Run').isDisabled())
+  await button('Skip').click()
+  await addGuide.waitFor({ state: 'detached' })
+  assert.ok(await button('Run').isEnabled())
+  await button('Run').click()
+  await page.getByRole('alert').filter({ hasText: 'Add instructions to this node before running.' }).waitFor()
+  assert.equal(await button('Skip').count(), 0)
+})
+
+test('the compact tour leaves both nodes clickable and requires a connection before Run', async t => {
+  const { page, button, add } = await guidedCanvas(t, { compact: true })
+  await add.click()
+  const guide = page.getByRole('group', { name: runTitle })
+  await guide.waitFor()
+  const start = button('Start Node')
+  const second = button('Untitled node')
+  await start.click({ trial: true })
+  await second.click({ trial: true })
+  const edge = page.getByLabel(/^Edge from /)
+  await edge.click()
+  await button('Remove connection').click()
+  const connect = page.getByRole('group', { name: 'Connect the nodes', exact: true })
+  await checkGuide(connect, 'Connect the nodes', /right.*left/i)
+  assert.ok(await button('Run').isDisabled())
+  await start.getByTitle('Drag to connect').dragTo(second.getByTitle('Input'))
+  await edge.waitFor()
+  await guide.waitFor()
+  assert.ok(await button('Run').isEnabled())
+})
+
+async function guidedRun(t, options) {
+  const { app, page, button, highlight, inspector, instructions, add } = await guidedCanvas(t, options)
+  await add.click()
+  const guide = await highlight(runTitle, instructions, /instructions/i)
+  assert.ok(await button('Run').isEnabled())
+  assert.equal(await instructions.inputValue(), '')
+  await instructions.fill('Summarize link checks')
+  await button('Start Node').click()
+  await highlight(runTitle, instructions, /instructions/i)
   await instructions.and(page.locator(':focus')).waitFor()
   assert.equal(await instructions.inputValue(), '')
   const saved = () => page.evaluate(async () => (await window.graphit.load()).canvases[0])
@@ -261,8 +342,9 @@ async function guidedRun(t, { colorScheme, compact } = {}) {
     await approval.getByRole('button', { name: 'Decline' }).click()
   }
   async function completed() {
+    await page.getByRole('group', { name: /^(Open Quick Chat|Show sidebar)$/ }).waitFor()
     await button('Run').waitFor()
-    await page.getByRole('group', { name: /Start Node/ }).waitFor({ state: 'detached' })
+    await guide.waitFor({ state: 'detached' })
     await inspector.getByRole('heading', { name: 'Output' }).waitFor()
     const output = inspector.getByText('Check links / Home / decline', { exact: true })
     await output.waitFor()
@@ -280,18 +362,50 @@ async function guidedChat(t, options) {
   await button('Run').click()
   await answer()
   const run = await completed()
+  assert.deepEqual(run.nodes.map(node => node.status), ['completed', 'completed'])
   if (options?.compact) {
-    await highlight('Show sidebar', button('Show sidebar'))
+    await highlight('Show sidebar', button('Show sidebar'), /Quick Chat/)
     await button('Show sidebar').click()
   }
   const open = button('Quick Chat for Website')
-  const guide = await highlight('Open Quick Chat', open)
+  const guide = await highlight('Open Quick Chat', open, /ask.*project/i)
   const chat = page.getByRole('region', { name: 'Quick Chat for Website' })
   const message = chat.getByRole('textbox', { name: 'Message' })
   const sessions = () => page.evaluate(async () => (await window.graphit.connect()).live.chats)
   assert.deepEqual(await sessions(), [])
   return { app, page, button, run, open, guide, chat, message, sessions }
 }
+
+test('Previous and Next revisit completed steps without repeating the project, canvas or run', async t => {
+  const { page, button, run, open, guide, message, sessions } = await guidedChat(t, { compact: true })
+  const step = name => page.getByRole('group', { name, exact: true })
+  const history = [connectTitle, 'Choose a project folder', 'Add a canvas', runTitle]
+  assert.equal(await button('Next').count(), 0)
+  for (const title of history.toReversed()) {
+    await button('Previous').click()
+    await step(title).waitFor()
+    assert.ok(await button('Next').isEnabled())
+  }
+  assert.equal(await button('Previous').count(), 0)
+  for (const title of history.slice(1)) {
+    await button('Next').click()
+    await step(title).waitFor()
+  }
+  await button('Next').click()
+  await page.getByRole('group', { name: /^(Open Quick Chat|Show sidebar)$/ }).waitFor()
+  if (await step('Show sidebar').isVisible()) await button('Show sidebar').click()
+  await guide.waitFor()
+  assert.equal(await button('Next').count(), 0)
+  const { projects, canvases } = await page.evaluate(() => window.graphit.load())
+  assert.deepEqual(projects.map(p => p.id), [run.projectId])
+  assert.deepEqual(canvases.map(c => c.id), [run.canvasId])
+  assert.equal(canvases[0].run.dispatchId, run.dispatchId)
+  assert.deepEqual(canvases[0].graph, run.graph)
+  assert.deepEqual(await sessions(), [])
+  await open.click()
+  await message.and(page.locator(':focus')).waitFor()
+  await guide.waitFor({ state: 'detached' })
+})
 
 for (const colorScheme of ['light', 'dark']) {
   for (const compact of [false, true]) {
@@ -318,7 +432,7 @@ for (const colorScheme of ['light', 'dark']) {
       await button('Close chat').click()
       await open.and(page.locator(':focus')).waitFor()
       assert.deepEqual(await sessions(), [])
-      assert.equal(await button('Dismiss tour').count(), 0)
+      assert.equal(await button('Skip').count(), 0)
     })
   }
 }
@@ -424,7 +538,7 @@ test('editing the Start Node before a delayed end event keeps the tour open', as
   await ui.guide.waitFor()
 })
 
-test('stopping a guided Start Node leaves the tour open for a successful retry and shows its output', async t => {
+test('a stopped Start Node can be retried but the tour waits for Resume to finish the second node', async t => {
   const { app, page, button, instructions, inspector, question, saved, answer, completed } = await guidedRun(t)
   const win = await app.browserWindow(page)
   await win.evaluate(win => win.setSize(...win.getMinimumSize()))
@@ -435,12 +549,19 @@ test('stopping a guided Start Node leaves the tour open for a successful retry a
   await page.locator('header').getByRole('button', { name: 'Stop' }).click()
   await inspector.getByRole('heading', { name: 'Stopped' }).waitFor()
   await button('Resume').waitFor()
-  await page.getByRole('group', { name: /Start Node.*Resume/ }).waitFor()
+  const resume = page.getByRole('group', { name: 'Resume the run', exact: true })
+  await checkGuide(resume, 'Resume the run', /Resume.*completed/i)
   const { run } = await saved()
   assert.equal(run.status, 'stopped')
   assert.equal(await instructions.inputValue(), 'Check links')
   await button('Retry node').click()
   await answer()
-  const retry = await completed()
+  await resume.waitFor()
+  const { run: retry } = await saved()
   assert.notEqual(retry.dispatchId, run.dispatchId)
+  assert.equal(retry.status, 'completed')
+  assert.deepEqual(retry.nodes.map(node => node.status), ['completed', 'ready'])
+  await button('Resume').click()
+  const resumed = await completed()
+  assert.deepEqual(resumed.nodes.map(node => node.status), ['completed', 'completed'])
 })

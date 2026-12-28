@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import {
   Background, Handle, Position, ReactFlow, SelectionMode,
   getNodesBounds, getViewportForBounds, useReactFlow, useStore, useViewport,
@@ -23,7 +23,7 @@ import { dependencyTrace } from './dependency-trace'
 import './dependency-trace.css'
 import { cardGap, editGraph, sameEdge, stackSpacing, type GraphEdit } from './graph-edits'
 import { runPath, startNodeId } from './plan'
-import { width, height, rowSpacing } from './layout'
+import { width, height, columnSpacing, rowSpacing } from './layout'
 import { NodeResultPreview, nodeResultPreviewText } from './node-result-preview'
 import { RevealQuestions } from './question-overview'
 
@@ -181,6 +181,7 @@ type Props = {
   select: (selection: Selection) => void
   edit: (graph: Graph) => void
   modelControl?: ReactNode
+  guideAddNode?: Ref<HTMLButtonElement>
   undo?: () => void
   redo?: () => void
   remove: () => void
@@ -206,7 +207,7 @@ function ZoomControls({ onAdjust, onFit, onActualSize }: { onAdjust: () => void;
 
 export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, buildDecisions, events, liveActivity,
   waiting, questions, unread, dismissAddition, locked, selection, select, edit, modelControl, undo, redo, remove, warn,
-  initialViewport, onViewportChange, fitRequest }: Props) {
+  initialViewport, onViewportChange, fitRequest, guideAddNode }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const panelWidth = useStore(state => state.width)
   const panelHeight = useStore(state => state.height)
@@ -444,6 +445,14 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
     apply({ kind: 'add', ...pos, port })
   }
 
+  function addFromToolbar() {
+    const start = guideAddNode && graph.nodes.find(node => node.id === startId)
+    if (!start) return add()
+    // The guided action is the same single edit as dragging from the Start Node's output.
+    add({ x: start.x + columnSpacing, y: start.y }, { id: start.id, outgoing: true })
+    setFitCount(n => n + 1)
+  }
+
   return (
     <div className="canvas" data-side-map={sideMap && fullDetail || undefined} ref={frame} onKeyDown={event => {
       // React Flow's keyboard selection alone does not open the inspector.
@@ -514,7 +523,9 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
         {groups.groupSelection && <GroupSelectionButton onGroup={groups.groupSelection} />}
         {modelControl}
         <i />
-        <button className="add" onClick={() => add()} aria-label="Add node" disabled={locked}><Plus /><span>Add node</span></button>
+        <button ref={guideAddNode} className="add" onClick={addFromToolbar} aria-label="Add node" disabled={locked}>
+          <Plus /><span>Add node</span>
+        </button>
       </div>
     </div>
   )

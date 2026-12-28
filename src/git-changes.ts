@@ -149,9 +149,12 @@ export async function withIndexLock<T>(root: string, git: Git, run: (lock: Index
   }
 }
 
+export type GitWorkspace = string | { folder: string; includeCheckout: (root: string) => Promise<boolean> }
+
 // Both a checkout's .git directory and a linked worktree's .git file
 // identify a candidate. Walk up even if an edited file's parent was deleted.
-export async function checkouts(folder: string, editedPaths: string[]) {
+export async function checkouts(workspace: GitWorkspace, editedPaths: string[]) {
+  const folder = typeof workspace === 'string' ? workspace : workspace.folder
   const roots = new Map<string, Set<string>>()
   const visited = new Map<string, string | undefined>()
   const locations = new Map<string, string>()
@@ -177,6 +180,11 @@ export async function checkouts(folder: string, editedPaths: string[]) {
     if (!root) continue
     if (!roots.has(root)) roots.set(root, new Set())
     if (file) roots.get(root)!.add(relative(root, join(location, basename(file))).split(sep).join('/'))
+  }
+  // Check only discovered roots, before any Git command. A completed edit
+  // can identify another checkout but cannot grant access to it.
+  if (typeof workspace !== 'string') {
+    for (const root of roots.keys()) if (!await workspace.includeCheckout(root)) roots.delete(root)
   }
   return roots
 }
@@ -225,7 +233,7 @@ export async function status(root: string, edits: Set<string>, git: Awaited<Retu
   return repo
 }
 
-export async function gitChanges(folder: string, editedPaths: string[]): Promise<GitRepository[]> {
+export async function gitChanges(folder: GitWorkspace, editedPaths: string[]): Promise<GitRepository[]> {
   const repos: GitRepository[] = []
   for (const [root, edits] of await checkouts(folder, editedPaths)) {
     repos.push(await status(root, edits, await reader(root)))
@@ -233,7 +241,7 @@ export async function gitChanges(folder: string, editedPaths: string[]): Promise
   return repos
 }
 
-export async function gitSelection(folder: string, editedPaths: string[], request: unknown, exactRevision = false) {
+export async function gitSelection(folder: GitWorkspace, editedPaths: string[], request: unknown, exactRevision = false) {
   const { root, path, group, view, branch, head } = (request ?? {}) as Partial<GitFileRequest>
   if (typeof root !== 'string' || typeof path !== 'string' || (view !== 'history' && view !== 'diff')) {
     throw new Error('Invalid Git file request.')
@@ -250,7 +258,7 @@ export async function gitSelection(folder: string, editedPaths: string[], reques
   return { repo, change, git, view }
 }
 
-export async function gitFile(folder: string, editedPaths: string[], request: unknown): Promise<string> {
+export async function gitFile(folder: GitWorkspace, editedPaths: string[], request: unknown): Promise<string> {
   return readGitFile(await gitSelection(folder, editedPaths, request))
 }
 

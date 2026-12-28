@@ -30,6 +30,9 @@ const httpTools = new Set([
   'graphit_get_result', 'graphit_save_result_notes', 'graphit_propose_follow_up',
   'graphit_open_result_source', 'graphit_get_result_preview',
   'graphit_list_pins', 'graphit_create_pin', 'graphit_edit_pin', 'graphit_retire_pin',
+  'graphit_git_changes', 'graphit_git_diff', 'graphit_git_history',
+  'graphit_git_comment', 'graphit_git_accept', 'graphit_git_reject',
+  'graphit_git_stage', 'graphit_git_unstage', 'graphit_git_commit_preview', 'graphit_git_commit',
   'graphit_connect_nodes', 'graphit_disconnect_nodes', 'graphit_set_start_node',
   'graphit_group_nodes', 'graphit_ungroup_nodes', 'graphit_set_group_collapsed',
   'graphit_propose_canvas', 'graphit_review_canvas',
@@ -118,6 +121,7 @@ export class McpHost {
       return createExternalMcpServer(application, {
         connectionId: authInfo.clientId,
         revoked: grant.signal,
+        allProjects: () => this.config?.keys.find(item => item.id === authInfo.clientId)?.projectIds === 'all',
         authorize: ({ connectionId, tool, projectId }) => {
           if (!httpTools.has(tool)) return false
           const key = this.config?.keys.find(item => item.id === connectionId)

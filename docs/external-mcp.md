@@ -7,7 +7,7 @@ Graphit starts a [Streamable HTTP](https://modelcontextprotocol.io/specification
 1. In Graphit, open **Settings → MCP Server**. Copy the URL with `127.0.0.1` for a client on the same computer. For another device, copy the URL for the IPv4 network the devices share.
 2. Under **Authorization Keys**, choose **Create key**. Select the projects this client may access or choose **All projects** to include current and future projects. Choose **Create key** and copy the full key before selecting **Done**. Graphit saves a digest and cannot display the secret again.
 3. In the client, choose **Streamable HTTP**, paste the URL including `/mcp`, and send the header `Authorization: Bearer <key>` with every request. If the client has a bearer token field, enter only the key. Keep the key out of URLs, command history and source control.
-4. Connect and run `tools/list` to see the available tools and their input schemas. In each project the key grants access to, the client can read saved graphs and project rules, change canvases and models, and read, message or close the shared Quick Chat. All keys can inspect provider metadata and profile settings. **All projects** keys can also manage providers and automatic canvas completion across the profile.
+4. Connect and run `tools/list` to see the available tools and their input schemas. In each project the key grants access to, the client can read saved graphs and project rules, change canvases and models, and read, message or close the shared Quick Chat. It can also [review and revert eligible edits, stage files and commit locally](#git-review-and-local-commits). All keys can inspect provider metadata and profile settings. **All projects** keys can also manage providers and automatic canvas completion across the profile.
 
 Use a separate key per client. The public key ID is the client's `connectionId` across stateless HTTP requests. Clients sharing a key share the same identity and access. To end access, revoke the matching ID under **Authorization Keys**. To change a scope, create a replacement key and revoke the old one.
 
@@ -272,6 +272,35 @@ Call `graphit_list_pins` with `projectId` to read active `pins` with their sourc
 
 Choose `objective`, `constraint`, `reference` or `decision` for `kind` and `project`, `canvas` or `node` for `scope`. Existing Quick Chat pins stay project-scoped.
 
+## Git review and local commits
+
+For every Git tool, send `projectId` with either `canvasId` and `nodeId` for a task node or `chatId` for an open Quick Chat. Pending nodes and addition cards are unavailable. Git covers the whole chat, including before its first message. Each reply includes the target IDs and `connectionId`.
+
+Call `graphit_git_changes` to list the target's `repositories`. As on the desktop, Git tools operate on the entire checkout even when the project is a subfolder. Additional checkouts reported by the target's completed edits require access to the corresponding projects. **All projects** also permits reported checkouts outside saved projects. Supplying an arbitrary path cannot add a checkout.
+
+Copy the checkout's `root`, `branch` and `head` exactly, keeping any `null` values. To select a `file`, combine these fields with `path` and `group` from one of its `changes`. The same path may have both staged and unstaged changes.
+
+| Tool | Additional arguments | Result |
+| --- | --- | --- |
+| `graphit_git_diff` | `file` | Returns `review` with the diff, revision, comments, eligible changes, prior acceptances and any conflict or staging options. |
+| `graphit_git_history` | `file` | Returns `history` as text following renames, or an empty string if there is no history. |
+| `graphit_git_comment` | `file`, `revision`, `line`, `text` | Adds a nonblank comment on an old or new line. Use its zero-based row in the full diff, counting headers. |
+| `graphit_git_accept` | `file`, `revision`, `ids` | Records acceptance of pending changes and leaves the working tree and index intact. |
+| `graphit_git_reject` | `file`, `revision`, `ids`, `confirm: true` | Reverts only those pending edits in the working tree. The returned review can indicate `clean: true`. There is no undo. |
+| `graphit_git_stage`, `graphit_git_unstage` | `file`, `revision`, optional `hunk` | Changes the index and returns `staged: true` for stage or `staged: false` for unstage. |
+
+Reuse the exact `file` and copy `revision` from the latest `review.revision`, including after commenting, accepting or rejecting. For `ids`, send distinct `id` strings from entries in `review.changes` that have no `accepted` flag. A `reportedEdit` marker alone cannot authorize a decision. Node reviews persist with the canvas. Closing Quick Chat discards its reviews.
+
+Staging is independent of acceptance. When `review.staging` is present, pass a header row from `review.staging.hunks` or omit `hunk` for the entire file. **Staging the whole file can replace partial staging and include unrelated edits.** Refresh changes and read the new diff before using the opposite action.
+
+To make a local commit on a branch, use the same target IDs throughout.
+
+1. Call `graphit_git_commit_preview` with `request: { root, branch, head, picks: [] }` to read `preview.files`.
+2. For each selected file, copy `{ path, revision }` from that list. To include only selected hunks, add `hunks` with their `line` values. Call the preview tool again with these `picks` and review the combined `preview.diff`.
+3. Call `graphit_git_commit` with the unchanged `request`, the latest `preview.revision` as `revision`, a nonblank `message` and `confirm: true`. Graphit returns `commitId` and leaves other staged and working edits in place. Nothing is pushed.
+
+If a selection is stale or an error reports that a rejection took effect, refresh `graphit_git_changes` and review the current diff or commit preview before continuing.
+
 ## Troubleshooting
 
 - If the connection fails, check that the Graphit profile is running and copy the current URL again. Graphit saves the operating system's chosen port in `mcp-server.json` in that profile and reuses it when available. If the port is occupied, Graphit obtains a new one. Network changes can also change the address. For LAN clients, check firewall access from the local subnet.
@@ -281,12 +310,12 @@ Choose `objective`, `constraint`, `reference` or `decision` for `kind` and `proj
 
 ## Host integration
 
-The [desktop host](../src/mcp-host.ts) authenticates each request before passing it to the [server](../src/external-mcp.ts). Its `ExternalConnection` provides a nonblank `connectionId` and a synchronous `authorize({ connectionId, tool, projectId })` callback. Graphit requires an explicit `true` for tool discovery and invocation, then checks each project before returning data. Client metadata and arguments grant no access.
+The [desktop host](../src/mcp-host.ts) authenticates each request before passing it to the [server](../src/external-mcp.ts). Its `ExternalConnection` provides a nonblank `connectionId` and a synchronous `authorize({ connectionId, tool, projectId })` callback. Graphit requires an explicit `true` for tool discovery and invocation, then checks each project before returning data. The optional `allProjects()` callback must return `true` for Git access to additional checkouts outside saved projects. Client metadata and arguments grant no access.
 
 External clients can review canvas proposals within their grants. They cannot manage keys, answer agent approval requests or invoke internal agent tools. The `graphit_request_user_input` fallback belongs to node and Quick Chat agents. MCP authorization keys grant no additional permissions to those agents.
 
 Run the [HTTP client checks](../tests/external-mcp-http.test.mjs) and [isolated checks](../tests/external-mcp.test.mjs) from the repository root. The [stdio test host](../tests/external-mcp-host.mjs) always creates a temporary example profile and accepts no profile arguments.
 
 ```sh
-node --test tests/external-mcp-http.test.mjs tests/external-mcp-graph.test.mjs tests/external-mcp-inputs.test.mjs tests/external-mcp.test.mjs
+node --test tests/external-mcp-http.test.mjs tests/external-mcp-git.test.mjs tests/external-mcp-graph.test.mjs tests/external-mcp-inputs.test.mjs tests/external-mcp.test.mjs
 ```

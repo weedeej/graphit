@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { lstatSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { checkouts, gitCommand, reader, withIndexLock, withTemporaryIndex } from './git-changes'
+import { checkouts, gitCommand, reader, withIndexLock, withTemporaryIndex, type GitWorkspace } from './git-changes'
 import { parseChanges } from './git-evidence'
 import { spliceHunks } from './git-stage'
 import type { GitCommitAction, GitCommitPreview, GitCommitRequest } from './git-types'
@@ -40,7 +40,7 @@ export function validCommitAction(value: unknown): value is GitCommitAction {
     !message.includes('\0') && Buffer.from(message).toString() === message
 }
 
-async function checkout(folder: string, editedPaths: string[], request: GitCommitRequest) {
+async function checkout(folder: GitWorkspace, editedPaths: string[], request: GitCommitRequest) {
   if (!validCommitRequest(request)) throw new Error('Invalid Git commit selection.')
   if (!request.branch) throw new Error('Check out a local branch before committing.')
   if (!(await checkouts(folder, editedPaths)).has(request.root)) throw new Error('Git repository unavailable.')
@@ -166,7 +166,7 @@ async function prepare(git: Git, request: GitCommitRequest) {
   })
 }
 
-export async function gitCommitPreview(folder: string, editedPaths: string[], request: GitCommitRequest): Promise<GitCommitPreview> {
+export async function gitCommitPreview(folder: GitWorkspace, editedPaths: string[], request: GitCommitRequest): Promise<GitCommitPreview> {
   return (await prepare(await checkout(folder, editedPaths, request), request)).preview
 }
 
@@ -200,7 +200,7 @@ async function updateHead(root: string, head: string | null, oid: string, verify
   }
 }
 
-export async function gitCommit(folder: string, editedPaths: string[], request: GitCommitRequest, action: GitCommitAction,
+export async function gitCommit(folder: GitWorkspace, editedPaths: string[], request: GitCommitRequest, action: GitCommitAction,
   current?: () => boolean): Promise<string> {
   const git = await checkout(folder, editedPaths, request)
   if (!request.picks.length || !validCommitAction(action)) throw new Error('Select staged changes and enter a commit message.')

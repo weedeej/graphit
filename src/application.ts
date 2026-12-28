@@ -11,11 +11,12 @@ import type { CodexAnswer, CodexResponder } from './codex-request'
 import { desktopBuilds } from './desktop-builds'
 import { completedEdits, nodeResultEdits, resultBranch } from './experiment'
 import { ExternalTargetError, parseExternalTarget, resolveExternalTarget, targetUnavailable } from './external-targets'
-import { gitChanges, gitFile } from './git-changes'
+import { gitAccess, type GitAccess } from './git-access'
+import { gitChanges, gitFile, type GitWorkspace } from './git-changes'
 import { gitCommit, gitCommitPreview, validCommitAction, validCommitRequest } from './git-commit'
 import { gitReview, type GitReviewState } from './git-review'
 import { gitStage } from './git-stage'
-import { gitReviewKey, type GitReviewAction, type GitReviewFile, type GitStageAction } from './git-types'
+import { gitReviewKey, type GitReviewAction, type GitReviewFile, type GitStageAction, type GitTarget } from './git-types'
 import { resultRevisions } from './git-worktree'
 import { editGraph, type GraphEdit } from './graph-edits'
 import { checkGraph, validModelSettings } from './graph-store'
@@ -100,7 +101,12 @@ type CanvasTarget = { projectId: string; canvasId: string }
 type DispatchTarget = CanvasTarget & { runId: string; dispatchId: string }
 type RunTarget = CanvasTarget & { runId?: string; dispatchId?: string }
 type RunAcknowledgement = DispatchTarget & { acknowledged: true }
-export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas' | 'setChatModelSettings'> & {
+type GitCommands = {
+  [K in keyof Graphit & `git${string}`]: Graphit[K] extends (target: GitTarget, ...args: infer Args) => infer Result
+    ? (...args: Args) => Result : never
+}
+export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas' | 'setChatModelSettings' | keyof GitCommands> & {
+  gitFor(target: LiveTarget, includeProject: ProjectAccess, allProjects: () => boolean): GitCommands
   launchRun(target: CanvasTarget, mode: RunMode, connectionId: string, requestId: string):
     Promise<RunAcknowledgement & { mode: RunMode; replayed: boolean }>
   stopRun(target: DispatchTarget): Promise<RunAcknowledgement>
@@ -747,16 +753,75 @@ export function createApplication({
     }
     throw new Error('Invalid Git target.')
   }
-  function gitContext(target: unknown, writing = false, file?: GitReviewFile) {
-    const source = gitSource(target, writing)
-    const folder = store.projectFolder(source.projectId)
-    const edits = () => source.activity().filter(event => completedEdits(event).length)
-    const activity = edits()
-    const previous = file && source.review(file)
-    const current = () => source.current() && (!file || source.review(file) === previous) &&
-      isDeepStrictEqual(activity, edits()) && store.projectFolder(source.projectId) === folder
-    const checkout: [folder: string, editedPaths: string[]] = [folder, [...new Set(activity.flatMap(completedEdits))]]
-    return { source, folder, activity, previous, current, checkout }
+  function gitCommands(input: GitTarget, scope?: GitAccess): GitCommands {
+    const target = structuredClone(input)
+    function gitContext(writing = false, file?: GitReviewFile) {
+      // Only the renderer can start a fresh Quick Chat by opening Git.
+      const source = gitSource(target, writing || !!scope)
+      const access = scope && gitAccess(store, scope)
+      const authorized = () => !scope || (scope.projectId === source.projectId && access!.current() &&
+        ('chatId' in target ? source.current() : store.canvas(target.canvasId).graph.nodes.some(
+          node => node.id === target.nodeId && !node.pending && !node.additionOf)))
+      if (!authorized()) throw new ExternalTargetError(targetUnavailable)
+      const projectFolder = store.projectFolder(source.projectId)
+      const folder: GitWorkspace = access ? { folder: projectFolder, includeCheckout: access.includeCheckout } : projectFolder
+      const edits = () => source.activity().filter(event => completedEdits(event).length)
+      const activity = edits()
+      const previous = file && source.review(file)
+      const current = () => authorized() && source.current() && (!file || source.review(file) === previous) &&
+        isDeepStrictEqual(activity, edits()) && store.projectFolder(source.projectId) === projectFolder
+      const checkout: [GitWorkspace, string[]] = [folder, [...new Set(activity.flatMap(completedEdits))]]
+      return { source, folder, activity, previous, current, checkout, authorized }
+    }
+    return {
+      gitChanges: command(async () => {
+        const { checkout, authorized } = gitContext()
+        const repos = await gitChanges(...checkout)
+        if (!authorized()) throw new ExternalTargetError(targetUnavailable)
+        return repos
+      }),
+      gitFile: command(async request => {
+        const { checkout, authorized } = gitContext()
+        const result = await gitFile(...checkout, request)
+        if (!authorized()) throw new ExternalTargetError(targetUnavailable)
+        return result
+      }),
+      gitReview: command((file, action) => gitWrite(async () => {
+        if (!validReviewFile(file) || !validReviewAction(action)) throw new Error('Invalid Git review request.')
+        const { source, folder, activity, previous, current, authorized } = gitContext(!!action, file)
+        const { review, state } = await gitReview(folder, activity, file, previous, action, current)
+        if (state) {
+          try {
+            if (!current()) throw new Error('The review changed. Refresh Git changes.')
+            source.save(file, state)
+          } catch (error) {
+            const applied = action?.kind === 'reject' ? 'The working tree was updated. ' : ''
+            throw new Error(applied + 'Could not save the review. ' + errorMessage(error))
+          }
+        }
+        if (!authorized()) throw new ExternalTargetError(targetUnavailable)
+        return review
+      })),
+      gitStage: command((file, action) => {
+        if (!validReviewFile(file) || !validStageAction(action)) throw new Error('Invalid Git staging request.')
+        const { folder, activity, previous, current } = gitContext(true, file)
+        return gitWrite(() => gitStage(folder, activity, file, previous, action, current))
+      }),
+      gitCommitPreview: command(async request => {
+        if (!validCommitRequest(request)) throw new Error('Invalid Git commit request.')
+        const { checkout, current } = gitContext()
+        const preview = await gitCommitPreview(...checkout, request)
+        if (!current()) throw new Error('The review changed. Refresh Git changes.')
+        return preview
+      }),
+      gitCommit: command((request, action) => {
+        if (!validCommitRequest(request) || !request.picks.length || !validCommitAction(action)) {
+          throw new Error('Invalid Git commit request.')
+        }
+        const { checkout, current } = gitContext(true)
+        return gitWrite(() => gitCommit(...checkout, request, action, current))
+      }),
+    }
   }
   // Closing the last window must not strand an index lock.
   let gitWrites = 0
@@ -1096,7 +1161,7 @@ export function createApplication({
     return getModelSettings(target)
   }
 
-  const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'run' | 'stop' | 'setChatModelSettings'> = {
+  const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'run' | 'stop' | 'setChatModelSettings' | keyof GitCommands> = {
     load: command(load),
     ...projectCommands(),
     ...settingsCommands(),
@@ -1143,42 +1208,6 @@ export function createApplication({
     }),
     compareExperiments: command(id => compareExperiments(store, chats, id)),
     adoptExperiments: command((id, request) => gitWrite(() => adoptExperiments(store, id, request))),
-    gitChanges: command(target => gitChanges(...gitContext(target).checkout)),
-    gitFile: command((target, request) => gitFile(...gitContext(target).checkout, request)),
-    gitReview: command((target, file, action) => gitWrite(async () => {
-      if (!validReviewFile(file) || !validReviewAction(action)) throw new Error('Invalid Git review request.')
-      const { source, folder, activity, previous, current } = gitContext(target, !!action, file)
-      const { review, state } = await gitReview(folder, activity, file, previous, action, current)
-      if (state) {
-        try {
-          if (!current()) throw new Error('The review changed. Refresh Git changes.')
-          source.save(file, state)
-        } catch (error) {
-          const applied = action?.kind === 'reject' ? 'The working tree was updated. ' : ''
-          throw new Error(applied + 'Could not save the review. ' + errorMessage(error))
-        }
-      }
-      return review
-    })),
-    gitStage: command((target, file, action) => {
-      if (!validReviewFile(file) || !validStageAction(action)) throw new Error('Invalid Git staging request.')
-      const { folder, activity, previous, current } = gitContext(target, true, file)
-      return gitWrite(() => gitStage(folder, activity, file, previous, action, current))
-    }),
-    gitCommitPreview: command(async (target, request) => {
-      if (!validCommitRequest(request)) throw new Error('Invalid Git commit request.')
-      const { checkout, current } = gitContext(target)
-      const preview = await gitCommitPreview(...checkout, request)
-      if (!current()) throw new Error('The review changed. Refresh Git changes.')
-      return preview
-    }),
-    gitCommit: command((target, request, action) => {
-      if (!validCommitRequest(request) || !request.picks.length || !validCommitAction(action)) {
-        throw new Error('Invalid Git commit request.')
-      }
-      const { checkout, current } = gitContext(target, true)
-      return gitWrite(() => gitCommit(...checkout, request, action, current))
-    }),
     branchBases: command((origin, output) => resultBranch(store, chats, origin, output).bases()),
     branchResult: command(async (target, output, base, branch, instruction) => {
       const { origin, create } = resultBranch(store, chats, target, output)
@@ -1210,6 +1239,12 @@ export function createApplication({
 
   const desktop: DesktopApplication = {
     ...shared,
+    gitChanges: target => gitCommands(target).gitChanges(),
+    gitFile: (target, request) => gitCommands(target).gitFile(request),
+    gitReview: (target, file, action) => gitCommands(target).gitReview(file, action),
+    gitStage: (target, file, action) => gitCommands(target).gitStage(file, action),
+    gitCommitPreview: (target, request) => gitCommands(target).gitCommitPreview(request),
+    gitCommit: (target, request, action) => gitCommands(target).gitCommit(request, action),
     setChatModelSettings: command((chatId, projectId, settings) => setChatModel(openModelChat(chatId, projectId), settings)),
     snapshot: () => snapshot(load()),
     subscribe: desktopEvents.subscribe,
@@ -1222,6 +1257,13 @@ export function createApplication({
   }
   const external: ExternalApplication = {
     ...shared,
+    gitFor(target, includeProject, allProjects) {
+      const { projectId } = target
+      if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
+      resolveExternalTarget(currentSession(library().data), target)
+      const selection = 'chatId' in target ? target : { canvasId: target.canvasId, nodeId: target.nodeId }
+      return gitCommands(selection, { projectId, includeProject, allProjects })
+    },
     ...settingsCommands(settingsChanged),
     ...noteCommands((...args) => desktopEvents.publish('result-notes-changed', ...args)),
     openQuickChat: command(projectId => {

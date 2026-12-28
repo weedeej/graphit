@@ -5,7 +5,7 @@ import {
   readFileSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
-import { gitSelection, readGitFile } from './git-changes'
+import { gitSelection, readGitFile, type GitWorkspace } from './git-changes'
 import { diffLines } from './git-diff-lines'
 import { changeEvidence, matchedChanges, parseChanges, type DiffBlock, type GitEvidence } from './git-evidence'
 import type { GitChange, GitReview, GitReviewAction, GitReviewFile } from './git-types'
@@ -157,7 +157,7 @@ function stagePlan(change: GitChange, work: WorkingFile | undefined, index: stri
   return { mode, hunks }
 }
 
-async function snapshot(folder: string, activity: Event[], file: GitReviewFile) {
+async function snapshot(folder: GitWorkspace, activity: Event[], file: GitReviewFile) {
   const { root, branch, head, group, path } = file
   const events = completedEdits(activity)
   const selection = await gitSelection(folder, events.flatMap(event => event.paths), { ...file, view: 'diff' }, true)
@@ -298,13 +298,13 @@ function remapComments(comments: GitReview['comments'], from: string, to: string
   })
 }
 
-export async function reviewedFile(folder: string, activity: Event[], file: GitReviewFile, previous?: GitReviewState) {
+export async function reviewedFile(folder: GitWorkspace, activity: Event[], file: GitReviewFile, previous?: GitReviewState) {
   const source = await snapshot(folder, activity, file)
   const state = savedState(source, previous)
   return { source, state, ...present(source, state) }
 }
 
-export async function gitReview(folder: string, activity: Event[], file: GitReviewFile, previous?: GitReviewState,
+export async function gitReview(folder: GitWorkspace, activity: Event[], file: GitReviewFile, previous?: GitReviewState,
   action?: GitReviewAction, current?: () => boolean): Promise<{ review: GitReview; state?: GitReviewState }> {
   const opened = await reviewedFile(folder, activity, file, previous)
   const { source, review, choices, restore } = opened

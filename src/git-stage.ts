@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs'
-import { withIndexLock, withTemporaryIndex } from './git-changes'
+import { withIndexLock, withTemporaryIndex, type GitWorkspace } from './git-changes'
 import { parseChanges } from './git-evidence'
 import { reviewedFile, type GitReviewState } from './git-review'
 import type { GitReviewFile, GitStageAction } from './git-types'
@@ -72,7 +72,7 @@ async function update(git: Source['git'], file: GitReviewFile, source: Source, a
   }
 }
 
-export async function gitStage(folder: string, activity: Omit<Activity, 'nodeId'>[], file: GitReviewFile,
+export async function gitStage(folder: GitWorkspace, activity: Omit<Activity, 'nodeId'>[], file: GitReviewFile,
   previous: GitReviewState | undefined, action: GitStageAction, current?: () => boolean): Promise<void> {
   if (!action || !file || action.kind !== (file.group === 'staged' ? 'unstage' : 'stage') ||
       file.group === 'conflicted' || (action.hunk !== undefined && !Number.isSafeInteger(action.hunk))) {

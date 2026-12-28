@@ -61,6 +61,18 @@ const resultIds = { ...targetIds, turn: z.int().positive().optional(), attemptId
 const exactResult = { ...resultIds, output: z.string() }
 const resultHelp = 'Copy the IDs, exact output and any attemptId from graphit_get_result.'
 const pinIds = { projectId: id, id: nonblank, revision: z.int().positive(), confirm: z.literal(true) }
+const checkout = { root: nonblank, branch: nonblank.nullable(), head: nonblank.nullable() }
+const gitFile = z.strictObject({
+  ...checkout, path: z.string().min(1), group: z.enum(['staged', 'unstaged', 'untracked', 'conflicted']),
+}, { error: invalidArguments })
+const gitRow = z.int().nonnegative()
+const gitReview = { ...targetIds, file: gitFile, revision: nonblank }
+const gitDecision = { ...gitReview, ids: z.array(nonblank).nonempty() }
+const picks = z.array(z.strictObject({
+  path: z.string().min(1), revision: nonblank, hunks: z.array(gitRow).nonempty().optional(),
+}, { error: invalidArguments }))
+const gitRequest = z.strictObject({ ...checkout, picks }, { error: invalidArguments })
+const gitHelp = 'Reuse the file from graphit_git_diff and the latest review.revision, including after comments. ' + liveHelp
 type SettingsOperations = 'codexStatus' | 'listModels' | 'listProviders' | 'saveProvider' | 'deleteProvider' |
   'setAutoCompleteDays' | 'setModelPreference' | 'getModelSettings' | 'setModelSettings'
 type IncludeProject = (projectId: string) => boolean
@@ -78,6 +90,8 @@ function localFolder(path: string) {
 export type ExternalConnection = {
   connectionId: string
   revoked?: AbortSignal
+  // Only a profile-wide grant can include checkouts outside the saved projects.
+  allProjects?: () => boolean
   // Discovery and invocation require tool access. Reading a project's data also requires project access.
   authorize: (request: { connectionId: string; tool: string; projectId?: string }) => boolean
 }
@@ -89,10 +103,10 @@ export function createExternalMcpServer(
     | 'getLiveTurn' | 'steerLive' | 'answerLiveQuestion'
     | 'launchRun' | 'stopRun' | 'getRun' | 'getActivity' | 'waitRun'
     | 'saveResultNotes' | 'saveChatResultNotes' | 'proposeResultFollowUp' | 'openResultSource' | 'resultPreview'
-    | 'listPins' | 'pinResult' | 'changePin'
+    | 'listPins' | 'pinResult' | 'changePin' | 'gitFor'
     | SettingsOperations
     | 'editGraph' | 'getNodeInputs' | 'setNodeInputs' | 'proposeCanvas' | 'reviewCanvas'>,
-  { connectionId, authorize, revoked }: ExternalConnection,
+  { connectionId, authorize, revoked, allProjects }: ExternalConnection,
 ) {
   if (typeof connectionId !== 'string' || !connectionId.trim() || typeof authorize !== 'function') {
     throw new Error('An external connection requires an identity and an authorization policy.')
@@ -528,6 +542,85 @@ export function createExternalMcpServer(
   tool('graphit_retire_pin', 'write', 'Confirm retirement at the current pin revision. Retired pins cannot be restored.',
     pinIds, ({ projectId, id, revision }, scope) =>
       pins(projectId, scope, () => application.changePin(projectId, id, revision, null)))
+
+  async function git(
+    input: unknown, includeProject: IncludeProject,
+    operation: (commands: ReturnType<ExternalApplication['gitFor']>) => Promise<ToolData>,
+  ) {
+    const target = parseExternalTarget(input)
+    if (!('nodeId' in target || 'chatId' in target)) throw new ExternalTargetError(liveHelp)
+    if (!includeProject(target.projectId)) throw new ExternalTargetError(targetUnavailable)
+    let result
+    try {
+      result = await operation(application.gitFor(target, includeProject, () => allProjects?.() === true))
+    } catch (error) {
+      if (!includeProject(target.projectId)) throw new ExternalTargetError(targetUnavailable)
+      if (error instanceof ExternalTargetError) throw error
+      // A failed save can follow a successful rejection. Never forward paths or storage errors.
+      const message = error instanceof Error ? error.message : ''
+      if (message.startsWith('The working tree was updated. Could not save the review.') ||
+          message.startsWith('The rejection was applied,')) {
+        throw new ExternalTargetError('The rejection was applied. Refresh graphit_git_changes before continuing.')
+      }
+      if (message.startsWith('The file changed during review. The original was preserved at ')) {
+        throw new ExternalTargetError('The file changed during review. Inspect the preserved original beside the file before retrying.')
+      }
+      throw new ExternalTargetError('Git operation unavailable. Refresh graphit_git_changes and review your selection again.')
+    }
+    if (!includeProject(target.projectId)) throw new ExternalTargetError(targetUnavailable)
+    return { ...target, ...result }
+  }
+
+  tool('graphit_git_changes', 'read',
+    'List checkouts and staged, unstaged, untracked and conflicted files for a task node or open Quick Chat. ' + liveHelp,
+    targetIds, (ids, scope) => git(ids, scope, async commands => ({ repositories: await commands.gitChanges() })))
+
+  tool('graphit_git_diff', 'read',
+    'Read the diff, review revision, comments, eligible edits and staging options. Copy checkout and file fields from graphit_git_changes. ' + liveHelp,
+    { ...targetIds, file: gitFile }, ({ file, ...ids }, scope) =>
+      git(ids, scope, async commands => ({ review: await commands.gitReview(file) })))
+
+  tool('graphit_git_history', 'read',
+    'Read local file history across renames. Copy checkout and file fields from graphit_git_changes. ' + liveHelp,
+    { ...targetIds, file: gitFile }, ({ file, ...ids }, scope) =>
+      git(ids, scope, async commands => ({ history: await commands.gitFile({ ...file, view: 'history' }) })))
+
+  tool('graphit_git_comment', 'write',
+    'Comment on a numbered old or new line using its zero-based row in the full diff. ' + gitHelp,
+    { ...gitReview, line: gitRow, text: nonblank }, ({ file, revision, line, text, ...ids }, scope) =>
+      git(ids, scope, async commands => ({ review: await commands.gitReview(file, { kind: 'comment', revision, line, text }) })))
+
+  tool('graphit_git_accept', 'write',
+    'Accept pending change IDs without modifying files or staging. ' + gitHelp,
+    gitDecision, ({ file, revision, ids, ...target }, scope) =>
+      git(target, scope, async commands => ({ review: await commands.gitReview(file, { kind: 'accept', revision, ids }) })))
+
+  tool('graphit_git_reject', 'write',
+    'Revert only selected pending change IDs in the working tree. Confirm the selection with confirm: true. ' + gitHelp,
+    { ...gitDecision, confirm: z.literal(true) }, ({ file, revision, ids, confirm, ...target }, scope) =>
+      git(target, scope, async commands => ({ review: await commands.gitReview(file, { kind: 'reject', revision, ids }) })))
+
+  for (const kind of ['stage', 'unstage'] as const) {
+    tool('graphit_git_' + kind, 'write',
+      (kind === 'stage' ? 'Stage' : 'Unstage') + ' independently of acceptance when review.staging is present. ' +
+      'Choose a hunk row from review.staging.hunks or omit hunk for the whole file. ' + gitHelp,
+      { ...gitReview, hunk: gitRow.optional() }, ({ file, revision, hunk, ...ids }, scope) =>
+        git(ids, scope, async commands => {
+          await commands.gitStage(file, { kind, revision, hunk })
+          return { staged: kind === 'stage' }
+        }))
+  }
+
+  tool('graphit_git_commit_preview', 'read',
+    'Send the checkout from graphit_git_changes with picks: [] for staged files. Pick paths with their revisions and optional hunk lines to review the combined diff. ' + liveHelp,
+    { ...targetIds, request: gitRequest }, ({ request, ...ids }, scope) =>
+      git(ids, scope, async commands => ({ preview: await commands.gitCommitPreview(request) })))
+
+  tool('graphit_git_commit', 'write',
+    'Commit locally without pushing. Confirm the exact request, preview revision and message with confirm: true after reviewing graphit_git_commit_preview. ' + liveHelp,
+    { ...targetIds, request: gitRequest.extend({ picks: picks.nonempty() }), revision: nonblank, message: nonblank, confirm: z.literal(true) },
+    ({ request, revision, message, confirm, ...ids }, scope) =>
+      git(ids, scope, async commands => ({ commitId: await commands.gitCommit(request, { revision, message }) })))
 
   async function nodeInputs(projectId: string, canvasId: string, nodeId: string, includeProject: IncludeProject, patch?: NodeInputPatch) {
     select(projectId, includeProject).canvas(canvasId)

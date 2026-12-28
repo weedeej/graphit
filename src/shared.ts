@@ -199,6 +199,9 @@ export type Activity = {
 }
 export type ChatProgress = Omit<Activity, 'nodeId'> | { kind: 'answer'; text: string }
   | { kind: 'usage'; attempt: UsageAttempt }
+export type ChatSessionEvent =
+  | { kind: 'open' | 'start'; chat: import('./background').LiveChat; project: Project }
+  | { kind: 'close'; chatId: string }
 export type RunMode = 'run' | 'resume' | { retry: string }
 export type ResultOrigin = ({ canvasId: string; nodeId: string } | { chatId: string; projectId: string; turn: number }) & {
   attemptId?: string
@@ -357,6 +360,7 @@ export interface Graphit {
   onRunStarted?(callback: (run: RunState, progress: Progress[]) => void): () => void
   onRunStopping?(callback: (canvasId: string, dispatchId: string) => void): () => void
   onRunEnded?(callback: (canvasId: string, dispatchId: string, error?: string, run?: RunState) => void): () => void
+  onChatSession?(callback: (event: ChatSessionEvent) => void): () => void
   onChatProgress(callback: (event: ChatProgress, chatId: string) => void): () => void
   onChatEnded?(callback: (chatId: string, status: 'completed' | 'error', reply: string) => void): () => void
 }

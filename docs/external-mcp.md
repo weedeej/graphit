@@ -7,7 +7,7 @@ Graphit starts a [Streamable HTTP](https://modelcontextprotocol.io/specification
 1. In Graphit, open **Settings → MCP Server**. Copy the URL with `127.0.0.1` for a client on the same computer. For another device, copy the URL for the IPv4 network the devices share.
 2. Under **Authorization Keys**, choose **Create key**. Select the projects this client may access or choose **All projects** to include current and future projects. Choose **Create key** and copy the full key before selecting **Done**. Graphit saves a digest and cannot display the secret again.
 3. In the client, choose **Streamable HTTP**, paste the URL including `/mcp`, and send the header `Authorization: Bearer <key>` with every request. If the client has a bearer token field, enter only the key. Keep the key out of URLs, command history and source control.
-4. Connect and run `tools/list` to see the available tools and their input schemas. A key grants access to saved graphs and project rules and allows canvas and model changes within its scope. All keys can inspect provider metadata and profile settings. **All projects** keys can also manage providers and automatic canvas completion across the profile.
+4. Connect and run `tools/list` to see the available tools and their input schemas. In each project the key grants access to, the client can read saved graphs and project rules, change canvases and models, and read, message or close the shared Quick Chat. All keys can inspect provider metadata and profile settings. **All projects** keys can also manage providers and automatic canvas completion across the profile.
 
 Use a separate key per client. The public key ID is the client's `connectionId` across stateless HTTP requests. Clients sharing a key share the same identity and access. To end access, revoke the matching ID under **Authorization Keys**. To change a scope, create a replacement key and revoke the old one.
 
@@ -65,6 +65,22 @@ Call `graphit_list_targets` with `{}` to get `projects`, `canvases`, `nodes` and
 Read `structuredContent` for the inventory or the resolved `target`. Both include `connectionId` alongside the result. Entries contain IDs and display names where available. Chat entries contain only IDs.
 
 An unavailable tool raises `ProtocolError`. Invalid arguments or an unavailable target return `isError: true` with an explanation in `content`. Refresh the list if IDs are stale or mismatched. Graphit never substitutes the active canvas.
+
+## Quick Chat
+
+Each project has one temporary Quick Chat shared by the desktop and clients with project access. Unsent desktop drafts stay local. Use `graphit_list_targets` to find an open chat without bringing it to the front. Reopening Quick Chat after closing it starts an empty chat with a new `chatId`.
+
+| Tool | Arguments | Effect |
+| --- | --- | --- |
+| `graphit_open_chat` | `projectId` | Open or focus the project's chat and return its current view. |
+| `graphit_get_chat` | `projectId`, `chatId` | Read the chat without changing the desktop selection. |
+| `graphit_send_chat` | `projectId`, `chatId`, `message`, optional `modelSettings`, `mentions`, `context` | Return the accepted turn before the reply finishes. Wait for the active reply before sending another message. |
+| `graphit_follow_chat` | `projectId`, `chatId`, `afterRevision`, optional `timeoutMs` | Return the latest view as soon as its revision advances, or the current view if the wait expires. |
+| `graphit_close_chat` | `projectId`, `chatId` | Stop any active reply and discard the chat for everyone. This call and pending followers receive the IDs and `closed: true`. |
+
+The view includes `connectionId`, `projectId`, `chatId`, `revision`, `turn` (zero before the first message), `turns`, `modelSettings`, `pins`, `needsInput` and the last `submitted` draft and context when available. Each turn contains `text`, `activity`, `reply` and `status` (`waiting`, `completed` or `error`). Pass the latest `revision` as `afterRevision` on each follow, including after reconnecting. Disconnecting leaves the chat running. If a send response is lost, inspect the transcript before resending.
+
+Omit `modelSettings` to continue with the chat's choice. For `mentions`, send an array of [mention ranges](#inspect-and-change-node-inputs) in the message. The `context` object accepts `references`, `detachedMentions` and `excludedPins` using the same formats as node inputs. Omitting `context` keeps linked references and pin exclusions. Send `{}` to clear them. Mentions and detachments apply only to the submitted message.
 
 ## Codex, providers and profile settings
 

@@ -150,6 +150,11 @@ const graphit: Graphit = {
     ipcRenderer.on('run-ended', receive)
     return () => ipcRenderer.removeListener('run-ended', receive)
   },
+  onChatSession(callback) {
+    const receive = (_event: IpcRendererEvent, ...args: Parameters<typeof callback>) => callback(...args)
+    ipcRenderer.on('chat-session', receive)
+    return () => ipcRenderer.removeListener('chat-session', receive)
+  },
   onChatProgress(callback) {
     const receive = (_event: IpcRendererEvent, progress: ChatProgress, chatId: string) => callback(progress, chatId)
     ipcRenderer.on('chat-progress', receive)

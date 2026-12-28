@@ -35,8 +35,10 @@ const ranges = z.array(z.strictObject({
   ...reference, start: z.int().nonnegative(), end: z.int().positive(),
 }, { error: invalidArguments })).optional()
 const mentions = z.strictObject({ title: ranges, instruction: ranges }, { error: invalidArguments }).optional()
+const chatIds = { projectId: id, chatId: id }
+const chatLinks = { references, detachedMentions: references, excludedPins: z.array(nonblank).optional() }
 const context = z.strictObject({
-  references, detachedMentions: references, excludedPins: z.array(nonblank).optional(), excludedParents: z.array(id).optional(),
+  ...chatLinks, excludedParents: z.array(id).optional(),
   includedAncestors: z.array(id).optional(), excludeEvidence: z.boolean().optional(),
 }, { error: invalidArguments }).nullable().optional()
 const targetIds = { projectId: id, canvasId: id.optional(), nodeId: id.optional(), chatId: id.optional() }
@@ -62,6 +64,7 @@ function localFolder(path: string) {
 
 export type ExternalConnection = {
   connectionId: string
+  revoked?: AbortSignal
   // Discovery and invocation require tool access. Reading a project's data also requires project access.
   authorize: (request: { connectionId: string; tool: string; projectId?: string }) => boolean
 }
@@ -69,10 +72,11 @@ export type ExternalConnection = {
 // Create a separate server for each connection. Neither MCP client metadata nor tool inputs establish its identity.
 export function createExternalMcpServer(
   application: Pick<ExternalApplication, 'snapshot' | 'projectRules' | 'openProject' | 'newCanvas' | 'renameCanvas' | 'setCanvasCompleted'
+    | 'openQuickChat' | 'getQuickChat' | 'startQuickChat' | 'closeQuickChat' | 'subscribe'
     | 'launchRun' | 'stopRun'
     | SettingsOperations
     | 'editGraph' | 'getNodeInputs' | 'setNodeInputs' | 'proposeCanvas' | 'reviewCanvas'>,
-  { connectionId, authorize }: ExternalConnection,
+  { connectionId, authorize, revoked }: ExternalConnection,
 ) {
   if (typeof connectionId !== 'string' || !connectionId.trim() || typeof authorize !== 'function') {
     throw new Error('An external connection requires an identity and an authorization policy.')
@@ -107,14 +111,14 @@ export function createExternalMcpServer(
 
   function tool<Shape extends z.ZodRawShape>(
     name: string, access: 'read' | 'write', description: string, shape: Shape,
-    execute: (input: z.output<z.ZodObject<Shape>>, includeProject: IncludeProject) => ToolData | Promise<ToolData>,
+    execute: (input: z.output<z.ZodObject<Shape>>, includeProject: IncludeProject, signal: AbortSignal) => ToolData | Promise<ToolData>,
   ) {
     const inputSchema = z.strictObject(shape, { error: invalidArguments })
     const annotations = { readOnlyHint: access === 'read' }
     registered.add(name)
-    server.registerTool(name, { description, inputSchema, annotations }, async input => {
+    server.registerTool(name, { description, inputSchema, annotations }, async (input, { mcpReq }) => {
       try {
-        const data = await execute(input, projectId => allowed(name, projectId))
+        const data = await execute(input, projectId => allowed(name, projectId), mcpReq.signal)
         const structuredContent = { ...data, connectionId }
         return { structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] }
       } catch (error) {
@@ -141,6 +145,71 @@ export function createExternalMcpServer(
       if (!includeProject(target.projectId)) throw new ExternalTargetError(targetUnavailable)
       return { target: resolveExternalTarget(application.snapshot(), target) }
     })
+
+  async function chat(
+    { projectId, chatId }: { projectId: string; chatId?: string }, includeProject: IncludeProject,
+    operation: () => ToolData | Promise<ToolData>,
+  ) {
+    if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
+    const result = await operation()
+    if (!includeProject(projectId) || result.projectId !== projectId || (chatId && result.chatId !== chatId)) {
+      throw new ExternalTargetError(targetUnavailable)
+    }
+    return result
+  }
+
+  tool('graphit_open_chat', 'write', 'Open the project’s temporary Quick Chat on the desktop, reusing an open chat.',
+    { projectId: id }, (target, scope) => chat(target, scope, () => application.openQuickChat(target.projectId)))
+
+  tool('graphit_get_chat', 'read', 'Read an open Quick Chat, including turns, current reply, settings, pins and revision.',
+    chatIds, (target, scope) => chat(target, scope, () => application.getQuickChat(target.projectId, target.chatId)))
+
+  tool('graphit_send_chat', 'write',
+    'Send one message and return the accepted turn immediately. Follow its revision for replies. ' +
+    'Mention ranges cover @text in UTF-16 with an exclusive end. Omit context to keep linked references and pin exclusions, or send {} to clear.',
+    { ...chatIds, message: nonblank, modelSettings: selection.unwrap().optional(), mentions: ranges,
+      context: z.strictObject(chatLinks, { error: invalidArguments }).optional() },
+    ({ message, modelSettings, mentions, context, ...target }, scope) => chat(target, scope, () =>
+      application.startQuickChat(target.chatId, target.projectId, message, modelSettings, mentions, context)))
+
+  tool('graphit_follow_chat', 'read',
+    'Wait for a newer Quick Chat revision or closed: true. Pass the last revision as afterRevision. An optional timeoutMs returns the current view even if unchanged.',
+    { ...chatIds, afterRevision: z.int().nonnegative(), timeoutMs: z.int32().nonnegative().optional() },
+    ({ projectId, chatId, afterRevision, timeoutMs }, scope, request) => chat({ projectId, chatId }, scope, async () => {
+      const current = application.getQuickChat(projectId, chatId)
+      if (afterRevision > current.revision) throw new ExternalTargetError('Use a revision from this chat.')
+      if (afterRevision < current.revision || timeoutMs === 0) return current
+      const signal = revoked ? AbortSignal.any([request, revoked]) : request
+      signal.throwIfAborted()
+      // Subscribe synchronously with the read. A disconnected follower leaves the active turn alone.
+      await new Promise<void>(resolve => {
+        const unsubscribe = application.subscribe((...[channel, id]) => {
+          if (channel === 'chat-changed' && id === chatId) finish()
+        })
+        const timer = timeoutMs === undefined ? undefined : setTimeout(finish, timeoutMs)
+        signal.addEventListener('abort', finish)
+        function finish() {
+          clearTimeout(timer)
+          signal.removeEventListener('abort', finish)
+          unsubscribe()
+          resolve()
+        }
+      })
+      signal.throwIfAborted()
+      if (!scope(projectId)) throw new ExternalTargetError(targetUnavailable)
+      try {
+        return application.getQuickChat(projectId, chatId)
+      } catch (error) {
+        if (error instanceof ExternalTargetError) return { projectId, chatId, closed: true }
+        throw error
+      }
+    }))
+
+  tool('graphit_close_chat', 'write', 'Close the temporary Quick Chat on all clients, stopping its active reply and discarding the chat.',
+    chatIds, (target, scope) => chat(target, scope, async () => {
+      await application.closeQuickChat(target.projectId, target.chatId)
+      return { ...target, closed: true }
+    }))
 
   tool('graphit_get_codex_status', 'read', 'Check Codex installation, version and sign-in status.', {},
     async () => ({ status: await application.codexStatus() }))

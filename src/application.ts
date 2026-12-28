@@ -24,14 +24,15 @@ import { LibraryStore, type ProjectAccess } from './library'
 import { LiveCanvases } from './live-canvases'
 import { McpHost } from './mcp-host'
 import { chooseCanvasModel, chooseModel, resolveModelSettings, supportedModelSettings } from './model-preferences'
-import { activeMentions, linkedReferences, validContext } from './node-context'
-import { editNodeInputs, readNodeInputs, type NodeInputPatch } from './node-inputs'
+import { activeMentions, contextForMentions, linkedReferences, validContext } from './node-context'
+import { editNodeInputs, pinChoices as chatPins, readNodeInputs, type NodeInputPatch } from './node-inputs'
 import { pinChoices, pinResult } from './pin-sources'
 import { canResume, runOrder, RunReadinessError } from './plan'
 import { pinsFor } from './project-pins'
 import { projectRules } from './project-rules'
 import { PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore } from './providers'
+import { checkChatSelections } from './quick-chat'
 import { validResultNotes } from './result-evidence'
 import { openResultSource } from './result-source'
 import type { RunState } from './run-state'
@@ -58,6 +59,8 @@ export type ApplicationEvent =
   | ['run-started', ...EventArgs<'onRunStarted'>]
   | ['run-stopping', ...EventArgs<'onRunStopping'>]
   | ['run-ended', ...EventArgs<'onRunEnded'>]
+  | ['chat-session', ...EventArgs<'onChatSession'>]
+  | ['chat-changed', chatId: string]
   | ['chat-progress', ...EventArgs<'onChatProgress'>]
   | ['chat-ended', ...EventArgs<'onChatEnded'>]
 
@@ -70,6 +73,18 @@ type UserOperations = Omit<Required<Graphit>, 'connect' | 'connected' | 'chooseW
 }
 
 export type DesktopApplication = UserOperations & Pick<Graphit, 'answerPrompt' | McpSettings>
+
+export type ChatView = {
+  projectId: string
+  chatId: string
+  revision: number
+  turn: number
+  turns: LiveChat['turns']
+  submitted?: LiveChat['submitted']
+  modelSettings: ModelSettings | null
+  needsInput: boolean
+  pins: ReturnType<typeof chatPins>
+}
 
 // For the authorized external MCP adapter only. Neither surface is a worker
 // capability. No caller-supplied role, tool name or argument can change it.
@@ -84,6 +99,10 @@ export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanva
   stopRun(target: DispatchTarget): Promise<RunAcknowledgement>
   getModelSettings(target: ModelSettingsTarget): Promise<ModelSelection>
   setModelSettings(target: ModelSettingsTarget, settings?: ModelSettings): Promise<ModelSelection>
+  openQuickChat(projectId: string): Promise<ChatView>
+  getQuickChat(projectId: string, chatId: string): ChatView
+  startQuickChat(...args: Parameters<Graphit['sendChat']>): Promise<ChatView>
+  closeQuickChat(projectId: string, chatId: string): Promise<void>
   openProject(folder: string, includeProject?: ProjectAccess): Promise<{ project: Project; canvas: CanvasDoc }>
   newCanvas(projectId: string, modelSettings?: ModelSettings, includeProject?: ProjectAccess): Promise<CanvasDoc>
   proposeCanvas(projectId: string, input: unknown, includeProject?: ProjectAccess): Promise<CanvasDoc>
@@ -191,7 +210,7 @@ export function createApplication({
 
   let store: LibraryStore
   const providers = new ProviderStore(userData, safeStorage)
-  const mcp = new McpHost(userData)
+  const mcp = new McpHost(userData, notifyIdle)
   const live = new LiveCanvases(() => store.data.canvases, logSteer, proposeCanvas())
   type ActiveRun = { controller: AbortController; dispatchId: string; stopping: boolean }
   const runs = new Map<string, ActiveRun>()
@@ -204,10 +223,14 @@ export function createApplication({
   // written to the library. Only that transcript is exposed on reconnect.
   type Chat = {
     transcript: LiveChat
+    revision: number
     reviews: Map<string, GitReviewState>
     active?: ChatSession
   }
   const chats = new Map<string, Chat>()
+  // An in-flight renderer send or Git read can otherwise recreate a chat
+  // before the external close notification reaches that window.
+  const externallyClosed = new Set<string>()
   let chatTurns = 0
   const creating = new Set<ResultOrigin>()
   const closeAfterBranch = new Set<string>()
@@ -262,6 +285,7 @@ export function createApplication({
   function attachDesktop() {
     const session = snapshot(load())
     desktopOrigin = Symbol()
+    externallyClosed.clear()
     closeAfterBranch.clear()
     return session
   }
@@ -279,9 +303,16 @@ export function createApplication({
 
   let pendingPrompts: PromptRequest[] = []
   const prompts = new PromptRegistry(requests => {
+    for (const chat of chats.values()) {
+      const matches = (request: PromptRequest) => request.chatId === chat.transcript.id
+      if (pendingPrompts.some(matches) !== requests.some(matches)) chatChanged(chat)
+    }
     pendingPrompts = requests
     send('prompt', requests)
-  }, (request, entries) => pinChoices(store, request, entries))
+  }, (request, entries) => {
+    const { projectId } = store.canvas(request.canvasId)
+    updatePins(projectId, () => pinChoices(store, request, entries))
+  })
   function promptReply(target?: SteerTarget) {
     if (!target) return
     const event = { id: randomUUID(), kind: 'prompt-reply' as const, text: '' }
@@ -535,10 +566,36 @@ export function createApplication({
     }
   }
 
-  function chatFor(chatId: string, projectId: string) {
+  function projectChat(projectId: string) {
+    return [...chats.values()].find(chat => chat.transcript.projectId === projectId)
+  }
+  function updatePins(projectId: string, save: () => void) {
+    const chat = projectChat(projectId)
+    const before = chat && pinsFor(store.project(projectId))
+    save()
+    if (chat && !isDeepStrictEqual(before, pinsFor(store.project(projectId)))) chatChanged(chat)
+  }
+  function chatChanged(chat: Chat) {
+    chat.revision++
+    externalEvents.publish('chat-changed', chat.transcript.id)
+  }
+  function chatView({ transcript, revision }: Chat): ChatView {
+    const { projectId, id: chatId, turns, submitted, settings } = transcript
+    return {
+      projectId, chatId, revision, turn: turns.length, turns, submitted, modelSettings: settings ?? null,
+      needsInput: pendingPrompts.some(request => request.chatId === chatId),
+      pins: chatPins(store.project(projectId), undefined, undefined, submitted?.context),
+    }
+  }
+  function requireChat(projectId: string, chatId: string) {
     const chat = chats.get(chatId)
-    const sameProject = (open: Chat) => open.transcript.projectId === projectId
-    if (chat ? !sameProject(chat) : [...chats.values()].some(sameProject)) {
+    if (!chat || chat.transcript.projectId !== projectId) throw new ExternalTargetError(targetUnavailable)
+    return chat
+  }
+  function chatFor(chatId: string, projectId: string) {
+    if (externallyClosed.has(chatId)) throw new Error('This chat is no longer open.')
+    const chat = chats.get(chatId)
+    if (chat ? chat.transcript.projectId !== projectId : projectChat(projectId)) {
       throw new Error('This message does not belong to the open chat.')
     }
     if (chat) return chat
@@ -546,9 +603,11 @@ export function createApplication({
     const preferences = store.project(projectId).modelPreferences
     const created: Chat = {
       transcript: { id: chatId, projectId, turns: [], settings: resolveModelSettings({ kind: 'quickChat', preferences }) },
+      revision: 0,
       reviews: new Map(),
     }
     chats.set(chatId, created)
+    chatChanged(created)
     return created
   }
   function chatProgress(chatId: string, event: ChatProgress) {
@@ -558,6 +617,7 @@ export function createApplication({
     const { turns } = chat.transcript
     const index = turns.length - 1
     turns[index] = applyChatProgress(turns[index], event)
+    chatChanged(chat)
     send('chat-progress', event, chatId)
   }
   function gitSource(target: unknown, writing: boolean) {
@@ -606,43 +666,61 @@ export function createApplication({
   function closeChat(id: string) {
     closeAfterBranch.delete(id)
     const chat = chats.get(id)
-    chat?.active?.controller.abort()
+    if (!chat) return
     chats.delete(id)
+    chat.active?.controller.abort()
+    chatChanged(chat)
   }
-  const sendChat: Graphit['sendChat'] = async (chatId, projectId, message, settings, mentions, context) => {
+
+  // Both surfaces admit the turn synchronously. The desktop awaits the reply
+  // while an external sender can read or follow the accepted turn immediately.
+  function startChat(origin: symbol, ...[chatId, projectId, message, settings, mentions = [], context]: Parameters<Graphit['sendChat']>) {
     checkChatId(chatId)
     checkProjectId(projectId)
-    if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a chat message.')
-    if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
-    if (!validRanges(message, mentions)) throw new Error('Invalid chat mentions.')
-    if (!validContext(context)) throw new Error('Invalid chat context.')
-    const state = chatFor(chatId, projectId)
-    let chat = state.active
-    if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
+    if (typeof message !== 'string' || !message.trim()) throw new ExternalTargetError('Enter a chat message.')
+    if (!validModelSettings(settings)) throw new ExternalTargetError('Invalid model settings.')
+    if (!validRanges(message, mentions)) throw new ExternalTargetError('Invalid chat mentions.')
+    if (!validContext(context)) throw new ExternalTargetError('Invalid chat context.')
+    const external = origin === externalOrigin
+    const state = external ? requireChat(projectId, chatId) : chatFor(chatId, projectId)
+    if (state.active?.busy) throw new ExternalTargetError('Wait for the current reply before sending another message.')
     const { transcript } = state
+    if (external) {
+      checkModelSelection(settings)
+      checkChatSelections(store.data, store.project(projectId), mentions, context)
+      // The editor keeps linked snapshots and pin exclusions across messages.
+      // Only the current user message can grant live access via mentions.
+      context ??= contextForMentions(transcript.submitted?.context, [])
+    }
     // A send without an override continues the open chat, even if its provider
     // was removed. Only an explicit choice or Reset can change the route.
-    settings ??= transcript.settings
-    transcript.settings = settings
+    transcript.settings = settings ?? transcript.settings
     // Keep the original ranges and detached mentions for the reconnecting editor.
-    transcript.submitted = { draft: { text: message, mentions: mentions ?? [] }, context }
+    transcript.submitted = { draft: { text: message, mentions }, context }
     transcript.turns.push({ text: message.trim(), activity: [], reply: '', status: 'waiting' })
+    const chat = state.active ??= { controller: new AbortController(), busy: false }
+    chat.busy = true
+    chatTurns++
+    chatChanged(state)
+    if (external) desktopEvents.publish('chat-session', { kind: 'start', chat: transcript, project: store.project(projectId) })
+    return { state, reply: executeChat(state, chat, transcript.submitted) }
+  }
+
+  async function executeChat(state: Chat, chat: ChatSession, submitted: NonNullable<LiveChat['submitted']>) {
+    const { transcript } = state
+    const { id: chatId, projectId, settings } = transcript
+    const { draft: { text: message, mentions }, context } = submitted
     const end = (status: 'completed' | 'error', reply: string) => {
       if (chats.get(chatId) !== state) return
       const current = transcript.turns.at(-1)!
       current.status = status
       current.reply = reply
+      chatChanged(state)
       send('chat-ended', chatId, status, reply)
     }
-    const controller = chat?.controller ?? new AbortController()
+    const { controller } = chat
     try {
       const folder = store.projectFolder(projectId)
-      if (!chat) {
-        chat = { controller, busy: false }
-        state.active = chat
-      }
-      chat.busy = true
-      const currentChat = chat
       const onActivity = (event: ChatProgress) => {
         if (!controller.signal.aborted) chatProgress(chatId, event)
       }
@@ -658,13 +736,13 @@ export function createApplication({
       }
       const node = {
         id: chatId, title: '', x: 0, y: 0, context,
-        ...chatInstruction(transcript.submitted.draft), modelSettings: settings,
+        ...chatInstruction(submitted.draft), modelSettings: settings,
       }
       const event = await runTask({
         node,
         workspace: folder, prompt, signal: controller.signal, respond,
         ...taskCheckout(projectId, folder, () => transcript.turns.at(-1)!.activity.flatMap(completedEdits)),
-        chat: () => currentChat.session ??= createChat(folder, controller.signal, respond, {
+        chat: () => chat.session ??= createChat(folder, controller.signal, respond, {
           onProgress: onActivity,
           // Only completed exchanges belong on a replacement thread. Never replay
           // injected references, tool activity, private prompt answers or errors.
@@ -674,10 +752,10 @@ export function createApplication({
           })),
         }),
         // Bind automatic handoff steps to this message, not the lifetime of the chat.
-        live: liveTurn(projectId, { chatId }, mentions ?? []), resolveProvider: boundProvider(providers.resolve),
+        live: liveTurn(projectId, { chatId }, mentions), resolveProvider: boundProvider(providers.resolve),
         stepContext: () => ({ references: stepReferences(references) }),
         // Handoff steps run as nodes. Apply the same filtering to their updates and combined reply.
-        onActivity: item => currentChat.session?.progress(item),
+        onActivity: item => chat.session?.progress(item),
         onUsage: attempt => onActivity({ kind: 'usage', attempt }),
       })
       controller.signal.throwIfAborted()
@@ -693,11 +771,15 @@ export function createApplication({
       state.active = undefined
       end('error', errorMessage(error))
       throw error
+    } finally {
+      // Close chat can remove the transcript before the worker has drained.
+      chatTurns--
+      notifyIdle()
     }
   }
 
   function isIdle() {
-    return !runs.size && !chats.size && !chatTurns && !creating.size && !gitWrites
+    return !runs.size && !chats.size && !chatTurns && !creating.size && !gitWrites && !mcp.hasPendingReplies()
   }
   function notifyIdle() {
     if (!closed && isIdle()) onIdle?.()
@@ -819,6 +901,7 @@ export function createApplication({
     if (chat.active?.busy) throw new Error('Wait for the current reply before changing the model.')
     checkModelSelection(settings)
     chat.transcript.settings = settings
+    chatChanged(chat)
   }
 
   function modelSource(input: ModelSettingsTarget) {
@@ -880,10 +963,10 @@ export function createApplication({
       return projectRules(store.projectFolder(projectId), sourceRoot)
     }),
     listPins: command(projectId => store.project(projectId).pins?.filter(pin => !pin.retired) ?? []),
-    pinResult: command((projectId, origin, output, draft) => pinResult(store, projectId, origin, output, draft)),
-    changePin: command((projectId, id, revision, draft) => {
-      store.changePin(projectId, id, revision, draft)
-    }),
+    pinResult: command((projectId, origin, output, draft) =>
+      updatePins(projectId, () => pinResult(store, projectId, origin, output, draft))),
+    changePin: command((projectId, id, revision, draft) =>
+      updatePins(projectId, () => store.changePin(projectId, id, revision, draft))),
     saveResultNotes: command((id, nodeId, output, notes, attemptId) =>
       store.saveResultNotes(id, nodeId, output, notes, attemptId)),
     proposeFollowUp: command(async (projectId, instruction, evidence) => {
@@ -985,14 +1068,16 @@ export function createApplication({
     }),
     saveChatResultNotes: command((id, index, output, notes) => {
       checkChatId(id)
+      const chat = chats.get(id)
       const turn = typeof index === 'number' && Number.isSafeInteger(index) && index >= 0
-        ? chats.get(id)?.transcript.turns[index] : undefined
-      if (!turn || turn.status === 'waiting' || !turn.reply || turn.reply !== output) {
+        ? chat?.transcript.turns[index] : undefined
+      if (!chat || !turn || turn.status === 'waiting' || !turn.reply || turn.reply !== output) {
         throw new Error('This result has changed. Select the passage again.')
       }
       if (!validResultNotes(notes, turn.reply)) throw new Error('Invalid result annotation.')
       if (notes.length) turn.resultNotes = notes
       else delete turn.resultNotes
+      chatChanged(chat)
     }),
     steer: command((steerId, message, mentions) => {
       const steer = typeof steerId === 'string' && steers.get(steerId)
@@ -1007,16 +1092,7 @@ export function createApplication({
       if (!validRanges(message, mentions)) throw new Error('Invalid message mentions.')
       return steer.deliver({ text: message, mentions: mentions ?? [] })
     }),
-    sendChat: command(async (...args) => {
-      chatTurns++
-      try {
-        return await sendChat(...args)
-      } finally {
-        // Close chat can remove the transcript before the worker has drained.
-        chatTurns--
-        notifyIdle()
-      }
-    }),
+    sendChat: command((...args) => startChat(desktopOrigin, ...args).reply),
   }
 
   const desktop: DesktopApplication = {
@@ -1034,6 +1110,31 @@ export function createApplication({
   const external: ExternalApplication = {
     ...shared,
     ...settingsCommands(settingsChanged),
+    openQuickChat: command(projectId => {
+      checkProjectId(projectId)
+      const projects = store.data.projects.filter(project => project.id === projectId)
+      if (projects.length !== 1) throw new ExternalTargetError(targetUnavailable)
+      const chat = projectChat(projectId) ?? chatFor(randomUUID(), projectId)
+      desktopEvents.publish('chat-session', { kind: 'open', chat: chat.transcript, project: projects[0] })
+      return chatView(chat)
+    }),
+    getQuickChat(projectId, chatId) {
+      library()
+      return structuredClone(chatView(requireChat(projectId, chatId)))
+    },
+    startQuickChat: command((...args) => {
+      const { state, reply } = startChat(externalOrigin, ...args)
+      // Provider failures are part of the accepted turn, including on reconnect.
+      void reply.catch(() => {})
+      return chatView(state)
+    }),
+    closeQuickChat: command((projectId, chatId) => {
+      requireChat(projectId, chatId)
+      externallyClosed.add(chatId)
+      closeChat(chatId)
+      desktopEvents.publish('chat-session', { kind: 'close', chatId })
+      notifyIdle()
+    }),
     getModelSettings: command(getModelSettings),
     setModelSettings: command(setModelSettings),
     async openProject(folder, includeProject) {

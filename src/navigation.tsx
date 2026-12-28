@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import {
   ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleQuestionMark, Folder, FolderOpen, FolderPlus,
   GitBranch, LoaderCircle, MessageCircleMore, Minus, PanelLeft, PanelLeftClose, Plus, Settings, Workflow, X,
@@ -23,7 +24,7 @@ import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
 import { BranchResultButton } from './result-branch'
 import { useChatSteeringTarget } from './selection-steering'
-import { canvasName, hasPending, projectName, type ModelSettings, type Project } from './shared'
+import { canvasName, hasPending, projectName, type ChatSessionEvent, type ModelSettings, type Project } from './shared'
 import { sidebarProgress } from './sidebar-progress'
 import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
@@ -67,7 +68,7 @@ function useSettings({ activeId, documents, projects, autoCompleteDays, setAutoC
 
 type Chat = { id: string; project: Project; restored?: LiveChat; needsInput?: boolean }
 
-export function useChats({ projects, live }: DesktopSession) {
+export function useChats({ projects, live }: DesktopSession, showSidebar: () => void) {
   const [chats, setChats] = useState<{ list: Chat[]; expandedId?: string }>(() => ({
     list: live?.chats.map(chat => {
       const project = projects.find(p => p.id === chat.projectId)!
@@ -96,7 +97,34 @@ export function useChats({ projects, live }: DesktopSession) {
       list: list.filter(chat => chat.id !== id),
       expandedId: expandedId === id ? undefined : expandedId,
     }))
+    // Closing waits for the desktop. Don't move focus if the user has already moved on.
+    const chat = chats.list.find(item => item.id === id)
+    const active = document.activeElement
+    if (chat && (active === document.body || document.getElementById('quick-chat-' + id)?.contains(active))) {
+      document.getElementById('project-chat-' + chat.project.id)?.focus()
+    }
   }
+
+  const receive = useEffectEvent((event: ChatSessionEvent) => {
+    if (event.kind === 'close') return close(event.chatId)
+    const { project, chat: restored } = event
+    const { id } = restored
+    // The next IPC event can already contain progress or the final reply.
+    // Mount the panel and install its turn listeners before accepting that event.
+    flushSync(() => {
+      if (event.kind === 'open') showSidebar()
+      setChats(({ list, expandedId }) => {
+        if (event.kind === 'start') {
+          return { list: list.map(chat => chat.id === id ? { ...chat, restored } : chat), expandedId }
+        }
+        if (list.some(chat => chat.id === id)) return { list, expandedId: id }
+        const others = list.filter(chat => chat.project.id !== project.id)
+        return { list: [...others, { id, project, restored }], expandedId: id }
+      })
+    })
+    if (event.kind === 'open') focusChat(document.getElementById('quick-chat-' + id))
+  })
+  useLayoutEffect(() => window.graphit.onChatSession?.(event => receive(event)), [])
 
   const setNeedsInput = useCallback((id: string, needsInput: boolean) => {
     setChats(previous => ({
@@ -140,6 +168,8 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
     : chatModelSettings(project.id, restored, restored?.turns.length ? undefined : defaults))
   const [submitted, setSubmitted] = useState(restored?.submitted)
   const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
+  const editedContext = useRef(false)
+  const snapshot = useRef(restored)
   const current = turns.at(-1)
   const waiting = current?.status === 'waiting'
   const retryOnFailure = useRef(waiting || current?.status === 'error')
@@ -181,6 +211,17 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
     if (!restored) window.graphit.openChat?.(id, project.id).catch(e => warn(message(e)))
   }, [id, project.id, restored, warn])
 
+  useLayoutEffect(() => {
+    if (!restored || restored === snapshot.current) return
+    snapshot.current = restored
+    setTurns(restored.turns)
+    setSettings(restored.settings)
+    setSubmitted(restored.submitted)
+    // Keep the local follow-up separate from the message sent by another client.
+    retryOnFailure.current = !composer.text && !editedContext.current
+    if (retryOnFailure.current) setContext(contextForMentions(restored.submitted?.context, []))
+  }, [restored, composer.text])
+
   useLayoutEffect(() => window.graphit.onSettingsChanged?.(change => {
     if (change.kind === 'model' && 'chatId' in change.target &&
       change.target.chatId === id && change.target.projectId === project.id) setSettings(change.settings)
@@ -211,7 +252,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   // A chat can also grow from messages, streaming replies and result previews.
   useLayoutEffect(followLatest, [turns, followLatest])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     function update(change: (turn: ChatTurn) => ChatTurn) {
       setTurns(prev => {
         const turn = prev.at(-1)
@@ -252,8 +293,8 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
     setContext(submitted.context)
   }, [current?.status, submitted])
 
-  // The previous window owned the send promise for this turn.
-  useEffect(() => {
+  // A previous window or an external client owns the send promise for this turn.
+  useLayoutEffect(() => {
     if (!waiting || turns.length !== restored?.turns.length) return
     return window.graphit.onChatEnded?.((chatId, status, reply) => {
       if (chatId === id) finish(turns.length - 1, status, reply)
@@ -263,15 +304,23 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   async function send(draft: Draft) {
     follow.current = true
     retryOnFailure.current = true
+    editedContext.current = false
     const index = turns.length
     const text = draft.text.trim()
     setSubmitted({ draft, context })
     setTurns(prev => [...prev, { text, activity: [], reply: '', status: 'waiting' }])
     try {
       const reply = await window.graphit.sendChat(id, project.id, draft.text, settings, draft.mentions, context)
-      finish(index, 'completed', reply)
+      if (snapshot.current === restored) finish(index, 'completed', reply)
     } catch (e) {
-      finish(index, 'error', message(e))
+      if (snapshot.current === restored) finish(index, 'error', message(e))
+      else if (snapshot.current?.turns.length === index + 1 && retryOnFailure.current) {
+        // Another client submitted first, taking this turn's place.
+        retryOnFailure.current = false
+        setComposer(draft)
+        setContext(context)
+        warn(message(e))
+      }
     }
   }
 
@@ -285,7 +334,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
         {visible && <UsageButton turns={turns} />}
         {visible && <ContextEditor source={{ workspace, projectId: project.id, canvasName }}
           draft={waiting ? submitted?.draft : composer} value={waiting ? submitted?.context : context}
-          onChange={setContext} disabled={waiting} />}
+          onChange={next => { editedContext.current = true; setContext(next) }} disabled={waiting} />}
         {visible && <ModelSettingsButton projectId={project.id} value={settings} disabled={waiting}
           inherited={sameModelSettings(settings, defaults)} onChange={changeSettings} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
@@ -586,14 +635,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
           chats.expand(undefined)
           hideOverlay()
         }}
-        close={() => {
-          chats.close(chat.id)
-          // Closing waits for the desktop. Don't move focus if the user has already moved on.
-          const active = document.activeElement
-          if (active === document.body || document.getElementById('quick-chat-' + chat.id)?.contains(active)) {
-            document.getElementById('project-chat-' + chat.project.id)?.focus()
-          }
-        }} workspace={workspace} />)}
+        close={() => chats.close(chat.id)} workspace={workspace} />)}
     </>
   )
 }

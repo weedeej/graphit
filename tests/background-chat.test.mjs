@@ -11,8 +11,7 @@ async function appServer() {
   const input = require('node:readline').createInterface({ input: process.stdin })[Symbol.asyncIterator]()
   const send = packet => console.log(JSON.stringify(packet))
   const record = value => require('node:fs').appendFileSync('events', value + '\n')
-  const threadId = String(process.pid)
-  let turnId
+  let threadId, turnId
   const event = (method, data, id) => send({ method, id, params: { threadId, turnId, ...data } })
   async function waitForFile(name) {
     for await (const { filename } of require('node:fs/promises').watch('.', { persistent: false })) {
@@ -23,6 +22,7 @@ async function appServer() {
     const { method, id, params, result } = JSON.parse(line)
     if (id === undefined) continue
     if (method === 'thread/start') {
+      threadId = String(process.pid)
       record(params.ephemeral ? 'temporary' : 'persistent')
       send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
     } else if (method === 'turn/start') {
@@ -51,7 +51,8 @@ async function appServer() {
       record('finished')
     } else send({ id, result: {} })
   }
-  record('closed')
+  // Model discovery also opens an app server, without starting a thread.
+  if (threadId) record('closed')
 }
 
 test('Quick Chat waits for decisions across window closes and retains the detached reply until Close chat', async t => {

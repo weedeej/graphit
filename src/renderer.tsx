@@ -392,7 +392,7 @@ function App({ initial }: { initial: DesktopSession }) {
   const [sidebar, setSidebar] = useState<'hidden' | 'docked' | 'overlay'>(compact.matches ? 'hidden' : 'docked')
   const visible = sidebar !== 'hidden'
   const overlay = sidebar === 'overlay'
-  const chats = useChats(initial)
+  const chats = useChats(initial, () => setSidebar(compact.matches ? 'overlay' : 'docked'))
   // Navigation can replace the focused button or temporarily disable it while choosing a folder.
   const afterNavigation = useRef<() => void>(null)
   useLayoutEffect(() => {

@@ -14,7 +14,7 @@ const tasks = [
 const summary = 'The landing page and invoice template are in separate folders.'
 const followUp = 'What did you check?'
 
-// Each fake Codex server records its own turns and EOF in the isolated workspace.
+// Each Codex thread records its own turns and EOF in the isolated workspace.
 async function appServer(tasks, summary, followUp) {
   const { appendFileSync, watch } = require('node:fs')
   const input = require('node:readline').createInterface({ input: process.stdin })[Symbol.asyncIterator]()
@@ -22,14 +22,16 @@ async function appServer(tasks, summary, followUp) {
   const steps = tasks.map(task => task.focus)
   const message = steps.join(' ')
   const tool = 'graphit_handoff'
-  const threadId = require('node:crypto').randomUUID()
+  let threadId, available
   const record = text => appendFileSync('thread-' + threadId, text + '\n')
-  let available
   for await (const line of input) {
     const { method, id, params } = JSON.parse(line)
     if (id === undefined) continue
     if (method === 'thread/start') {
       if (!params.ephemeral || params.cwd !== process.cwd()) throw new Error('Expected an isolated project thread')
+      // Count even a thread that never receives a turn. Model discovery has none.
+      threadId = require('node:crypto').randomUUID()
+      appendFileSync('thread-' + threadId, '')
       available = params.dynamicTools?.some(spec => spec.name === tool)
       send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
     } else if (method === 'turn/start') {
@@ -73,7 +75,7 @@ async function appServer(tasks, summary, followUp) {
       event('turn/completed', { turn: { id: turnId, status: 'completed' } })
     } else send({ id, result: {} })
   }
-  record('closed')
+  if (threadId) record('closed')
 }
 
 test('Quick Chat ends the handing-off thread and keeps the independent reviews in the temporary chat', async t => {

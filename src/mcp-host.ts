@@ -16,6 +16,7 @@ import type { McpAuthorizationKey, McpServerStatus, Project } from './shared'
 const profileWrites = new Set(['graphit_save_provider', 'graphit_delete_provider', 'graphit_set_auto_complete_days'])
 const httpTools = new Set([
   'graphit_list_targets', 'graphit_resolve_target',
+  'graphit_open_chat', 'graphit_get_chat', 'graphit_send_chat', 'graphit_follow_chat', 'graphit_close_chat',
   'graphit_get_codex_status', 'graphit_list_providers', 'graphit_list_models', 'graphit_get_settings',
   'graphit_get_model_preferences', 'graphit_set_model_preference', 'graphit_get_model_settings', 'graphit_set_model_settings',
   ...profileWrites,
@@ -82,12 +83,18 @@ export class McpHost {
   private config?: Configuration
   private readonly http = createServer()
   private readonly lifetime = new AbortController()
+  private readonly grants = new Map<string, AbortController>()
   private handler?: McpHttpHandler
   private startup?: Promise<void>
   private error?: string
+  private replies = 0
 
-  constructor(profile: string) {
+  constructor(profile: string, private readonly onDrained: () => void) {
     this.path = join(profile, 'mcp-server.json')
+  }
+
+  hasPendingReplies() {
+    return this.replies > 0
   }
 
   start(application: ExternalApplication) {
@@ -101,8 +108,11 @@ export class McpHost {
     this.config = loadConfiguration(this.path)
     this.handler = createMcpHandler(({ authInfo }) => {
       if (!authInfo) throw new Error('Missing MCP authorization.')
+      const grant = this.grants.get(authInfo.clientId) ?? new AbortController()
+      this.grants.set(authInfo.clientId, grant)
       return createExternalMcpServer(application, {
         connectionId: authInfo.clientId,
+        revoked: grant.signal,
         authorize: ({ connectionId, tool, projectId }) => {
           if (!httpTools.has(tool)) return false
           const key = this.config?.keys.find(item => item.id === connectionId)
@@ -151,6 +161,20 @@ export class McpHost {
       response.setHeader('WWW-Authenticate', 'Bearer realm="Graphit"')
       return reject(response, 401, 'Send a bearer key from Settings > MCP Server > Authorization Keys.')
     }
+    // A command can close the last chat before its acknowledgement and the
+    // followers' replies reach the socket. Count complete requests until their
+    // responses finish or disconnect, excluding standalone event streams.
+    const method = request.headers['mcp-method']
+    if (request.method === 'POST' && method !== 'events/stream' && method !== 'subscriptions/listen') {
+      request.once('end', () => {
+        if (response.destroyed) return
+        this.replies++
+        response.once('close', () => {
+          this.replies--
+          if (!this.replies) this.onDrained()
+        })
+      })
+    }
     await serve(Object.assign(request, { auth }), response)
   }
 
@@ -197,11 +221,15 @@ export class McpHost {
   revoke(id: string) {
     if (!this.config?.keys.some(key => key.id === id)) throw new Error('Unknown MCP authorization key. Refresh Settings.')
     this.save({ ...this.config, keys: this.config.keys.filter(key => key.id !== id) })
+    this.grants.get(id)?.abort()
+    this.grants.delete(id)
   }
 
   close() {
     if (this.lifetime.signal.aborted) return
     this.lifetime.abort()
+    for (const grant of this.grants.values()) grant.abort()
+    this.grants.clear()
     this.http.close()
     this.http.closeAllConnections()
     void this.handler?.close()

@@ -1,5 +1,6 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useLayoutEffect, useState } from 'react'
 import { driver } from 'driver.js'
+import type { Workspace } from './workspace'
 import 'driver.js/dist/driver.css'
 import './setup-tour.css'
 
@@ -7,14 +8,34 @@ type Step =
   | { kind: 'settings' }
   | { kind: 'folder'; connection: string }
   | { kind: 'project'; connection: string; projectId: string }
+  | { kind: 'canvas'; connection: string; projectId: string; canvasId: string }
 
-export function useSetupTour(empty: boolean) {
+const titles = {
+  settings: 'Open Settings to connect Codex or a provider',
+  folder: 'Choose a project folder',
+  project: 'Add a canvas',
+}
+
+export function useSetupTour({ projects, documents, activeId, tabs }: Workspace) {
+  const empty = !projects.length && !documents.length
   const [step, setStep] = useState<Step | undefined>(() => empty ? { kind: 'settings' } : undefined)
+  const [createdId, setCreatedId] = useState<string>()
+
+  // Only the Add canvas reply supplies a candidate. Check the committed tab once,
+  // so selecting a different canvas later cannot finish an interrupted attempt.
+  useLayoutEffect(() => {
+    if (!createdId) return
+    setCreatedId(undefined)
+    if (step?.kind === 'project' && createdId === activeId && tabs.includes(createdId) &&
+      documents.some(doc => doc.id === createdId && doc.projectId === step.projectId)) {
+      setStep({ ...step, kind: 'canvas', canvasId: createdId })
+    }
+  }, [createdId, step, activeId, tabs, documents])
 
   // Attach to just the visible button. React detaches the ref before a dialog opens
   // or navigation switches layouts, removing Driver's overlay and keyboard handlers.
   const highlight = useCallback((element: HTMLButtonElement | null) => {
-    if (!element || !step) return
+    if (!element || !step || step.kind === 'canvas') return
     const guide = driver({
       animate: false,
       focus: 'element',
@@ -23,7 +44,7 @@ export function useSetupTour(empty: boolean) {
       stagePadding: 4,
       stageRadius: 8,
       allowKeyboardControl: false,
-      allowedElements: step.kind === 'folder' ? '.workbench > .alert' : undefined,
+      allowedElements: step.kind === 'settings' ? undefined : '.workbench > .alert',
       onDestroyed: (_, __, { reason }) => {
         element.removeAttribute('aria-describedby')
         if (reason !== 'api') setStep(undefined)
@@ -32,7 +53,7 @@ export function useSetupTour(empty: boolean) {
     guide.highlight({
       element,
       popover: {
-        title: step.kind === 'settings' ? 'Open Settings to connect Codex or a provider' : 'Choose a project folder',
+        title: titles[step.kind],
         popoverClass: 'setup-tour',
         side: element.closest('.sidebar') ? 'right' : 'bottom',
         align: 'center',
@@ -59,7 +80,12 @@ export function useSetupTour(empty: boolean) {
     }
   }, [step])
 
-  if (step?.kind === 'project') return { project: step }
+  if (step?.kind === 'canvas') return { canvas: step }
+  if (step?.kind === 'project') return {
+    project: step,
+    addCanvas: highlight,
+    onCanvasCreated: (canvasId: string) => setCreatedId(canvasId),
+  }
   if (!empty || !step) return
   return {
     settings: step.kind === 'settings' ? highlight : undefined,

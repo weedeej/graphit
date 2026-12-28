@@ -274,13 +274,17 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
     })
   }), [update])
 
+  // An external project or tab selection can overtake a local newCanvas reply.
+  const creatingFor = useRef<string | undefined>(undefined)
   const open = useCallback((id: string) => {
+    creatingFor.current = undefined
     navigate(previous => previous.activeId === id ? previous : {
       tabs: previous.tabs.includes(id) ? previous.tabs : [...previous.tabs, id], activeId: id,
     })
   }, [])
 
   function close(id: string) {
+    if (id === activeId) creatingFor.current = undefined
     navigate(previous => {
       const next = previous.tabs.filter(tab => tab !== id)
       const neighbor = next[previous.tabs.indexOf(id)] ?? next.at(-1) ?? ''
@@ -304,6 +308,7 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   }, [open])
 
   const openProject = useCallback(({ project, canvas }: OpenedProject) => {
+    if (project.id !== creatingFor.current) creatingFor.current = undefined
     setProjects(prev => prev.some(p => p.id === project.id) ? prev : [...prev, project])
     if (canvas) openCanvas(canvas)
     else showSidebar?.()
@@ -313,6 +318,7 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   useEffect(() => window.graphit.onCanvasProposed?.((canvas, project) => {
     if (project) return openProject({ project, canvas })
     // Ordinary proposals leave the originating node or Quick Chat in focus.
+    if (!lastNavigation.current.activeId) creatingFor.current = undefined
     setDocuments(docs => docs.some(doc => doc.id === canvas.id) ? docs : [...docs, openDocument(canvas)])
     navigate(prev => prev.tabs.includes(canvas.id) ? prev : {
       tabs: [...prev.tabs, canvas.id], activeId: prev.activeId || canvas.id,
@@ -379,18 +385,29 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   async function choose(projectId?: string) {
     if (choosing) return
     setChoosing(true)
+    creatingFor.current = projectId
     try {
       const result = projectId
-        ? { project: undefined, canvas: await window.graphit.newCanvas(projectId) }
+        ? {
+          project: undefined, canvas: await window.graphit.newCanvas(projectId),
+          interrupted: creatingFor.current !== projectId,
+        }
         : await window.graphit.chooseWorkspace()
       if (!result) return
       if (result.project) openProject(result)
-      else openCanvas(result.canvas)
+      else {
+        const { canvas } = result
+        if (!canvas) return
+        if (canvas.projectId !== projectId || typeof canvas.id !== 'string' || !canvas.id.trim() ||
+          documents.some(doc => doc.id === canvas.id)) throw new Error('Invalid new canvas.')
+        openCanvas(canvas)
+      }
       warn('')
       return result
     } catch (e) {
       warn(message(e))
     } finally {
+      creatingFor.current = undefined
       setChoosing(false)
     }
   }

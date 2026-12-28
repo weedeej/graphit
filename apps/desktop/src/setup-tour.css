@@ -1,4 +1,6 @@
 .driver-popover.setup-tour {
+  /* Driver measures the popover before replacing the previous window's right offset. */
+  width: max-content;
   min-width: 0;
   padding: 14px 42px 14px 16px;
   border: 1px solid var(--outline);
@@ -32,3 +34,9 @@
 .setup-tour .driver-popover-arrow-side-left { border-left-color: var(--panel); }
 .setup-tour .driver-popover-arrow-side-top { border-top-color: var(--panel); }
 .setup-tour .driver-popover-arrow-side-bottom { border-bottom-color: var(--panel); }
+
+/* Keep save errors clear of the highlighted Add canvas button and its popover. */
+.workbench:has(.project-row .driver-active-element) > .alert {
+  top: auto;
+  bottom: var(--tabs-height);
+}

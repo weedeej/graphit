@@ -594,6 +594,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
                     {chatWaiting ? <Status waiting /> : <MessageCircleMore />}
                   </button>
                   <button id={'project-add-' + id} title="Add canvas" aria-label={'Add canvas to ' + label}
+                    ref={visible && tour?.project?.projectId === id ? tour.addCanvas : undefined}
                     disabled={choosing} onClick={() => choose(id)}>
                     <Plus />
                   </button>

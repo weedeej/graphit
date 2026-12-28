@@ -379,6 +379,7 @@ function App({ initial }: { initial: DesktopSession }) {
   const [sidebar, setSidebar] = useState<'hidden' | 'docked' | 'overlay'>(compact.matches ? 'hidden' : 'docked')
   const showSidebar = useCallback(() => setSidebar(compact.matches ? 'overlay' : 'docked'), [])
   const workspace = useWorkspace(initial, showSidebar)
+  const setup = useSetupTour(workspace)
   const { projects, documents, activeId, error, warn } = workspace
   const doc = documents.find(d => d.id === activeId)
   const project = projects.find(p => p.id === doc?.projectId)
@@ -401,6 +402,7 @@ function App({ initial }: { initial: DesktopSession }) {
 
   useEffect(() => {
     function adapt() {
+      if (compact.matches && setup?.project) return setSidebar('overlay')
       if (compact.matches && document.activeElement?.closest('.sidebar, .quick-chat')) {
         afterNavigation.current = () => document.getElementById('show-sidebar')?.focus()
       } else if (!compact.matches && document.activeElement?.id === 'show-sidebar') {
@@ -410,7 +412,7 @@ function App({ initial }: { initial: DesktopSession }) {
     }
     compact.addEventListener('change', adapt)
     return () => compact.removeEventListener('change', adapt)
-  }, [])
+  }, [setup?.project])
 
   function toggle() {
     setSidebar(visible ? 'hidden' : compact.matches ? 'overlay' : 'docked')
@@ -430,6 +432,14 @@ function App({ initial }: { initial: DesktopSession }) {
     const opener = document.activeElement
     const result = await workspace.choose(id)
     if (result?.canvas) {
+      if (setup?.project) {
+        const { projectId } = setup.project
+        if (result.project || result.interrupted || id !== projectId) {
+          afterNavigation.current = () => document.getElementById('project-add-' + projectId)?.focus()
+          return
+        }
+        setup.onCanvasCreated(result.canvas.id)
+      }
       hideOverlay()
       afterNavigation.current = focusCurrentCanvas
     } else if (result?.project) {
@@ -444,9 +454,8 @@ function App({ initial }: { initial: DesktopSession }) {
     workspace.close(id)
     afterNavigation.current = focusCurrentCanvas
   }
-  const setup = useSetupTour(!projects.length && !documents.length)
   const { openSettings, dialog } = useSettings(workspace, setup?.onConnected)
-  const tour = dialog || workspace.choosing ? undefined : setup
+  const tour = dialog || (workspace.choosing && !setup?.project) ? undefined : setup
   const navigation = { workspace, visible, activate, choose, toggle, chats, openSettings, tour }
 
   const workbench = (

@@ -43,6 +43,12 @@ async function editor(t) {
     edges: [{ source: 'draft', target: 'review' }],
   })
   await page.addInitScript(catalog => {
+    const listeners = new Set()
+    window.graphit.onSettingsChanged = callback => {
+      listeners.add(callback)
+      return () => listeners.delete(callback)
+    }
+    window.publishSettings = change => { for (const listener of listeners) listener(change) }
     window.graphit.listProviders = async () => []
     window.graphit.codexStatus = async () => ({ installed: true, signedIn: true })
     window.graphit.listModels = async projectId => {
@@ -73,6 +79,96 @@ async function editor(t) {
   }
   return { page, button, field, configure, saved }
 }
+
+test('external canvas and node settings update the inspector and keep separate Undo and Redo steps', async t => {
+  const { page, button, field, saved } = await editor(t)
+  await button('Draft').click()
+  await button('Model settings').click()
+  const target = { projectId: 'project', canvasId: 'canvas' }
+  await page.evaluate(change => window.publishSettings(change), { kind: 'model', target, settings })
+  await field('Model').getByRole('option', { name: 'Advanced', selected: true }).waitFor({ state: 'attached' })
+  assert.equal(await field('Reasoning').inputValue(), settings.effort)
+  await page.evaluate(change => window.publishSettings(change),
+    { kind: 'model', target: { ...target, nodeId: 'draft' }, settings: astra })
+  await field('Model').getByRole('option', { name: 'Astra', selected: true }).waitFor({ state: 'attached' })
+  assert.equal(await field('Reasoning').inputValue(), astra.effort)
+  assert.equal(await page.evaluate(() => window.saved), undefined)
+  await page.keyboard.press('Escape')
+  await button('Undo').click()
+  assert.equal(await saved('draft'), undefined)
+  assert.deepEqual(await page.evaluate(() => window.saved.modelSettings), settings)
+  await button('Undo').click()
+  assert.equal(await page.evaluate(() => window.saved.modelSettings), undefined)
+  await button('Redo').click()
+  await button('Redo').click()
+  assert.deepEqual(await saved('draft'), astra)
+  assert.deepEqual(await page.evaluate(() => window.saved.modelSettings), settings)
+})
+
+test('external Quick Chat settings survive stale local storage and do not echo back as desktop choices', async t => {
+  const { page, button, field, configure } = await editor(t)
+  const target = { projectId: 'project', chatId: 'chat' }
+  await page.addInitScript(({ target, astra }) => {
+    window.graphit.connect = async () => {
+      const session = await window.graphit.load()
+      session.projects[0].modelPreferences = { quickChat: astra }
+      localStorage.setItem('graphit.chatSettings.project', JSON.stringify({ chatId: target.chatId, settings: astra }))
+      session.live = { runs: [], prompts: [], steers: [], chats: [
+        { id: target.chatId, projectId: target.projectId, turns: [], settings: undefined },
+      ] }
+      return session
+    }
+    window.graphit.setChatModelSettings = async (chatId, projectId, settings) => {
+      window.selection = { chatId, projectId, settings }
+    }
+  }, { target, astra })
+  await page.reload()
+  await button('Chat for Example').click()
+  await button('Model settings').click()
+  assert.equal(await field('Model').inputValue(), '')
+  await page.keyboard.press('Escape')
+  await configure()
+  assert.deepEqual(await page.evaluate(() => window.selection), { ...target, settings })
+  const input = page.getByRole('textbox', { name: 'Message' })
+  await input.fill('First')
+  await page.evaluate(change => window.publishSettings(change), { kind: 'model', target, settings: astra })
+  await button('Model settings').click()
+  await t.waitFor(async () => assert.equal(await field('Model').inputValue(), astra.model))
+  assert.deepEqual(await page.evaluate(() => window.selection), { ...target, settings })
+  await page.keyboard.press('Escape')
+  await input.press('Enter')
+  await page.getByRole('log').getByText('Received First').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.sent), astra)
+  await page.evaluate(() => window.publishSettings({ kind: 'preference', projectId: 'project', scope: 'quickChat' }))
+  await button('Model settings').click()
+  await button('Reset').click()
+  assert.deepEqual(await page.evaluate(() => window.selection), { ...target, settings: undefined })
+})
+
+test('external provider, project default and inactivity changes reach open Settings', async t => {
+  const { page, button } = await editor(t)
+  await button('Settings').click()
+  await button('Add provider').waitFor()
+  await page.evaluate(provider => window.publishSettings({
+    kind: 'providers', providers: [{ id: provider, name: 'Local', headerNames: [], hasApiKey: true }],
+  }), provider)
+  await button('Edit Local').waitFor()
+  await button('Default Models').click()
+  const picker = page.getByRole('group', { name: 'Quick Chat' }).getByRole('combobox', { name: 'Provider' })
+  await page.evaluate(provider => window.publishSettings({
+    kind: 'preference', projectId: 'project', scope: 'quickChat', settings: { provider, model: 'advanced' },
+  }), provider)
+  await picker.getByRole('option', { name: 'Local', selected: true }).waitFor({ state: 'attached' })
+  await page.evaluate(removed => window.publishSettings({ kind: 'providers', providers: [], removed }), provider)
+  await picker.getByRole('option', { name: 'Local' }).waitFor({ state: 'detached' })
+  await t.waitFor(async () => assert.equal(await picker.inputValue(), ''))
+  await button('Canvases').click()
+  const days = page.getByRole('spinbutton')
+  await page.evaluate(() => window.publishSettings({ kind: 'autoComplete', days: 7 }))
+  await t.waitFor(async () => assert.equal(await days.inputValue(), '7'))
+  await page.evaluate(() => window.publishSettings({ kind: 'autoComplete' }))
+  await t.waitFor(async () => assert.equal(await days.inputValue(), ''))
+})
 
 test('provider edits keep keys private, support clearing a key and confirm deletion', async t => {
   const { page, button } = await editor(t)

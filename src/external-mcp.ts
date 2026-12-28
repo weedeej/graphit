@@ -24,10 +24,16 @@ const proposedNode = z.strictObject({
     z.strictObject({ kind: z.enum(['artifact', 'runtime']), ...needFields, target: proposalText }, { error: invalidArguments }),
   ])).optional(),
 }, { error: invalidArguments })
-const setting = z.string().regex(/\S/).optional()
+const targetIds = { projectId: id, canvasId: id.optional(), nodeId: id.optional(), chatId: id.optional() }
+const nonblank = z.string().regex(/\S/)
+const setting = nonblank.optional()
 const modelSettings = z.strictObject({
   provider: setting, model: setting, effort: setting, serviceTier: setting, cyberAccessProgram: z.enum(cyberAccessPrograms).optional(),
 }, { error: invalidArguments })
+const selection = modelSettings.refine(value => !value.provider || !!value.model, 'Choose a model for this provider.').nullable()
+const providerHeader = z.strictObject({ name: nonblank, value: setting }, { error: invalidArguments })
+type SettingsOperations = 'codexStatus' | 'listModels' | 'listProviders' | 'saveProvider' | 'deleteProvider' |
+  'setAutoCompleteDays' | 'setModelPreference' | 'getModelSettings' | 'setModelSettings'
 type IncludeProject = (projectId: string) => boolean
 type ToolData = Record<string, unknown>
 
@@ -49,6 +55,7 @@ export type ExternalConnection = {
 // Create a separate server for each connection. Neither MCP client metadata nor tool inputs establish its identity.
 export function createExternalMcpServer(
   application: Pick<ExternalApplication, 'snapshot' | 'projectRules' | 'openProject' | 'newCanvas' | 'renameCanvas' | 'setCanvasCompleted'
+    | SettingsOperations
     | 'editGraph' | 'proposeCanvas' | 'reviewCanvas'>,
   { connectionId, authorize }: ExternalConnection,
 ) {
@@ -113,12 +120,85 @@ export function createExternalMcpServer(
 
   tool('graphit_resolve_target', 'read',
     'Supply projectId alone for a project. Add canvasId for a canvas, canvasId and nodeId for a node, or only chatId for a Quick Chat.',
-    { projectId: id, canvasId: id.optional(), nodeId: id.optional(), chatId: id.optional() },
+    targetIds,
     (input, includeProject) => {
       const target = parseExternalTarget(input)
       if (!includeProject(target.projectId)) throw new ExternalTargetError(targetUnavailable)
       return { target: resolveExternalTarget(application.snapshot(), target) }
     })
+
+  tool('graphit_get_codex_status', 'read', 'Check Codex installation, version and sign-in status.', {},
+    async () => ({ status: await application.codexStatus() }))
+
+  tool('graphit_list_providers', 'read', 'List saved providers with key presence and header names only.', {},
+    async () => ({ providers: await application.listProviders() }))
+
+  tool('graphit_save_provider', 'write',
+    'Add a provider or edit by id. Omit apiKey or headers to keep them. Clear with "" or [] respectively. Omit a saved header’s value to reuse it.',
+    { id: setting, name: nonblank, baseUrl: nonblank, apiKey: z.string().optional(), headers: z.array(providerHeader).optional() },
+    async input => ({ providers: await application.saveProvider(input) }))
+
+  tool('graphit_delete_provider', 'write', 'Remove a saved provider by id and clear its project defaults.', { id: nonblank },
+    async ({ id }) => ({ providers: await application.deleteProvider(id) }))
+
+  tool('graphit_list_models', 'read',
+    'List project models and defaults. Omit provider for Codex or pass a saved or named Codex provider ID. Standard speed uses serviceTier "default" on Codex or where tiers are listed.',
+    { projectId: id, provider: setting },
+    async ({ projectId, provider }, includeProject) => {
+      select(projectId, includeProject)
+      const catalog = await application.listModels(projectId, provider)
+      if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
+      return catalog
+    })
+
+  function settings() {
+    return { autoCompleteDays: application.snapshot().autoCompleteDays ?? null }
+  }
+
+  tool('graphit_get_settings', 'read', 'Read the profile’s inactive canvas completion period. Null means disabled.', {}, settings)
+
+  tool('graphit_set_auto_complete_days', 'write',
+    'Complete inactive canvases after this many days, including eligible canvases now. Send null to disable.',
+    { days: z.int().positive().nullable() },
+    async ({ days }) => {
+      await application.setAutoCompleteDays(days ?? undefined)
+      return settings()
+    })
+
+  tool('graphit_get_model_preferences', 'read', 'Read project defaults for new canvases, agent-created nodes and Quick Chat.',
+    { projectId: id },
+    ({ projectId }, includeProject) => {
+      if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
+      const session = application.snapshot()
+      externalProject(session, projectId)
+      const project = session.projects.find(item => item.id === projectId)!
+      return { projectId, modelPreferences: project.modelPreferences ?? {} }
+    })
+
+  tool('graphit_set_model_preference', 'write', 'Set a project default. Send null to reset or {} to select Codex defaults.',
+    { projectId: id, scope: z.enum(['agentNode', 'quickChat']), modelSettings: selection },
+    async ({ projectId, scope, modelSettings }, includeProject) => {
+      select(projectId, includeProject)
+      const modelPreferences = await application.setModelPreference(projectId, scope, modelSettings ?? undefined)
+      return { projectId, modelPreferences }
+    })
+
+  function modelTarget(input: unknown, includeProject: IncludeProject) {
+    const target = parseExternalTarget(input)
+    if (!('canvasId' in target || 'chatId' in target)) throw new ExternalTargetError('Choose a canvas, node or Quick Chat.')
+    if (!includeProject(target.projectId)) throw new ExternalTargetError(targetUnavailable)
+    resolveExternalTarget(application.snapshot(), target)
+    return target
+  }
+
+  tool('graphit_get_model_settings', 'read',
+    'Read the selection and effective settings. Supply projectId with canvasId, canvasId and nodeId, or chatId.',
+    targetIds, (input, includeProject) => application.getModelSettings(modelTarget(input, includeProject)))
+
+  tool('graphit_set_model_settings', 'write',
+    'Replace a canvas, node or Quick Chat selection. Use graphit_list_models for choices. Send null to reset or {} to select Codex defaults.',
+    { ...targetIds, modelSettings: selection },
+    ({ modelSettings, ...ids }, includeProject) => application.setModelSettings(modelTarget(ids, includeProject), modelSettings ?? undefined))
 
   tool('graphit_list_projects', 'read', 'List available projects and their folders.', {},
     (_, includeProject) => ({ projects: externalProjects(application.snapshot(), includeProject) }))

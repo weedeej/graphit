@@ -1,8 +1,7 @@
 import { startTransition, useActionState, useLayoutEffect, useOptimistic, useRef, useState, type FormEvent } from 'react'
 import { Boxes, Pencil, Plug, Plus, Server, SquareTerminal, Trash2, Workflow, X } from 'lucide-react'
 import { McpSettings } from './mcp-settings'
-import { forgetProvider } from './model-preferences'
-import { ModelSettingsPicker } from './model-settings'
+import { ModelSettingsPicker, useProviderList } from './model-settings'
 import type { CodexStatus, ModelSettings, Project, Provider } from './shared'
 import { message, type Workspace } from './workspace'
 import './provider-settings.css'
@@ -38,12 +37,11 @@ export function ProviderSettings({ close, project, projects, autoCompleteDays, s
   const dialog = useRef<HTMLDialogElement>(null)
   const [category, setCategory] = useState<'providers' | 'canvases' | 'models' | 'mcp'>('providers')
   const [status, setStatus] = useState<CodexStatus | null>()
-  const [providers, setProviders] = useState<Provider[]>()
+  const { providers, setProviders, error, setError } = useProviderList()
   const [editing, setEditing] = useState<Provider | 'new'>()
   const [headers, setHeaders] = useState<Header[]>([])
   const [clearKey, setClearKey] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
   const [canvasError, setCanvasError] = useState('')
   const current = editing === 'new' ? undefined : editing
 
@@ -65,9 +63,12 @@ export function ProviderSettings({ close, project, projects, autoCompleteDays, s
     const element = dialog.current!
     element.showModal()
     window.graphit.codexStatus().then(setStatus).catch(() => setStatus(null))
-    window.graphit.listProviders().then(setProviders).catch(e => setError(message(e)))
     return () => element.close()
   }, [])
+
+  useLayoutEffect(() => {
+    if (current && !providers?.some(provider => provider.id === current.id)) edit()
+  }, [current, providers])
 
   useLayoutEffect(() => {
     dialog.current?.querySelector('section:not([hidden]) [role=alert]')?.scrollIntoView({ block: 'nearest' })
@@ -85,10 +86,7 @@ export function ProviderSettings({ close, project, projects, autoCompleteDays, s
     setError('')
     try {
       setProviders(await operation)
-      if (removed) {
-        forgetProvider(removed)
-        forgetProviderPreferences(removed)
-      }
+      if (removed) forgetProviderPreferences(removed)
       edit()
     } catch (e) {
       setError(message(e))
@@ -208,7 +206,7 @@ export function ProviderSettings({ close, project, projects, autoCompleteDays, s
           <form id="canvas-settings-form" autoComplete="off" onSubmit={saveCanvases}>
             <h3 id="canvases-title">Canvases</h3>
             <label>Days of inactivity before marking canvases done
-              <input name="days" type="number" min={1} step={1} placeholder="Off"
+              <input key={autoCompleteDays ?? 'off'} name="days" type="number" min={1} step={1} placeholder="Off"
                 defaultValue={autoCompleteDays} disabled={busy} />
             </label>
             {canvasError && <div role="alert">{canvasError}</div>}

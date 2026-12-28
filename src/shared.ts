@@ -74,6 +74,14 @@ export type ProviderInput = {
   apiKey?: string
   headers?: { name: string; value?: string }[]
 }
+export type ModelSettingsTarget =
+  | { projectId: string; canvasId: string; nodeId?: string }
+  | { projectId: string; chatId: string }
+export type SettingsChange =
+  | { kind: 'model'; target: ModelSettingsTarget; settings?: ModelSettings; lastInteractedAt?: number }
+  | { kind: 'preference'; projectId: string; scope: ModelPreferenceScope; settings?: ModelSettings }
+  | { kind: 'providers'; providers: Provider[]; removed?: string }
+  | { kind: 'autoComplete'; days?: number }
 export type Step = {
   id: string
   title: string
@@ -290,6 +298,8 @@ export interface Graphit {
   chooseWorkspace(): Promise<{ project: Project; canvas: CanvasDoc } | null>
   newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
   setModelPreference(projectId: string, scope: ModelPreferenceScope, settings?: ModelSettings): Promise<ModelPreferences>
+  setChatModelSettings(chatId: string, projectId: string, settings?: ModelSettings): Promise<void>
+  onSettingsChanged(callback: (change: SettingsChange) => void): () => void
   gitChanges(target: GitTarget): Promise<GitRepository[]>
   gitFile(target: GitTarget, request: GitFileRequest): Promise<string>
   gitReview(target: GitTarget, file: GitReviewFile, action?: GitReviewAction): Promise<GitReview>

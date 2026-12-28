@@ -23,7 +23,7 @@ import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
 import { BranchResultButton } from './result-branch'
 import { useChatSteeringTarget } from './selection-steering'
-import { canvasName, hasPending, projectName, type Project } from './shared'
+import { canvasName, hasPending, projectName, type ModelSettings, type Project } from './shared'
 import { sidebarProgress } from './sidebar-progress'
 import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
@@ -133,9 +133,11 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
   const [composer, setComposer] = useState<ComposerState>({ text: '', mentions: [] })
   const preferences = workspace.projects.find(p => p.id === project.id)?.modelPreferences
   const defaults = resolveModelSettings({ kind: 'quickChat', preferences })
-  // Snapshot the project's default on open or Reset. An existing conversation keeps its route.
-  const [settings, setSettings] = useState(() =>
-    chatModelSettings(project.id, restored, restored?.turns.length ? undefined : defaults))
+  // A live chat owns its unsent choice, including an explicit return to Codex config.
+  const sharedSettings = typeof window.graphit.setChatModelSettings === 'function'
+  const [settings, setSettings] = useState(() => sharedSettings
+    ? restored ? restored.settings : defaults
+    : chatModelSettings(project.id, restored, restored?.turns.length ? undefined : defaults))
   const [submitted, setSubmitted] = useState(restored?.submitted)
   const [context, setContext] = useState(() => contextForMentions(restored?.submitted?.context, []))
   const current = turns.at(-1)
@@ -179,10 +181,20 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
     if (!restored) window.graphit.openChat?.(id, project.id).catch(e => warn(message(e)))
   }, [id, project.id, restored, warn])
 
-  useLayoutEffect(() => {
-    // Before the first send, the live transcript has no model to restore.
-    rememberChatSettings(project.id, id, settings)
-  }, [id, project.id, settings])
+  useLayoutEffect(() => window.graphit.onSettingsChanged?.(change => {
+    if (change.kind === 'model' && 'chatId' in change.target &&
+      change.target.chatId === id && change.target.projectId === project.id) setSettings(change.settings)
+  }), [id, project.id])
+
+  function changeSettings(next?: ModelSettings) {
+    const choice = next ?? defaults
+    setSettings(choice)
+    if (!sharedSettings) return rememberChatSettings(project.id, id, choice)
+    window.graphit.setChatModelSettings(id, project.id, choice).catch(e => {
+      setSettings(current => current === choice ? settings : current)
+      warn(message(e))
+    })
+  }
 
   useLayoutEffect(() => {
     // A question replaces the composer. Leave focus alone if the user moved elsewhere.
@@ -275,7 +287,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
           draft={waiting ? submitted?.draft : composer} value={waiting ? submitted?.context : context}
           onChange={setContext} disabled={waiting} />}
         {visible && <ModelSettingsButton projectId={project.id} value={settings} disabled={waiting}
-          inherited={sameModelSettings(settings, defaults)} onChange={next => setSettings(next ?? defaults)} />}
+          inherited={sameModelSettings(settings, defaults)} onChange={changeSettings} />}
         <button title="Minimize chat" aria-label="Minimize chat" onClick={minimize}><Minus /></button>
         <button title="Close chat" aria-label="Close chat" disabled={closing} onClick={close}><X /></button>
       </div>

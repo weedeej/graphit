@@ -13,8 +13,12 @@ import { createExternalMcpServer } from './external-mcp'
 import { saveJson } from './graph-store'
 import type { McpAuthorizationKey, McpServerStatus, Project } from './shared'
 
+const profileWrites = new Set(['graphit_save_provider', 'graphit_delete_provider', 'graphit_set_auto_complete_days'])
 const httpTools = new Set([
   'graphit_list_targets', 'graphit_resolve_target',
+  'graphit_get_codex_status', 'graphit_list_providers', 'graphit_list_models', 'graphit_get_settings',
+  'graphit_get_model_preferences', 'graphit_set_model_preference', 'graphit_get_model_settings', 'graphit_set_model_settings',
+  ...profileWrites,
   'graphit_list_projects', 'graphit_get_project', 'graphit_get_project_rules', 'graphit_open_project',
   'graphit_get_canvas', 'graphit_create_canvas', 'graphit_rename_canvas', 'graphit_set_canvas_completed',
   'graphit_get_node', 'graphit_add_node', 'graphit_edit_node', 'graphit_move_nodes', 'graphit_remove_nodes',
@@ -100,6 +104,7 @@ export class McpHost {
         authorize: ({ connectionId, tool, projectId }) => {
           if (!httpTools.has(tool)) return false
           const key = this.config?.keys.find(item => item.id === connectionId)
+          if (profileWrites.has(tool)) return key?.projectIds === 'all'
           return !!key && (projectId === undefined || key.projectIds === 'all' || key.projectIds.includes(projectId))
         },
       })

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
-  Activity, BuildPublication, CanvasDoc, ChatProgress, Graph, Graphit, Progress, Project, PromptRequest, SteerTarget, UsageAttempt,
+  Activity, BuildPublication, CanvasDoc, ChatProgress, Graph, Graphit, Progress, Project, PromptRequest, SettingsChange,
+  SteerTarget, UsageAttempt,
 } from './shared'
 
 function unwrap<T>(result: { error?: string; value: T }): T {
@@ -19,6 +20,12 @@ const graphit: Graphit = {
   chooseWorkspace: () => invoke('choose-workspace'),
   newCanvas: (projectId, settings) => invoke('new-canvas', projectId, settings),
   setModelPreference: (...args) => invoke('set-model-preference', ...args),
+  setChatModelSettings: (...args) => invoke('set-chat-model-settings', ...args),
+  onSettingsChanged(callback) {
+    const receive = (_event: IpcRendererEvent, change: SettingsChange) => callback(change)
+    ipcRenderer.on('settings-changed', receive)
+    return () => ipcRenderer.removeListener('settings-changed', receive)
+  },
   gitChanges: target => invoke('git-changes', target),
   gitFile: (target, request) => invoke('git-file', target, request),
   gitReview: (target, file, action) => invoke('git-review', target, file, action),

@@ -7,11 +7,11 @@ Graphit starts a [Streamable HTTP](https://modelcontextprotocol.io/specification
 1. In Graphit, open **Settings → MCP Server**. Copy the URL with `127.0.0.1` for a client on the same computer. For another device, copy the URL for the IPv4 network the devices share.
 2. Under **Authorization Keys**, choose **Create key**. Select the projects this client may access or choose **All projects** to include current and future projects. Choose **Create key** and copy the full key before selecting **Done**. Graphit saves a digest and cannot display the secret again.
 3. In the client, choose **Streamable HTTP**, paste the URL including `/mcp`, and send the header `Authorization: Bearer <key>` with every request. If the client has a bearer token field, enter only the key. Keep the key out of URLs, command history and source control.
-4. Connect and run `tools/list` to see the available tools and their input schemas. A key grants access to saved graphs and project rules and allows canvas changes within its scope.
+4. Connect and run `tools/list` to see the available tools and their input schemas. A key grants access to saved graphs and project rules and allows canvas and model changes within its scope. All keys can inspect provider metadata and profile settings. **All projects** keys can also manage providers and automatic canvas completion across the profile.
 
 Use a separate key per client. The public key ID is the client's `connectionId` across stateless HTTP requests. Clients sharing a key share the same identity and access. To end access, revoke the matching ID under **Authorization Keys**. To change a scope, create a replacement key and revoke the old one.
 
-**Plain HTTP leaves keys and results unencrypted in transit.** Use a trusted LAN or a protected network connection. Anyone with the [bearer key](https://www.rfc-editor.org/rfc/rfc6750#section-5) can exercise its grants. Keep the server off the public internet.
+**Plain HTTP leaves keys, tool arguments and results unencrypted in transit.** Use a trusted LAN or a protected network connection. Anyone with the [bearer key](https://www.rfc-editor.org/rfc/rfc6750#section-5) can exercise its grants. Keep the server off the public internet.
 
 ## Try an independent client
 
@@ -65,6 +65,37 @@ Call `graphit_list_targets` with `{}` to get `projects`, `canvases`, `nodes` and
 Read `structuredContent` for the inventory or the resolved `target`. Both include `connectionId` alongside the result. Entries contain IDs and display names where available. Chat entries contain only IDs.
 
 An unavailable tool raises `ProtocolError`. Invalid arguments or an unavailable target return `isError: true` with an explanation in `content`. Refresh the list if IDs are stale or mismatched. Graphit never substitutes the active canvas.
+
+## Codex, providers and profile settings
+
+| Tool | Arguments | Result alongside `connectionId` |
+| --- | --- | --- |
+| `graphit_get_codex_status` | `{}` | `status` with `installed`, plus `version` and `signedIn` when known |
+| `graphit_list_models` | `projectId`, optional `provider` | `defaults` and `models` for the project. Omit `provider` for Codex, use a saved provider ID from Graphit, or supply a named provider ID from Codex configuration. |
+| `graphit_list_providers` | `{}` | `providers` with IDs, names, base URLs, `hasApiKey` and `headerNames` |
+| `graphit_save_provider` | `name`, `baseUrl`, optional `id`, `apiKey`, `headers` | Updated `providers`. Omit `id` to add a provider or supply its ID to edit it. |
+| `graphit_delete_provider` | `id` | Remaining `providers`. Removes project defaults that use this provider. |
+| `graphit_get_settings` | `{}` | `autoCompleteDays`, or `null` when disabled |
+| `graphit_set_auto_complete_days` | `days` | Updated `autoCompleteDays`. A positive whole number immediately completes eligible inactive canvases. Send `null` to disable future automatic completion. |
+
+Only **All projects** keys can discover or call the provider save and delete tools or change automatic completion. To reopen a completed canvas, use `graphit_set_canvas_completed` with `completed` set to `false`.
+
+Provider results never include the saved API key or header values. On edit, omit `apiKey` to keep it or send `""` to clear it. Omit `headers` to keep all headers or supply a replacement array of `{ name, value }` entries. Omit `value` for an existing header to keep its value. Send `[]` to remove all headers. Changing the URL origin requires replacing or removing saved credentials. Use the desktop or a trusted local client when entering secrets.
+
+## Inspect and change model choices
+
+| Tool | Arguments | Result alongside `connectionId` |
+| --- | --- | --- |
+| `graphit_get_model_preferences` | `projectId` | `projectId` and `modelPreferences` for agent-created nodes, new Quick Chats and the last canvas choice |
+| `graphit_set_model_preference` | `projectId`, `scope`, `modelSettings` | Updated project preferences. Use `agentNode` or `quickChat` for `scope`. Changing the canvas selection updates `lastCanvas`. |
+| `graphit_get_model_settings` | Canvas, node or open Quick Chat IDs | `modelSettings` and `effective`, including inheritance |
+| `graphit_set_model_settings` | Same IDs plus `modelSettings` | Updated `modelSettings` and `effective` |
+
+Use the [target IDs](#find-a-target) directly as arguments. A selection replaces the whole choice. Choose a `model` from `graphit_list_models`. For a saved Graphit provider or a named Codex provider, include the same `provider` ID alongside the model.
+
+Use the model's `efforts`, `serviceTiers` and `cyber` options to select `effort`, `serviceTier` and `cyberAccessProgram` where supported. In addition to the listed tiers, `serviceTier: "default"` selects **Standard** speed when you omit `provider` or the chosen provider lists tiers for the model. Omitted options use provider defaults.
+
+Send `modelSettings: {}` to choose Codex defaults explicitly. Send `modelSettings: null` to reset. A node then inherits its applicable project or canvas choice. A canvas falls back to Codex. An open Quick Chat takes the project's current Quick Chat default. Changing that project default later leaves an open chat's choice intact. If `effective` is `null`, Graphit leaves the selection to Codex.
 
 ## Projects and canvases
 

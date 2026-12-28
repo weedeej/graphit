@@ -172,6 +172,7 @@ function startDesktop() {
   handle('load', commands.load)
   handle('new-canvas', commands.newCanvas)
   handle('set-model-preference', commands.setModelPreference)
+  handle('set-chat-model-settings', commands.setChatModelSettings)
   handle('project-rules', commands.projectRules)
   handle('list-pins', commands.listPins)
   handle('pin-result', commands.pinResult)

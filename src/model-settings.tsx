@@ -121,7 +121,7 @@ function listModels(projectId: string, provider?: string) {
   return request
 }
 
-function useModelCatalog(projectId: string, provider: string | undefined, list: boolean,
+function useModelCatalog(projectId: string, provider: string | undefined, list: boolean, selected: Provider | undefined,
   onLegacyDefault?: (settings: ModelSettings) => void) {
   const [catalog, setCatalog] = useState<ModelCatalog>()
   const [error, setError] = useState('')
@@ -144,8 +144,32 @@ function useModelCatalog(projectId: string, provider: string | undefined, list: 
       acceptDefault(result)
     }).catch(e => { if (active) setError(message(e)) })
     return () => { active = false }
-  }, [projectId, provider, list, attempt])
+  }, [projectId, provider, list, selected, attempt])
   return { catalog, error, retry: () => setAttempt(n => n + 1) }
+}
+
+export function useProviderList(saved?: Provider[]) {
+  const [providers, setProviders] = useState<Provider[]>()
+  const [error, setError] = useState('')
+  useLayoutEffect(() => {
+    if (saved || !window.graphit.listProviders) return
+    // Don't overwrite a newer publication if the initial request finishes late.
+    let loading = true
+    const unsubscribe = window.graphit.onSettingsChanged?.(change => {
+      if (change.kind !== 'providers') return
+      loading = false
+      setProviders(change.providers)
+      setError('')
+    })
+    window.graphit.listProviders().then(list => {
+      if (loading) setProviders(list)
+    }).catch(e => { if (loading) setError(message(e)) })
+    return () => {
+      loading = false
+      unsubscribe?.()
+    }
+  }, [saved])
+  return { providers: saved ?? providers, setProviders, error, setError }
 }
 
 type PickerProps = ModelSettingsProps & { heading?: string; inheritCanvas?: boolean; providers?: Provider[] }
@@ -154,9 +178,7 @@ function SettingsPanel({ projectId, value, inherited, onChange, disabled, headin
   const panel = useRef<HTMLDivElement>(null)
   const providerField = useRef<HTMLSelectElement>(null)
   const namedField = useRef<HTMLInputElement>(null)
-  const [loaded, setLoaded] = useState<Provider[]>()
-  const providers = saved ?? loaded
-  const [providerError, setProviderError] = useState('')
+  const { providers, error: providerError } = useProviderList(saved)
   const [draft, setDraft] = useState<{ provider?: string; named?: string }>()
   const canvas = inheritCanvas && !draft && !value
   const provider = draft ? draft.provider : value?.provider
@@ -168,11 +190,9 @@ function SettingsPanel({ projectId, value, inherited, onChange, disabled, headin
   const current = provider === value?.provider ? value : { provider }
   const list = !canvas && (!manual || named.trim() === provider)
   const acceptLegacy = draft && managed && selected && !manual && !disabled && !current?.model
-  const { catalog, error, retry } = useModelCatalog(projectId, provider, list, acceptLegacy ? update : undefined)
-  useEffect(() => {
-    if (saved || !window.graphit.listProviders) return
-    window.graphit.listProviders().then(setLoaded).catch(e => setProviderError(message(e)))
-  }, [saved])
+  const loadingProvider = managed && !providers && !providerError && !!window.graphit.listProviders
+  const { catalog, error, retry } = useModelCatalog(projectId, provider, list && !loadingProvider, selected,
+    acceptLegacy ? update : undefined)
   // A controlled value can change elsewhere while a model list is pending.
   useLayoutEffect(() => {
     setDraft(undefined)

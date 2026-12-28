@@ -6,7 +6,7 @@ import { get } from 'node:http'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { expectedTools, isolatedHost } from './external-mcp-host.mjs'
+import { expectedTools, isolatedHost, profileWrites } from './external-mcp-host.mjs'
 
 const list = 'graphit_list_targets', resolve = 'graphit_resolve_target'
 const loopback = status => status.urls.find(url => new URL(url).hostname === '127.0.0.1')
@@ -58,7 +58,8 @@ test('HTTP discovery on a locked profile scopes each client and reflects desktop
   const full = await connect(all.token, { versionNegotiation: { mode: { pin: '2026-07-28' } } })
   const read = client => client.callTool({ name: list, arguments: {} }).then(result => result.structuredContent)
   for (const client of [limited, full]) {
-    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), expectedTools)
+    const granted = client === full ? expectedTools : expectedTools.filter(name => !profileWrites.includes(name))
+    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), granted)
     assert.deepEqual((await read(client)).chats, [])
   }
   await assert.rejects(full.callTool({ name: 'graphit_request_user_input', arguments: {} }), /Tool unavailable/)

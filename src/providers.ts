@@ -200,12 +200,19 @@ export class ProviderStore {
     }
     const result = await response.json().catch(() => null)
     if (!Array.isArray(result?.data)) throw new Error('Invalid model list returned by provider.')
+    // A successful response can also echo a request header or just its token.
+    // Drop such IDs entirely so they cannot be selected or saved in a graph.
+    const secrets = [...headers.values()]
+    const credential = headers.get('authorization')?.match(/^\S+\s+(.+)$/)?.[1]
+    if (credential) secrets.push(credential)
+    const safeModel = (model: string) => !secrets.some(secret => model.includes(secret))
     const ids = new Set<string>()
     for (const item of result.data) {
-      if (typeof item?.id === 'string' && item.id.trim()) ids.add(item.id.trim())
+      const model = typeof item?.id === 'string' && item.id.trim()
+      if (model && safeModel(model)) ids.add(model)
     }
     return {
-      defaults: provider.model ? { model: provider.model } : {},
+      defaults: provider.model && safeModel(provider.model) ? { model: provider.model } : {},
       models: [...ids].map(model => ({ model, displayName: model, efforts: [], serviceTiers: [], cyber: [] })),
     }
   }

@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { DesktopSession } from './background'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
 import type { CodexAnswer } from './codex-request'
 import { sameEdge } from './graph-edits'
-import { chooseCanvasModel, withModelPreferences, withoutProviderPreferences } from './model-preferences'
+import { chooseCanvasModel, chooseModel, forgetProvider, withModelPreferences, withoutProviderPreferences } from './model-preferences'
 import {
   activityAfterEdit, afterAgentModelChange, checkpointInputs, interruptProgress, prepareRun, retainCheckpoints, settledActivity,
 } from './plan'
 import {
   hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, type CanvasDoc, type CanvasGroupState,
-  type ChoicePin, type Graph, type ModelSettings, type Progress, type Project, type PromptRequest, type RunMode,
+  type ChoicePin, type Graph, type ModelPreferenceScope, type ModelSettings, type Progress, type Project, type PromptRequest,
+  type RunMode, type SettingsChange,
 } from './shared'
 
 export type PendingPrompt = PromptRequest & { draftKey: object; sending?: boolean }
@@ -188,22 +189,50 @@ export function useWorkspace(initial: DesktopSession) {
 
   async function setModelPreference(projectId: string, scope: 'quickChat' | 'agentNode', settings?: ModelSettings) {
     const saved = await window.graphit.setModelPreference(projectId, scope, settings)
-    if (scope === 'agentNode') changeAgentModel(projectId, saved.agentNode)
+    applyModelPreference(projectId, scope, saved[scope])
+  }
+
+  function applyModelPreference(projectId: string, scope: ModelPreferenceScope, settings?: ModelSettings) {
+    if (scope === 'agentNode') changeAgentModel(projectId, settings)
     setProjects(prev => prev.map(project => {
       if (project.id !== projectId) return project
       const preferences = { ...project.modelPreferences }
-      if (saved[scope] === undefined) delete preferences[scope]
-      else preferences[scope] = saved[scope]
+      if (settings === undefined) delete preferences[scope]
+      else preferences[scope] = settings
       return withModelPreferences(project, preferences)
     }))
   }
 
   function forgetProviderPreferences(id: string) {
+    forgetProvider(id)
     for (const project of projects) {
       if (project.modelPreferences?.agentNode?.provider === id) changeAgentModel(project.id)
     }
     setProjects(prev => prev.map(project => withoutProviderPreferences(project, id)))
   }
+
+  const settingsChanged = useEffectEvent((change: SettingsChange) => {
+    switch (change.kind) {
+      case 'autoComplete': return setSavedDays(change.days)
+      case 'preference': return applyModelPreference(change.projectId, change.scope, change.settings)
+      case 'providers':
+        if (change.removed) forgetProviderPreferences(change.removed)
+        return
+      case 'model': {
+        const { target, settings, lastInteractedAt } = change
+        if ('chatId' in target) return
+        // Merge into the current draft. The service already saved this edit.
+        update(target.canvasId, doc => {
+          if (doc.projectId !== target.projectId) return doc
+          const graph = target.nodeId === undefined ? chooseCanvasModel(doc.graph, settings) : {
+            ...doc.graph, nodes: doc.graph.nodes.map(node => node.id === target.nodeId ? chooseModel(node, settings) : node),
+          }
+          return applyGraph(doc, graph, { past: [...doc.past, doc.graph], future: [] }, lastInteractedAt)
+        })
+      }
+    }
+  })
+  useEffect(() => window.graphit.onSettingsChanged?.(change => settingsChanged(change)), [])
 
   async function setCanvasCompleted(id: string, completed: boolean) {
     try {
@@ -441,14 +470,17 @@ export function useWorkspace(initial: DesktopSession) {
       .catch(e => warn('Could not save the canvas. ' + message(e)))
   }
 
-  function changeGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>) {
-    if (doc.busy || doc.reviewing) return
+  function applyGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>,
+    lastInteractedAt = doc.lastInteractedAt) {
     const preferences = projects.find(project => project.id === doc.projectId)?.modelPreferences
     const { progress, run } = doc.run || doc.progress.length ? retainCheckpoints(doc, checkpointInputs(doc, graph, preferences)) : doc
+    return { ...doc, ...history, graph, progress, run, activity: activityAfterEdit(graph, doc.activity), lastInteractedAt }
+  }
+
+  function changeGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>) {
+    if (doc.busy || doc.reviewing) return
     const lastInteractedAt = Date.now()
-    update(doc.id, prev => ({
-      ...prev, ...history, graph, progress, run, activity: activityAfterEdit(graph, prev.activity), lastInteractedAt,
-    }))
+    update(doc.id, prev => applyGraph(prev, graph, history, lastInteractedAt))
     warn('')
     saveGraph(doc, graph).catch(e => warn(message(e)))
   }

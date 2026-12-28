@@ -10,6 +10,7 @@ import { steerActivity } from './codex-activity'
 import type { CodexAnswer, CodexResponder } from './codex-request'
 import { desktopBuilds } from './desktop-builds'
 import { completedEdits, nodeResultEdits, resultBranch } from './experiment'
+import { parseExternalTarget } from './external-targets'
 import { gitChanges, gitFile } from './git-changes'
 import { gitCommit, gitCommitPreview, validCommitAction, validCommitRequest } from './git-commit'
 import { gitReview, type GitReviewState } from './git-review'
@@ -22,7 +23,7 @@ import { minute } from './interaction-time'
 import { LibraryStore, type ProjectAccess } from './library'
 import { LiveCanvases } from './live-canvases'
 import { McpHost } from './mcp-host'
-import { supportedModelSettings } from './model-preferences'
+import { chooseCanvasModel, chooseModel, resolveModelSettings, supportedModelSettings } from './model-preferences'
 import { activeMentions, linkedReferences, validContext } from './node-context'
 import { pinChoices, pinResult } from './pin-sources'
 import { pinsFor } from './project-pins'
@@ -35,8 +36,8 @@ import type { RunState } from './run-state'
 import { runGraph, runTask } from './runner'
 import {
   isManagedProvider, type Activity, type CanvasDoc, type ChatProgress, type ChoicePin, type Graphit, type Library,
-  type Mention, type ModelSettings, type Progress, type Project, type PromptRequest, type ResultOrigin,
-  type RunMode, type SteerTarget, type UsageAttempt,
+  type Mention, type ModelSettings, type ModelSettingsTarget, type Progress, type Project, type PromptRequest, type ResultOrigin,
+  type RunMode, type SettingsChange, type SteerTarget, type UsageAttempt,
 } from './shared'
 
 type EventArgs<Key extends Extract<keyof Graphit, `on${string}`>> = Parameters<Parameters<Required<Graphit>[Key]>[0]>
@@ -45,6 +46,7 @@ export type ApplicationEvent =
   | ['canvas-edited', ...EventArgs<'onCanvasEdited'>]
   | ['canvas-renamed', ...EventArgs<'onCanvasRenamed'>]
   | ['canvas-completion', ...EventArgs<'onCanvasCompletion'>]
+  | ['settings-changed', ...EventArgs<'onSettingsChanged'>]
   | ['prompt', ...EventArgs<'onPrompt'>]
   | ['steer-ready', ...EventArgs<'onSteerReady'>]
   | ['usage', ...EventArgs<'onUsage'>]
@@ -68,7 +70,10 @@ export type DesktopApplication = UserOperations & Pick<Graphit, 'answerPrompt' |
 // For the authorized external MCP adapter only. Neither surface is a worker
 // capability. No caller-supplied role, tool name or argument can change it.
 type QuestionAnswer = CodexAnswer & { action: 'send' | 'cancel' }
-export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas'> & {
+type ModelSelection = { modelSettings: ModelSettings | null; effective: ModelSettings | null }
+export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas' | 'setChatModelSettings'> & {
+  getModelSettings(target: ModelSettingsTarget): Promise<ModelSelection>
+  setModelSettings(target: ModelSettingsTarget, settings?: ModelSettings): Promise<ModelSelection>
   openProject(folder: string, includeProject?: ProjectAccess): Promise<{ project: Project; canvas: CanvasDoc }>
   newCanvas(projectId: string, modelSettings?: ModelSettings, includeProject?: ProjectAccess): Promise<CanvasDoc>
   proposeCanvas(projectId: string, input: unknown, includeProject?: ProjectAccess): Promise<CanvasDoc>
@@ -442,8 +447,9 @@ export function createApplication({
     }
     if (chat) return chat
     // Git review can start in a new Quick Chat before its first message.
+    const preferences = store.project(projectId).modelPreferences
     const created: Chat = {
-      transcript: { id: chatId, projectId: store.project(projectId).id, turns: [] },
+      transcript: { id: chatId, projectId, turns: [], settings: resolveModelSettings({ kind: 'quickChat', preferences }) },
       reviews: new Map(),
     }
     chats.set(chatId, created)
@@ -518,6 +524,9 @@ export function createApplication({
     let chat = state.active
     if (chat?.busy) throw new Error('Wait for the current reply before sending another message.')
     const { transcript } = state
+    // A send without an override continues the open chat, even if its provider
+    // was removed. Only an explicit choice or Reset can change the route.
+    settings ??= transcript.settings
     transcript.settings = settings
     // Keep the original ranges and detached mentions for the reconnecting editor.
     transcript.submitted = { draft: { text: message, mentions: mentions ?? [] }, context }
@@ -630,7 +639,7 @@ export function createApplication({
         return store.openProjectWithSelection(folder, includeProject)
       }),
       newCanvas: command((projectId, settings) => {
-        if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
+        checkModelSelection(settings)
         return store.newCanvasForProject(projectId, settings, includeProject)
       }),
     }
@@ -659,10 +668,117 @@ export function createApplication({
     store.edit(canvas.id, graph, groups)
   }
 
-  const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'run'> = {
+  // Validate new choices without fetching a catalog or unlocking credentials.
+  // Existing graphs can still contain unavailable or legacy providers.
+  function checkModelSelection(settings?: ModelSettings) {
+    if (!validModelSettings(settings) || (settings?.provider && !settings.model)) {
+      throw new Error('Invalid model settings.')
+    }
+    if (!settings?.provider || !isManagedProvider(settings.provider)) return
+    if (!providers.list().some(item => item.id === settings.provider)) throw new Error('Provider unavailable.')
+    if (settings.effort || settings.serviceTier || settings.cyberAccessProgram) {
+      throw new Error('This provider only supports selecting a model.')
+    }
+  }
+
+  function settingsChanged(change: SettingsChange) {
+    desktopEvents.publish('settings-changed', change)
+  }
+
+  function settingsCommands(changed?: typeof settingsChanged):
+    Pick<UserOperations, 'setModelPreference' | 'setAutoCompleteDays' | 'saveProvider' | 'deleteProvider'> {
+    return {
+      setModelPreference: command((projectId, scope, settings) => {
+        checkModelSelection(settings)
+        const saved = store.setModelPreference(projectId, scope, settings)
+        changed?.({ kind: 'preference', projectId, scope, settings: saved[scope] })
+        return saved
+      }),
+      setAutoCompleteDays: command(days => {
+        store.setAutoCompleteDays(days)
+        completeInactiveCanvases()
+        changed?.({ kind: 'autoComplete', days })
+      }),
+      saveProvider: command(input => {
+        const saved = providers.save(input)
+        changed?.({ kind: 'providers', providers: saved })
+        return saved
+      }),
+      deleteProvider: command(id => {
+        const remaining = providers.delete(id)
+        store.forgetProviderModelPreferences(id)
+        changed?.({ kind: 'providers', providers: remaining, removed: id })
+        return remaining
+      }),
+    }
+  }
+
+  function openModelChat(chatId: string, projectId: string) {
+    const chat = chats.get(chatId)
+    if (!chat || chat.transcript.projectId !== projectId) throw new Error('This chat is no longer open.')
+    return chat
+  }
+
+  function setChatModel(chat: Chat, settings?: ModelSettings) {
+    if (chat.active?.busy) throw new Error('Wait for the current reply before changing the model.')
+    checkModelSelection(settings)
+    chat.transcript.settings = settings
+  }
+
+  function modelSource(input: ModelSettingsTarget) {
+    const target = parseExternalTarget(input)
+    const preferences = store.project(target.projectId).modelPreferences
+    if ('chatId' in target) return { chat: openModelChat(target.chatId, target.projectId), preferences }
+    if (!('canvasId' in target)) throw new Error('Choose a canvas, node or chat.')
+    const canvas = store.canvas(target.canvasId)
+    if (canvas.projectId !== target.projectId) throw new Error('Unknown canvas.')
+    const node = 'nodeId' in target ? canvas.graph.nodes.find(item => item.id === target.nodeId) : undefined
+    if ('nodeId' in target && !node) throw new Error('Unknown node.')
+    return { canvas, node, preferences }
+  }
+
+  function getModelSettings(target: ModelSettingsTarget): ModelSelection {
+    const { chat, canvas, node, preferences } = modelSource(target)
+    if (chat) {
+      const settings = chat.transcript.settings ?? null
+      return { modelSettings: settings, effective: settings }
+    }
+    const { graph } = canvas
+    if (!node) {
+      const settings = resolveModelSettings({ kind: 'canvas', graph }) ?? null
+      return { modelSettings: settings, effective: settings }
+    }
+    return {
+      modelSettings: node.inheritedModelSettings === undefined ? node.modelSettings ?? null : null,
+      effective: resolveModelSettings({ kind: 'node', graph, node, preferences }) ?? null,
+    }
+  }
+
+  function setModelSettings(target: ModelSettingsTarget, settings?: ModelSettings) {
+    const { chat, canvas, node, preferences } = modelSource(target)
+    if (chat) {
+      // Reset snapshots today's project default. Future preference changes
+      // leave the live chat's selection alone.
+      const next = resolveModelSettings({ kind: 'quickChat', settings, preferences })
+      setChatModel(chat, next)
+      settingsChanged({ kind: 'model', target, settings: next })
+    } else {
+      if (runs.has(canvas.id)) throw new Error('Wait for this canvas to finish running before editing it.')
+      if (node?.pending || node?.additionOf !== undefined) throw new Error('This node cannot be edited.')
+      checkModelSelection(settings)
+      const { graph } = canvas
+      const next = node ? { ...graph, nodes: graph.nodes.map(item => item === node ? chooseModel(item, settings) : item) }
+        : chooseCanvasModel(graph, settings)
+      save(next, canvas.id)
+      if (graph !== canvas.graph) settingsChanged({ kind: 'model', target, settings, lastInteractedAt: canvas.lastInteractedAt })
+    }
+    return getModelSettings(target)
+  }
+
+  const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'run' | 'setChatModelSettings'> = {
     load: command(load),
     ...projectCommands(),
-    setModelPreference: command((projectId, scope, settings) => store.setModelPreference(projectId, scope, settings)),
+    ...settingsCommands(),
     projectRules: command(projectId => {
       checkProjectId(projectId)
       return projectRules(store.projectFolder(projectId), sourceRoot)
@@ -697,10 +813,6 @@ export function createApplication({
       const canvas = store.setCanvasCompleted(id, completed)
       if (canvas) send('canvas-completion', [canvas.id], completed, completed ? undefined : canvas.lastInteractedAt)
     }),
-    setAutoCompleteDays: command(days => {
-      store.setAutoCompleteDays(days)
-      completeInactiveCanvases()
-    }),
     interact: command(id => store.interact(id)),
     setCanvasGroups: command((id, groups) => store.setCanvasGroups(id, groups)),
     save: command(save),
@@ -713,12 +825,6 @@ export function createApplication({
       settle(canvas.id, run)
     }),
     listProviders: command(() => providers.list()),
-    saveProvider: command(input => providers.save(input)),
-    deleteProvider: command(id => {
-      const remaining = providers.delete(id)
-      if (typeof id === 'string') store.forgetProviderModelPreferences(id)
-      return remaining
-    }),
     codexStatus: command(() => codexStatus()),
     listModels: command((projectId, provider) => {
       checkProjectId(projectId)
@@ -827,6 +933,7 @@ export function createApplication({
 
   const desktop: DesktopApplication = {
     ...shared,
+    setChatModelSettings: command((chatId, projectId, settings) => setChatModel(openModelChat(chatId, projectId), settings)),
     snapshot: () => snapshot(load()),
     subscribe: desktopEvents.subscribe,
     run: command((...args) => run(desktopOrigin, ...args)),
@@ -837,6 +944,9 @@ export function createApplication({
   }
   const external: ExternalApplication = {
     ...shared,
+    ...settingsCommands(settingsChanged),
+    getModelSettings: command(getModelSettings),
+    setModelSettings: command(setModelSettings),
     async openProject(folder, includeProject) {
       const result = await projectCommands(includeProject).openProject(folder)
       desktopEvents.publish('canvas-proposed', result.canvas, result.project)

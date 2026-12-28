@@ -10,6 +10,7 @@ import {
   activityAfterEdit, afterAgentModelChange, checkpointInputs, interruptProgress, prepareRun, retainCheckpoints, settledActivity,
 } from './plan'
 import type { ResultNote } from './result-evidence'
+import type { RunState } from './run-state'
 import {
   hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, type CanvasBase, type CanvasDoc, type CanvasGroupState,
   type ChoicePin, type Graph, type ModelPreferenceScope, type ModelSettings, type OpenedProject, type Progress, type PromptRequest,
@@ -175,6 +176,21 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   const active = useRef(new Map<string, { dispatchId?: string; stopping: boolean }>(
     initial.live?.runs.map(({ canvasId, dispatchId, stopping }) => [canvasId, { dispatchId, stopping }]),
   ))
+  // The desktop reply carries the saved run. Its run-ended event can arrive on either side of the reply.
+  const localCompletions = useRef(new Map<string, {
+    ended: Map<string, boolean>
+    saved?: RunState
+    onSuccess: (run: RunState) => void
+  }>())
+
+  function resolveCompletion(id: string) {
+    const pending = localCompletions.current.get(id)
+    if (!pending?.saved) return
+    const success = pending.ended.get(pending.saved.dispatchId)
+    if (success === undefined) return
+    localCompletions.current.delete(id)
+    if (success) pending.onSuccess(pending.saved)
+  }
 
   const update = useCallback((id: string, change: (doc: Document) => Document) => {
     setDocuments(docs => docs.map(doc => doc.id === id ? change(doc) : doc))
@@ -463,6 +479,7 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   useEffect(() => window.graphit.onRunStarted?.((run, progress) => {
     const { canvasId, dispatchId } = run
     if (active.current.get(canvasId)?.dispatchId === dispatchId) return
+    localCompletions.current.delete(canvasId)
     active.current.set(canvasId, { dispatchId, stopping: false })
     clearRunPrompts(canvasId)
     // Keep the editor's graph, selection and history. The scheduler chose the retained checkpoints.
@@ -480,6 +497,12 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   }), [update])
 
   useEffect(() => window.graphit.onRunEnded?.((id, dispatchId, error, saved) => {
+    const pending = localCompletions.current.get(id)
+    if (pending && !pending.ended.has(dispatchId)) {
+      pending.ended.set(dispatchId, error === undefined && (!saved ||
+        (saved.canvasId === id && saved.dispatchId === dispatchId && saved.status === 'completed')))
+      resolveCompletion(id)
+    }
     if (active.current.get(id)?.dispatchId !== dispatchId) return
     active.current.delete(id)
     update(id, doc => finishRun(saved ? { ...doc, run: saved } : doc, doc.run?.graph ?? doc.graph, error !== undefined))
@@ -607,12 +630,14 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
     return true
   }
 
-  async function run(doc: Document, mode: RunMode) {
+  async function run(doc: Document, mode: RunMode, onSuccess?: (run: RunState) => void) {
     if (doc.busy || doc.reviewing || hasPending(doc.graph) || active.current.has(doc.id)) return
     const { id } = doc
     const owner = { stopping: false }
     const base = { ...doc.base, graph: doc.graph }
     active.current.set(id, owner)
+    if (onSuccess) localCompletions.current.set(id, { ended: new Map(), onSuccess })
+    else localCompletions.current.delete(id)
     clearRunPrompts(id)
     let retained: Progress[] | undefined
     try {
@@ -631,6 +656,9 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
         const retired = prev.run?.dispatchId === saved?.dispatchId && prev.run?.nodes.some(node => node.status === 'stale')
         return finishRun(saved && !retired ? { ...prev, run: saved } : prev, doc.graph)
       })
+      const pending = localCompletions.current.get(id)
+      if (pending && !owner.stopping && saved?.status === 'completed' && saved.canvasId === id &&
+        saved.dispatchId && saved.dispatchId !== doc.run?.dispatchId) pending.saved = saved
     } catch (e) {
       if (active.current.get(id) !== owner) return
       // A rejected run can already have committed results. The invoke reply can
@@ -662,7 +690,11 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
       })
       warn(message(e))
     } finally {
-      if (active.current.get(id) === owner) active.current.delete(id)
+      if (active.current.get(id) === owner) {
+        active.current.delete(id)
+        if (localCompletions.current.get(id)?.saved) resolveCompletion(id)
+        else localCompletions.current.delete(id)
+      }
     }
   }
 

@@ -31,6 +31,7 @@ type EditorProps = {
   workspace: Workspace
   choose: () => void
   viewports: Map<string, Viewport>
+  tour: ReturnType<typeof useSetupTour>
 }
 
 // A review action can be replaced by Run or Set as Start under the pointer.
@@ -94,7 +95,7 @@ function focusInspector() {
   return !!heading && document.activeElement === heading
 }
 
-function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
+function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProps) {
   const { folder } = project
   const { update, warn, error, choosing } = workspace
   const { graph, id, busy, past, future, selection, progress, activity, activityScope, usageAttempts, stopping } = doc
@@ -113,6 +114,13 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const completed = order.filter(node => results.get(node.id)?.status === 'completed').length
   const resumable = canResume(order, results)
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
+  const start = startNodeId(graph)
+  const guided = tour?.canvas?.canvasId === id && tour.canvas.projectId === doc.projectId ? tour : undefined
+  const highlight = guided?.guideRun
+  const attachGuide = useCallback((element: HTMLElement | null) => highlight?.(element, resumable), [highlight, resumable])
+  const guideRun = !structureLocked && !prompts.length && highlight ? attachGuide : undefined
+  const guideInstructions = selected?.id === start
+
   const waiting = (nodeId: string) => prompts.some(request => request.nodeId === nodeId)
   const questions = (nodeId: string, view: 'card' | 'inspector' = 'card') => {
     let hasQuestion = false
@@ -237,7 +245,9 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
       warn('Add instructions to this node before running.')
       return
     }
-    void workspace.run(doc, mode)
+    const guide = start && (typeof mode === 'string' || mode.retry === start) ? guided : undefined
+    void workspace.run(doc, mode, guide?.onRunCompleted)
+    if (guide && start) select(start)
     fit()
   }
 
@@ -311,7 +321,8 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
           <>
             {resumable && <button aria-label="Run" title="Run from Start Node" className="restart" disabled={!canRun}
               onClick={singleClick(() => run('run'))}><RotateCcw /></button>}
-            <button className="run" disabled={!canRun} onClick={singleClick(() => run(resumable ? 'resume' : 'run'))}>
+            <button ref={guideInstructions ? undefined : guideRun}
+              className="run" disabled={!canRun} onClick={singleClick(() => run(resumable ? 'resume' : 'run'))}>
               <Play fill="currentColor" />{resumable ? 'Resume' : 'Run'}
             </button>
           </>
@@ -331,6 +342,9 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
         />
         {selected && (
           <Inspector key={selected.id} doc={doc} node={selected} event={results.get(selected.id)} locked={locked || !!selected.pending}
+            guideInstructions={guideInstructions ? guideRun : undefined}
+            revealOutput={tour?.result?.canvasId === id && tour.result.dispatchId === doc.run?.dispatchId &&
+              tour.result.nodeId === selected.id}
             questions={waiting(selected.id) && <div className="node-prompts">{questions(selected.id, 'inspector')}</div>}
             review={selected.pending || selected.rejected ? reviewActions(selected) : undefined}
             source={{ workspace, projectId: doc.projectId, canvasName }}
@@ -338,7 +352,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
               ? (turn, state) => workspace.changeComposer(id, turn, state) : undefined}
             activity={doc.activity.filter(item => item.nodeId === selected.id)}
             close={() => select(null)} remove={pending ? undefined : remove}
-            start={!pending && startNodeId(graph) !== selected.id
+            start={!pending && start !== selected.id
               ? singleClick(() => edit(editGraph(graph, doc.groups, { kind: 'start', nodeId: selected.id }).graph)) : undefined}
             retry={results.has(selected.id) || retryAfterModelChange(doc.run, selected.id) ? () => run({ retry: selected.id }) : undefined}
             update={(updated, field) => {
@@ -474,7 +488,7 @@ function App({ initial }: { initial: DesktopSession }) {
         <Tabs {...navigation} closeTab={closeTab} />
         {doc && project ? (
           <ReactFlowProvider key={doc.id}>
-            <Editor workspace={workspace} doc={doc} project={project}
+            <Editor workspace={workspace} doc={doc} project={project} tour={overlay ? undefined : tour}
               choose={() => choose()} viewports={viewports.current} />
           </ReactFlowProvider>
         ) : (

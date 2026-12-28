@@ -35,8 +35,15 @@
 .setup-tour .driver-popover-arrow-side-top { border-top-color: var(--panel); }
 .setup-tour .driver-popover-arrow-side-bottom { border-bottom-color: var(--panel); }
 
-/* Keep save errors clear of the highlighted Add canvas button and its popover. */
-.workbench:has(.project-row .driver-active-element) > .alert {
+/* Driver measures the field on mount, before the inspector can slide into place. */
+.node-inspector:has(.driver-active-element) { animation: none; }
+.node-inspector .inspector-head > button.driver-allowed-element {
+  color: var(--accent);
+  background: var(--wash);
+}
+
+/* Keep save and validation errors clear of the guide and its target. */
+.workbench:has(.project-row .driver-active-element, .canvas-page > header .driver-active-element) > .alert {
   top: auto;
   bottom: var(--tabs-height);
 }

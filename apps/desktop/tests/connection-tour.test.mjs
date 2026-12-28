@@ -1,7 +1,7 @@
 // Run node tests/connection-tour.test.mjs against dist or GRAPHIT_TEST_DIST.
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -173,4 +173,165 @@ test('a saved provider needs the CLI and a usable model list before the folder s
   models = [{ id: 'local-model' }]
   await use.click()
   await connected()
+})
+
+// GRAPHIT_CODEX runs Node in the chosen folder. The fixture asks for a decision without executing a command.
+async function appServer() {
+  const input = require('node:readline').createInterface({ input: process.stdin })[Symbol.asyncIterator]()
+  const send = packet => console.log(JSON.stringify(packet))
+  const threadId = String(process.pid)
+  const turnId = 'review'
+  const event = (method, data, id) => send({ method, id, params: { threadId, turnId, ...data } })
+  for await (const line of input) {
+    const { method, id, params } = JSON.parse(line)
+    if (id === undefined) continue
+    if (method === 'config/read') {
+      send({ id, result: { config: {} } })
+    } else if (method === 'model/list') {
+      send({ id, result: { data: [] } })
+    } else if (method === 'thread/start') {
+      send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
+    } else if (method === 'turn/start') {
+      const { currentNode } = JSON.parse(params.input[0].text)
+      send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
+      event('item/tool/requestUserInput', { questions: [{ id: 'page', question: 'Which page?' }] }, 'question')
+      const answer = await input.next()
+      if (answer.done) return
+      const { answers } = JSON.parse(answer.value).result
+      event('item/commandExecution/requestApproval', {
+        command: 'git status', availableDecisions: ['accept', 'decline'],
+      }, 'approval')
+      const { decision } = JSON.parse((await input.next()).value).result
+      const output = [currentNode.instruction, answers.page.answers[0], decision].join(' / ')
+      const text = JSON.stringify({ status: 'completed', output, additions: [] })
+      event('item/completed', { item: { id: 'reply', type: 'agentMessage', phase: 'final_answer', text } })
+      event('turn/completed', { turn: { id: turnId, status: 'completed' } })
+    } else send({ id, result: {} })
+  }
+}
+
+async function guidedRun(t) {
+  const { app, profile, page, button, cli } = await desktop(t)
+  const project = join(profile, 'Website')
+  mkdirSync(project)
+  writeFileSync(join(project, 'app-server'), '(' + appServer.toString() + ')()')
+  await app.evaluate(({ dialog }, { project, node }) => {
+    process.env.GRAPHIT_CODEX = node
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [project] })
+  }, { project, node: process.execPath })
+  await cli('in')
+  await button('Settings').click()
+  await button('Use Codex').click()
+  await button('New Project').and(page.locator(':focus')).click()
+  await button('Add canvas to Website').click()
+  const guide = page.getByRole('group', { name: 'Enter your own instructions in the Start Node and choose Run' })
+  await guide.waitFor()
+  const inspector = page.getByRole('complementary', { name: 'Node' })
+  const instructions = inspector.getByLabel('Instructions', { exact: true })
+  await instructions.and(page.locator(':focus')).waitFor()
+  assert.equal(await instructions.inputValue(), '')
+  const saved = () => page.evaluate(async () => (await window.graphit.load()).canvases[0])
+  const question = inspector.getByRole('form', { name: 'Codex needs your input' })
+  async function answer() {
+    await question.getByRole('textbox', { name: 'Custom answer' }).fill('Home')
+    await question.getByRole('button', { name: 'Send answer' }).click()
+    const approval = inspector.getByRole('form', { name: 'Allow command?' })
+    await approval.getByText('git status').waitFor()
+    await approval.getByRole('button', { name: 'Decline' }).click()
+  }
+  async function completed() {
+    await button('Run').waitFor()
+    await page.getByRole('group', { name: /Start Node/ }).waitFor({ state: 'detached' })
+    await inspector.getByRole('heading', { name: 'Output' }).waitFor()
+    const output = inspector.getByText('Check links / Home / decline', { exact: true })
+    await output.waitFor()
+    assert.ok(await output.evaluate(element => {
+      const { x, y, width, height } = element.getBoundingClientRect()
+      return element.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    }), 'The completed output is visible without scrolling')
+    const { run } = await saved()
+    assert.equal(run.status, 'completed')
+    return run
+  }
+  return { app, page, button, guide, instructions, inspector, question, saved, answer, completed }
+}
+
+// Hold the actual completion notification until after the desktop reply.
+async function runWithDelayedEnd({ app, page, button, instructions, question, saved, answer }) {
+  const win = await app.browserWindow(page)
+  const release = await win.evaluateHandle(win => {
+    const frame = win.webContents.mainFrame
+    const send = frame.send.bind(frame)
+    let deliver
+    frame.send = (channel, ...args) => {
+      if (channel !== 'run-ended') return send(channel, ...args)
+      frame.send = send
+      deliver = () => send(channel, ...args)
+    }
+    return () => deliver()
+  })
+  await instructions.fill('Check links')
+  await button('Run').click()
+  await question.waitFor()
+  assert.equal((await saved()).run.status, 'running')
+  await answer()
+  await button('Run').waitFor()
+  const { run } = await saved()
+  assert.equal(run.status, 'completed')
+  return { win, run, release: () => release.evaluate(deliver => deliver()) }
+}
+
+test('the Start Node tour validates instructions and waits for the matching run result and end event', async t => {
+  const ui = await guidedRun(t)
+  const { page, button, guide, saved, completed } = ui
+  await button('Run').click()
+  await page.getByRole('alert').filter({ hasText: 'Add instructions to this node before running.' }).waitFor()
+  await button('Dismiss').click()
+  await guide.waitFor()
+  assert.equal((await saved()).run, undefined)
+
+  const { win, run, release } = await runWithDelayedEnd(ui)
+  await win.evaluate((win, run) => {
+    win.webContents.send('run-ended', 'other-canvas', run.dispatchId, undefined, { ...run, canvasId: 'other-canvas' })
+    win.webContents.send('run-ended', run.canvasId, 'other-dispatch', undefined, { ...run, dispatchId: 'other-dispatch' })
+  }, run)
+  await button('Canvas menu').click()
+  await button('Mark as done').click()
+  assert.equal((await saved()).completed, true)
+  await guide.waitFor()
+  await release()
+  await completed()
+})
+
+test('editing the Start Node before a delayed end event keeps the tour open', async t => {
+  const ui = await guidedRun(t)
+  const { release } = await runWithDelayedEnd(ui)
+  const output = ui.inspector.getByRole('heading', { name: 'Output' })
+  await output.waitFor()
+  await ui.instructions.fill('Check images')
+  await output.waitFor({ state: 'detached' })
+  await release()
+  assert.equal((await ui.saved()).run.nodes[0].status, 'stale')
+  await ui.guide.waitFor()
+})
+
+test('stopping a guided Start Node leaves the tour open for a successful retry and shows its output', async t => {
+  const { app, page, button, instructions, inspector, question, saved, answer, completed } = await guidedRun(t)
+  const win = await app.browserWindow(page)
+  await win.evaluate(win => win.setSize(...win.getMinimumSize()))
+  await button('Show sidebar').waitFor()
+  await instructions.fill('Check links')
+  await button('Run').click()
+  await question.waitFor()
+  await page.locator('header').getByRole('button', { name: 'Stop' }).click()
+  await inspector.getByRole('heading', { name: 'Stopped' }).waitFor()
+  await button('Resume').waitFor()
+  await page.getByRole('group', { name: /Start Node.*Resume/ }).waitFor()
+  const { run } = await saved()
+  assert.equal(run.status, 'stopped')
+  assert.equal(await instructions.inputValue(), 'Check links')
+  await button('Retry node').click()
+  await answer()
+  const retry = await completed()
+  assert.notEqual(retry.dispatchId, run.dispatchId)
 })

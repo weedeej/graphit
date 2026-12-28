@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode, type Ref } from 'react'
 import { ChevronDown, Ellipsis, Flag, NotepadText, PanelTop, Play, RotateCcw, Trash2, X } from 'lucide-react'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { Status, waitingLabel } from './canvas'
@@ -87,6 +87,12 @@ type InspectorProps = {
   questions?: ReactNode
   start?: MouseEventHandler<HTMLButtonElement>
   retry?: () => void
+  guideInstructions?: Ref<HTMLTextAreaElement>
+  revealOutput?: boolean
+}
+
+function showOutput(section: HTMLElement | null) {
+  section?.scrollIntoView({ block: 'start' })
 }
 
 function NodeActivity({ activity, children }: { activity: Activity[]; children: ReactNode }) {
@@ -110,7 +116,7 @@ function NodeActivity({ activity, children }: { activity: Activity[]; children: 
 }
 
 export function Inspector({ doc, node, event, activity, locked, source, changeComposer,
-  update, close, remove, review, questions, start, retry }: InspectorProps) {
+  update, close, remove, review, questions, start, retry, guideInstructions, revealOutput }: InspectorProps) {
   const isStart = node.id === startNodeId(doc.graph)
   const name = node.title.trim() || (isStart ? 'Start Node' : 'Untitled node')
   const origin = source.canvasName(doc, source.workspace.documents) + ' · ' + name
@@ -167,7 +173,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       {!live && !node.additionOf && (
         <>
           <label>Title
-            <input autoFocus={!node.title && !node.instruction} placeholder="Untitled node" {...title.field} />
+            <input autoFocus={!guideInstructions && !node.title && !node.instruction} placeholder="Untitled node" {...title.field} />
           </label>
           {title.list}
         </>
@@ -177,7 +183,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       ) : (
         <>
           <label>Instructions
-            <textarea aria-label="Instructions" placeholder="What should Codex do?" {...instruction.field} />
+            <textarea ref={guideInstructions} aria-label="Instructions" placeholder="What should Codex do?" {...instruction.field} />
           </label>
           {instruction.list}
         </>
@@ -243,7 +249,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       {instructions}
       {!node.additionOf && details}
       {event && (
-        <section aria-live="polite">
+        <section aria-live="polite" ref={revealOutput && event.status === 'completed' ? showOutput : undefined}>
           <h3>
             <Status event={event} waiting={!!questions} decorative={event.status === 'stopped'} />
             {questions ? waitingLabel : event.status === 'failed' ? 'Error'

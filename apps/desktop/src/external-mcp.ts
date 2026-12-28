@@ -13,7 +13,7 @@ import type { Adoption } from './git-compare'
 import { RequiredProducerError, type GraphEdit } from './graph-edits'
 import type { NodeInputPatch } from './node-inputs'
 import { pinKinds, pinScopes } from './project-pins'
-import { cyberAccessPrograms, type RunMode } from './shared'
+import { cyberAccessPrograms, type OpenedProject, type RunMode } from './shared'
 
 const invalidArguments = 'Use only the arguments shown in tools/list.'
 const id = z.string().regex(/\S/, 'Use a non-blank ID from graphit_list_targets.')
@@ -396,12 +396,14 @@ export function createExternalMcpServer(
       return { projectId, rules }
     })
 
-  function openedProject(opened: Awaited<ReturnType<ExternalApplication['openProject']>>, includeProject: IncludeProject) {
+  function openedProject(opened: OpenedProject, includeProject: IncludeProject) {
     const { project, canvas } = select(opened.project.id, includeProject)
-    return { project, canvas: canvas(opened.canvas.id) }
+    return { project, canvas: opened.canvas && canvas(opened.canvas.id) }
   }
 
-  tool('graphit_open_project', 'write', 'Open an absolute local folder, reusing its project if known. Return the project and canvas.',
+  tool('graphit_open_project', 'write',
+    'Open an absolute local folder, reusing its project if known. Return the project and a saved canvas or null. ' +
+    'Use graphit_create_canvas to create a canvas.',
     { folder: z.string().refine(localFolder, 'Use an absolute local folder path.') },
     async ({ folder }, scope) => openedProject(await application.openProject(folder, scope), scope))
 

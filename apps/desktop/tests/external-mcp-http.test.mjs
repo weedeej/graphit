@@ -102,17 +102,27 @@ test('HTTP clients reuse known folders and inspect the same projects, rules and 
   const path = join(folder, 'AGENTS.md'), text = 'Use the project style guide.'
   writeFileSync(path, text)
   const full = await connect((await desktop.createMcpKey('all')).token)
-  const { project, canvas } = await call(full, 'graphit_open_project', { folder })
+  const initial = desktop.snapshot()
+  const { project, canvas: empty } = await call(full, 'graphit_open_project', { folder })
   const { projectId } = project
   assert.deepEqual(project, { projectId, folder, name: 'design brief' })
+  assert.equal(empty, null)
+  assert.deepEqual(await desktop.openProject(folder), { project: { id: projectId, folder }, canvas: null })
+  const { key, token } = await desktop.createMcpKey([projectId])
+  const client = await connect(token)
+  assert.deepEqual(await call(client, 'graphit_open_project', { folder: alias + '/.' }),
+    { connectionId: key.id, project, canvas: null })
+  assert.deepEqual(await call(client, 'graphit_get_project', { projectId }),
+    { connectionId: key.id, project, canvases: [] })
+  assert.deepEqual(desktop.snapshot(), { ...initial, projects: [...initial.projects, { id: projectId, folder }] })
+
+  const { canvas } = await call(client, 'graphit_create_canvas', { projectId })
   assert.equal(desktop.snapshot().activeId, canvas.canvasId)
   const opened = await desktop.openProject(folder)
   assert.equal(opened.project.id, projectId)
   assert.equal(opened.canvas.id, canvas.canvasId)
   assert.deepEqual(opened.canvas.graph, canvas.graph)
 
-  const { key, token } = await desktop.createMcpKey([projectId])
-  const client = await connect(token)
   const again = await call(client, 'graphit_open_project', { folder: alias + '/.' })
   assert.deepEqual(again.project, project)
   assert.equal(again.canvas.canvasId, canvas.canvasId)
@@ -138,8 +148,9 @@ test('HTTP canvas edits target closed tabs by ID and persist through completion 
   const { canvases: [original] } = desktop.snapshot()
   const folder = join(host.root, 'second')
   mkdirSync(folder)
-  const { project, canvas: first } = await desktop.openProject(folder)
+  const { project } = await desktop.openProject(folder)
   const projectId = project.id
+  const first = await desktop.newCanvas(projectId)
   const { token } = await desktop.createMcpKey([projectId])
   const client = await connect(token)
   const modelSettings = { model: 'test-model', effort: 'high' }
@@ -203,8 +214,9 @@ test('HTTP project grants exclude foreign data and cannot open unauthorized or n
   mkdirSync(folder)
   mkdirSync(unopened)
   writeFileSync(join(folder, 'AGENTS.md'), 'Private rules')
-  const { project, canvas } = await desktop.openProject(folder)
+  const { project } = await desktop.openProject(folder)
   const projectId = project.id
+  const canvas = await desktop.newCanvas(projectId)
   const target = { projectId, canvasId: canvas.id }
   const before = desktop.snapshot()
   assert.deepEqual((await call(client, 'graphit_list_projects')).projects,

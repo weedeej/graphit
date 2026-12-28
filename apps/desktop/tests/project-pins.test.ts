@@ -166,7 +166,7 @@ test('invalid drafts, forged metadata and failed writes leave all pins unchanged
 
 test('reopening rejects invalid pin data, foreign canvases and mismatched attempts', t => {
   const { store, path, open, source, projectId, other } = setup(t)
-  const foreign = store.openProject(other).canvas
+  const foreign = store.newCanvas(store.openProject(other).project.id)
   store.usage(source.canvasId, { nodeId: source.nodeId, attemptId: 'run', status: 'completed' })
   const [pin] = store.createPin(projectId, { ...source, attemptId: 'run' }, draft)
   const manifest = JSON.parse(readFileSync(path, 'utf8'))

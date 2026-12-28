@@ -25,7 +25,7 @@ for (const source of [undefined, { canvasId: 'editor', nodeId: 'plan' }]) {
     const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-canvas-progress-')))
     t.after(() => rmSync(profile, { recursive: true, force: true }))
     const store = new LibraryStore(profile)
-    const canvas = store.openProject(profile).canvas
+    const canvas = store.newCanvas(store.openProject(profile).project.id)
     const { id, projectId } = canvas
     const graph = structuredClone(example)
     const overview = graph.nodes.find(node => node.id === 'overview')!

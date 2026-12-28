@@ -3,7 +3,10 @@ import { driver } from 'driver.js'
 import 'driver.js/dist/driver.css'
 import './setup-tour.css'
 
-type Step = { kind: 'settings' } | { kind: 'folder'; connection: string }
+type Step =
+  | { kind: 'settings' }
+  | { kind: 'folder'; connection: string }
+  | { kind: 'project'; connection: string; projectId: string }
 
 export function useSetupTour(empty: boolean) {
   const [step, setStep] = useState<Step | undefined>(() => empty ? { kind: 'settings' } : undefined)
@@ -20,6 +23,7 @@ export function useSetupTour(empty: boolean) {
       stagePadding: 4,
       stageRadius: 8,
       allowKeyboardControl: false,
+      allowedElements: step.kind === 'folder' ? '.workbench > .alert' : undefined,
       onDestroyed: (_, __, { reason }) => {
         element.removeAttribute('aria-describedby')
         if (reason !== 'api') setStep(undefined)
@@ -55,10 +59,14 @@ export function useSetupTour(empty: boolean) {
     }
   }, [step])
 
+  if (step?.kind === 'project') return { project: step }
   if (!empty || !step) return
   return {
     settings: step.kind === 'settings' ? highlight : undefined,
     folder: step.kind === 'folder' ? highlight : undefined,
     onConnected: step.kind === 'settings' ? (connection: string) => setStep({ kind: 'folder', connection }) : undefined,
+    onProjectChosen: step.kind === 'folder'
+      ? (projectId: string) => setStep({ kind: 'project', connection: step.connection, projectId })
+      : undefined,
   }
 }

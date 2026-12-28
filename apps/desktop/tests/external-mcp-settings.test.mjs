@@ -196,7 +196,8 @@ test('unknown settings, missing choices and foreign targets fail without changin
   const call = await connect()
   const folder = join(host.root, 'another-project')
   mkdirSync(folder)
-  const { project, canvas: other } = await host.desktop.openProject(folder)
+  const { project } = await host.desktop.openProject(folder)
+  const other = await host.desktop.newCanvas(project.id)
   const foreign = { projectId: project.id }, chatId = 'private'
   await host.desktop.openChat(chatId, project.id)
   const before = host.desktop.snapshot()

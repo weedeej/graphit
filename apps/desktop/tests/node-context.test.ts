@@ -114,7 +114,7 @@ test('renaming tasks during an interrupted retry resumes only unfinished steps w
   t.after(() => rmSync(profile, { recursive: true, force: true }))
   const open = () => new LibraryStore(profile)
   const store = open()
-  const { id } = store.openProject(profile).canvas
+  const { id } = store.newCanvas(store.openProject(profile).project.id)
   const graph = structuredClone(example)
   const [files, docs, structure, overview] = graph.nodes
   structure.instruction = 'Check modules. Check dependencies.'

@@ -37,6 +37,54 @@ test('a new library stays empty on restart and can save preferences before addin
   assert.deepEqual(new LibraryStore(profile).data, { ...empty, autoCompleteDays: 1 })
 })
 
+test('choosing a folder saves one project across restarts and waits for explicit canvas creation', async t => {
+  const { profile, open } = emptyProfile(t)
+  const folder = join(profile, 'project')
+  mkdirSync(folder)
+  const store = open()
+  const { project, canvas } = store.openProject(folder)
+  assert.equal(project.folder, folder)
+  assert.equal(canvas, null)
+  const empty = { projects: [project], canvases: [], tabs: [], activeId: '' }
+  assert.deepEqual(store.openProject(folder), { project, canvas: null })
+  assert.deepEqual(store.data, empty)
+  const restored = open()
+  assert.deepEqual(restored.data, empty)
+  assert.deepEqual(restored.openProject(folder), { project, canvas: null })
+  assert.deepEqual(restored.data, empty)
+  assert.deepEqual(readdirSync(folder), [])
+  assert.deepEqual(readdirSync(profile).sort(), ['library.json', 'project'])
+
+  const first = await restored.newCanvasForProject(project.id)
+  assert.equal(restored.workspace(first.id), folder)
+  assert.deepEqual(open().data, { projects: [project], canvases: [first], tabs: [first.id], activeId: first.id })
+})
+
+test('choosing an empty project leaves other canvases, tabs and the active selection intact', t => {
+  const { open, b } = setup(t)
+  const store = open()
+  store.newCanvas(store.data.projects[0].id)
+  const before = structuredClone(store.data)
+  const { project, canvas } = store.openProject(b)
+  assert.equal(canvas, null)
+  const expected = { ...before, projects: [...before.projects, project] }
+  assert.deepEqual(store.data, expected)
+  const restored = open()
+  assert.deepEqual(restored.openProject(b), { project, canvas: null })
+  assert.deepEqual(restored.data, expected)
+})
+
+test('unavailable or unauthorized folders leave the saved library unchanged', t => {
+  const { profile, a, b, open } = setup(t)
+  const store = open()
+  const before = structuredClone(store.data)
+  assert.throws(() => store.openProject(join(profile, 'missing')), /Project folder unavailable/)
+  assert.throws(() => store.openProject(join(profile, 'library.json')), /Project folder unavailable/)
+  for (const folder of [a, b]) assert.throws(() => store.openProject(folder, () => false), /Project unavailable/)
+  assert.deepEqual(store.data, before)
+  assert.deepEqual(open().data, before)
+})
+
 test('a legacy workspace without a saved graph reopens without a canvas or tab', t => {
   const { profile, open } = emptyProfile(t)
   const workspace = join(profile, 'project')
@@ -206,7 +254,7 @@ test('open tabs survive restart and closed canvases keep their project and run f
   const store = open()
   const first = store.canvas(store.data.activeId)
   const second = store.newCanvas(first.projectId)
-  const other = store.openProject(b).canvas
+  const other = store.newCanvas(store.openProject(b).project.id)
   store.setTabs([other.id, second.id], second.id)
   assert.throws(() => store.setTabs([first.id], other.id))
   const restored = open()
@@ -214,13 +262,16 @@ test('open tabs survive restart and closed canvases keep their project and run f
   assert.equal(restored.data.activeId, second.id)
   assert.equal(restored.workspace(first.id), a)
   assert.equal(restored.workspace(other.id), b)
-  assert.equal(restored.openProject(a).canvas.id, second.id)
+  assert.equal(restored.openProject(a).canvas?.id, second.id)
+  assert.deepEqual(restored.data.tabs, [other.id, second.id])
   assert.equal(restored.data.projects.length, 2)
   restored.setTabs([], '')
   const closed = open()
   assert.deepEqual(closed.data.tabs, [])
   assert.equal(closed.data.canvases.length, 3)
-  assert.equal(closed.openProject(b).canvas.id, other.id)
+  assert.equal(closed.openProject(b).canvas?.id, other.id)
+  assert.deepEqual(closed.data.tabs, [other.id])
+  assert.equal(closed.data.activeId, other.id)
   assert.throws(() => closed.workspace('../outside'))
 })
 
@@ -381,7 +432,7 @@ test('automatic canvas completion skips live runs and preserves the setting acro
   const store = open()
   const { activeId } = store.data
   store.setAutoCompleteDays(1)
-  const other = store.openProject(b).canvas
+  const other = store.newCanvas(store.openProject(b).project.id)
   store.setTabs([activeId], activeId)
   const restored = open()
   assert.equal(restored.data.autoCompleteDays, 1)
@@ -497,7 +548,7 @@ test('interrupted tabs with overlapping node IDs preserve their own results and 
   const { b, open } = setup(t)
   const store = open()
   const left = store.data.activeId
-  const right = store.openProject(b).canvas.id
+  const right = store.newCanvas(store.openProject(b).project.id).id
   store.edit(right, example)
   for (const id of [left, right]) {
     store.begin(id, 'run')
@@ -635,7 +686,7 @@ test('canvas proposal uses its project, local references and a background tab ac
   const { a, b, open } = setup(t)
   const store = open()
   const project = store.data.projects[0]
-  const active = store.openProject(b).canvas
+  const active = store.newCanvas(store.openProject(b).project.id)
   const { id, graph } = store.proposeCanvas(project.id, proposal)
   const [docs, list, code] = graph.nodes
   assert.ok(graph.nodes.every(node => node.pending && !proposal.nodes.some(input => input.id === node.id)))

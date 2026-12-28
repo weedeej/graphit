@@ -43,12 +43,13 @@ import { activityView, chatUsageView, runPlanView } from './run-view'
 import { runGraph, runTask } from './runner'
 import {
   isManagedProvider, type Activity, type CanvasBase, type CanvasDoc, type ChatProgress, type ChoicePin, type Graph, type Graphit, type Library,
-  type Mention, type ModelSettings, type ModelSettingsTarget, type Progress, type Project, type PromptRequest, type ResultOrigin,
-  type RunMode, type SettingsChange, type SteerTarget, type UsageAttempt,
+  type Mention, type ModelSettings, type ModelSettingsTarget, type OpenedProject, type Progress, type Project, type PromptRequest,
+  type ResultOrigin, type RunMode, type SettingsChange, type SteerTarget, type UsageAttempt,
 } from './shared'
 
 type EventArgs<Key extends Extract<keyof Graphit, `on${string}`>> = Parameters<Parameters<Required<Graphit>[Key]>[0]>
 export type ApplicationEvent =
+  | ['project-opened', ...EventArgs<'onProjectOpened'>]
   | ['canvas-proposed', ...EventArgs<'onCanvasProposed'>]
   | ['canvas-edited', ...EventArgs<'onCanvasEdited'>]
   | ['canvas-renamed', ...EventArgs<'onCanvasRenamed'>]
@@ -74,7 +75,7 @@ export type ApplicationEvent =
 type Observer = (...event: ApplicationEvent) => void
 type McpSettings = 'mcpServerStatus' | 'createMcpKey' | 'revokeMcpKey'
 type UserOperations = Omit<Required<Graphit>, 'connect' | 'connected' | 'chooseWorkspace' | 'answerPrompt' | McpSettings | `on${string}`> & {
-  openProject(folder: string): Promise<{ project: Project; canvas: CanvasDoc }>
+  openProject(folder: string): Promise<OpenedProject>
   snapshot(): DesktopSession
   subscribe(observer: Observer): () => void
 }
@@ -131,7 +132,7 @@ export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanva
   getQuickChat(projectId: string, chatId: string): ChatView
   startQuickChat(...args: Parameters<Graphit['sendChat']>): Promise<ChatView>
   closeQuickChat(projectId: string, chatId: string): Promise<void>
-  openProject(folder: string, includeProject?: ProjectAccess): Promise<{ project: Project; canvas: CanvasDoc }>
+  openProject(folder: string, includeProject?: ProjectAccess): Promise<OpenedProject>
   newCanvas(projectId: string, modelSettings?: ModelSettings, includeProject?: ProjectAccess): Promise<CanvasDoc>
   proposeCanvas(projectId: string, input: unknown, includeProject?: ProjectAccess): Promise<CanvasDoc>
   proposeResultFollowUp(projectId: string, instruction: string, evidence: ResultEvidence, includeProject: ProjectAccess): Promise<CanvasDoc>
@@ -334,10 +335,9 @@ export function createApplication({
     data.canvases.forEach((canvas, index) => remember(copy.canvases[index].graph, canvas))
     return copy
   }
-  function copyCanvas<T extends CanvasDoc | { canvas: CanvasDoc }>(value: T): T {
-    const canvas = (result: CanvasDoc | { canvas: CanvasDoc }) => 'canvas' in result ? result.canvas : result
-    const copy = structuredClone(value)
-    remember(canvas(copy).graph, canvas(value))
+  function copyCanvas(canvas: CanvasDoc) {
+    const copy = structuredClone(canvas)
+    remember(copy.graph, canvas)
     return copy
   }
   function snapshot(data: Library) {
@@ -1053,8 +1053,8 @@ export function createApplication({
     return {
       openProject: command(folder => {
         if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('Invalid project folder.')
-        return store.openProjectWithSelection(folder, includeProject)
-      }, copyCanvas),
+        return store.openProject(folder, includeProject)
+      }, ({ project, canvas }) => ({ project: structuredClone(project), canvas: canvas && copyCanvas(canvas) })),
       newCanvas: command((projectId, settings) => {
         checkModelSelection(settings)
         return store.newCanvasForProject(projectId, settings, includeProject)
@@ -1467,7 +1467,7 @@ export function createApplication({
     setModelSettings: command(setModelSettings),
     async openProject(folder, includeProject) {
       const result = await projectCommands(includeProject).openProject(folder)
-      desktopEvents.publish('canvas-proposed', result.canvas, result.project)
+      desktopEvents.publish('project-opened', result)
       return result
     },
     async newCanvas(projectId, settings, includeProject) {

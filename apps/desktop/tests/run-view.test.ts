@@ -18,7 +18,7 @@ function setup(t: TestContext, graph = example) {
   t.after(() => rmSync(folder, { recursive: true, force: true }))
   const open = () => new LibraryStore(folder)
   const store = open()
-  const { id } = store.openProject(folder).canvas
+  const { id } = store.newCanvas(store.openProject(folder).project.id)
   store.edit(id, graph)
   store.begin(id, 'run')
   const canvas = store.canvas(id)

@@ -70,7 +70,7 @@ function setup(t: TestContext, plan = graph(), held: string[] = []) {
   })
   const original = originalRuntime(t, folder, held)
   const store = new LibraryStore(folder)
-  const { id } = store.openProject(folder).canvas
+  const { id } = store.newCanvas(store.openProject(folder).project.id)
   store.edit(id, plan)
   const canvas = store.canvas(id)
   const saved = (): CanvasDoc => JSON.parse(readFileSync(join(folder, 'canvases', id, 'canvas.json'), 'utf8'))

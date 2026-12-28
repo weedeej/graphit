@@ -105,7 +105,8 @@ test('HTTP clients discover scoped Quick Chat tools and reject foreign, stale or
   const { tools } = await client.listTools()
   const folder = join(host.root, 'restricted')
   mkdirSync(folder)
-  const { project, canvas } = await desktop.openProject(folder)
+  const { project } = await desktop.openProject(folder)
+  const canvas = await desktop.newCanvas(project.id)
   await desktop.openChat('private', project.id)
   const { chatId, revision } = await call(open, { projectId })
   const target = { projectId, chatId }

@@ -64,19 +64,46 @@ async function fixture(t) {
     application.shutdown()
     await rm(root, { recursive: true, force: true, maxRetries: 10 })
   })
-  await application.desktop.openProject(sourceRoot)
+  const { project } = await application.desktop.openProject(sourceRoot)
+  await application.desktop.newCanvas(project.id)
   const saved = id => JSON.parse(readFileSync(join(userData, 'canvases', id, 'canvas.json'), 'utf8'))
   const registrations = join(sourceRoot, 'tools.json')
   const tools = () => existsSync(registrations) ? JSON.parse(readFileSync(registrations, 'utf8')).sort() : undefined
   return { application, restart, root, saved, tools }
 }
 
+test('opening an empty project keeps the current tabs and restores the folder without creating a canvas', async t => {
+  const { application: { desktop, external }, root, restart } = await fixture(t)
+  const folder = join(root, 'empty')
+  const before = desktop.snapshot()
+  const events = []
+  desktop.subscribe((...event) => events.push(event))
+  for (const caller of [desktop, external]) {
+    await assert.rejects(caller.openProject(folder), /Project folder unavailable/)
+  }
+  assert.deepEqual(desktop.snapshot(), before)
+  assert.deepEqual(events, [])
+
+  mkdirSync(folder)
+  const opened = await external.openProject(folder)
+  assert.equal(opened.project.folder, folder)
+  assert.equal(opened.canvas, null)
+  assert.deepEqual(events, [['project-opened', opened]])
+  const expected = { ...before, projects: [...before.projects, opened.project] }
+  assert.deepEqual(desktop.snapshot(), expected)
+  const restored = restart()
+  assert.deepEqual(restored.desktop.snapshot(), expected)
+  assert.deepEqual(await restored.desktop.openProject(folder), opened)
+  assert.deepEqual(restored.external.snapshot(), expected)
+})
+
 test('external and desktop edits use the same saved library and reject invalid changes', async t => {
   const { application: { desktop, external }, root, saved } = await fixture(t)
   const { activeId: original } = external.snapshot()
   const folder = join(root, 'other')
   mkdirSync(folder)
-  const { canvas: { id, graph } } = await external.openProject(folder)
+  const { project } = await external.openProject(folder)
+  const { id, graph } = await external.newCanvas(project.id)
   const opened = await desktop.load()
   assert.equal(opened.activeId, id)
   assert.deepEqual(opened.tabs, [original, id])
@@ -96,7 +123,11 @@ test('external and desktop edits use the same saved library and reject invalid c
   assert.deepEqual(saved(id).graph, copy.graph)
   await desktop.setTabs([original], original)
   assert.deepEqual(external.snapshot().tabs, [original])
-  assert.equal((await external.openProject(folder)).canvas.id, id)
+  const events = []
+  desktop.subscribe((...event) => events.push(event))
+  const reopened = await external.openProject(folder)
+  assert.equal(reopened.canvas.id, id)
+  assert.deepEqual(events, [['project-opened', reopened]])
   assert.deepEqual((await desktop.load()).tabs, [original, id])
 })
 

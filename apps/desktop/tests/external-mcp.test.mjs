@@ -99,7 +99,8 @@ test('resolution rejects ambiguous, mismatched and stale IDs even with an active
   const nodeId = graph.nodes[0].id, chatId = 'temporary'
   const other = join(root, 'other')
   mkdirSync(other)
-  const { project, canvas } = await desktop.openProject(other)
+  const { project } = await desktop.openProject(other)
+  const canvas = await desktop.newCanvas(project.id)
   await desktop.openChat(chatId, projectId)
   const client = await connect('reader')
   const before = desktop.snapshot()
@@ -128,7 +129,8 @@ test('project and canvas commands reject missing, malformed and mismatched targe
   const { canvases: [{ projectId, id: canvasId }] } = desktop.snapshot()
   const folder = join(root, 'another-project')
   mkdirSync(folder)
-  const { canvas } = await desktop.openProject(folder)
+  const { project } = await desktop.openProject(folder)
+  const canvas = await desktop.newCanvas(project.id)
   const client = await connect('editor')
   const before = desktop.snapshot()
   for (const [name, args] of [
@@ -202,6 +204,7 @@ test('clients with the same name see only their authorized projects and tools, i
   const secret = join(root, 'restricted-project')
   mkdirSync(secret)
   const { project: { id: projectId } } = await desktop.openProject(secret)
+  await desktop.newCanvas(projectId)
   await desktop.openChat('restricted-chat', projectId)
   const before = desktop.snapshot()
   let granted = true

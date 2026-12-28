@@ -157,12 +157,12 @@ Use `graphit_list_projects` to find a folder and its stable `projectId`. Use `gr
 | `graphit_get_project` | `projectId` | `project` and `canvases` summaries |
 | `graphit_get_project_rules` | `projectId` | `projectId` and `rules` with path and text |
 | `graphit_get_canvas` | `projectId`, `canvasId` | Saved `canvas` and this key's `canUndo` and `canRedo` flags |
-| `graphit_open_project` | `folder` | Opened `project` and `canvas` |
+| `graphit_open_project` | `folder` | Opened `project` and a saved `canvas`, or `canvas: null` for an empty project |
 | `graphit_create_canvas` | `projectId`, optional `modelSettings` | New `canvas` |
 | `graphit_rename_canvas` | `projectId`, `canvasId`, `title` | Updated `canvas`. Use an empty title to clear it. |
 | `graphit_set_canvas_completed` | `projectId`, `canvasId`, `completed` | Updated `canvas`. Send `true` to complete it or `false` to reopen it. |
 
-Opening an absolute local folder reuses its existing project. Only **All projects** keys can open a folder outside the library. Opening a project and creating a canvas update the desktop selection.
+Opening an absolute local folder reuses its existing project and selects a saved canvas on the desktop when available. For a new or empty project, the current tabs stay unchanged. Use `graphit_create_canvas` with the returned `projectId` to create and select a canvas. Only **All projects** keys can open a folder outside the library.
 
 Canvas summaries include `projectId`, `canvasId`, display `name`, saved `title`, `completed`, `pending` and `lastInteractedAt` when available. Each single `canvas` result also contains the saved `graph` and `groups`.
 

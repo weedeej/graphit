@@ -36,7 +36,7 @@ function harness(t: TestContext, task: LegacyTask | Graph, buildBackend?: BuildB
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-worker-continuity-')))
   const open = () => new LibraryStore(profile)
   const store = open()
-  const { id } = store.openProject(profile).canvas
+  const { id } = store.newCanvas(store.openProject(profile).project.id)
   store.edit(id, graph)
   const previous = process.env.GRAPHIT_CODEX
   process.env.GRAPHIT_CODEX = process.execPath

@@ -263,6 +263,8 @@ test('a background canvas uses its own project’s agent model and falls back to
   await invoke('set-model-preference', project, 'agentNode', { model: 'agent' })
   mkdirSync(other)
   const opened = await invoke('choose-workspace')
+  const foreground = await invoke('new-canvas', opened.project.id)
+  assert.equal((await invoke('load')).activeId, foreground.id)
   await invoke('set-model-preference', opened.project.id, 'agentNode', { model: 'other' })
 
   await invoke('run', saved(id).graph, id, 'run')
@@ -325,7 +327,8 @@ test('a new canvas checks the destination Codex provider, model and options befo
   await invoke('save', { ...saved(id).graph, modelSettings: settings }, id)
   await invoke('set-model-preference', project, 'quickChat', { model: 'chat' })
   const opened = await invoke('choose-workspace')
-  assert.deepEqual(opened.canvas.graph.modelSettings, settings)
+  const first = await invoke('new-canvas', opened.project.id)
+  assert.deepEqual(first.graph.modelSettings, settings)
   const create = async () => (await invoke('new-canvas', opened.project.id)).graph.modelSettings
   catalog(other, { openai_base_url: 'https://example.com/different' }, { openai: [model] })
   assert.equal(await create(), undefined)
@@ -338,7 +341,7 @@ test('a new canvas checks the destination Codex provider, model and options befo
   }
   catalog(other, config, { openai: [model] })
   assert.deepEqual(await create(), settings)
-  assert.deepEqual(saved(opened.canvas.id).graph.modelSettings, settings)
+  assert.deepEqual(saved(first.id).graph.modelSettings, settings)
 })
 
 test('a named provider can cross projects with different defaults only if its route matches', async t => {
@@ -351,8 +354,8 @@ test('a named provider can cross projects with different defaults only if its ro
   catalog(other, destination, models)
   await invoke('set-model-preference', project, 'lastCanvas', settings)
   const opened = await invoke('choose-workspace')
-  assert.deepEqual(opened.canvas.graph.modelSettings, settings)
   const create = async () => (await invoke('new-canvas', opened.project.id)).graph.modelSettings
+  assert.deepEqual(await create(), settings)
   for (const change of [{ base_url: 'https://example.com/different' }, { experimental_bearer_token: 'Private other' }]) {
     catalog(other, { ...destination, model_providers: { team: { ...team, ...change } } }, models)
     assert.equal(await create(), undefined)
@@ -363,7 +366,7 @@ test('a named provider can cross projects with different defaults only if its ro
   checkPrivate()
 })
 
-test('new projects and proposals reuse an available managed provider by ID only', async t => {
+test('first canvases and proposals reuse an available managed provider by ID only', async t => {
   const { project, invoke, chat, other } = await fixture(t)
   mkdirSync(other)
   const [provider] = await invoke('save-provider', { name: 'Team', baseUrl: 'https://example.com/team' })
@@ -375,7 +378,7 @@ test('new projects and proposals reuse an available managed provider by ID only'
   const settings = { provider: provider.id, model: 'base' }
   await invoke('set-model-preference', project, 'lastCanvas', settings)
   const opened = await invoke('choose-workspace')
-  assert.deepEqual(opened.canvas.graph.modelSettings, settings)
+  assert.deepEqual((await invoke('new-canvas', opened.project.id)).graph.modelSettings, settings)
   await invoke('propose-follow-up', project, 'Review the result.', { source: 'Result', quote: 'Check' })
   await chat('Private proposal')
   const proposals = (await invoke('load')).canvases.filter(doc => doc.graph.nodes.some(node => node.pending))

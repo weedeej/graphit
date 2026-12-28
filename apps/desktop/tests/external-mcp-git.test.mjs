@@ -120,7 +120,8 @@ test('HTTP Git tools respect project and checkout grants, including edits from Q
   const all = await connect('all')
   assert.deepEqual((await all.call('changes', chat)).repositories, repositories)
   assert.deepEqual((await call('changes', chat)).repositories, repositories.filter(repo => repo.root !== other))
-  const { project, canvas } = await desktop.openProject(other)
+  const { project } = await desktop.openProject(other)
+  const canvas = await desktop.newCanvas(project.id)
   const foreign = { projectId: project.id, canvasId: canvas.id, nodeId: canvas.graph.startId }
   const both = await connect([chat.projectId, project.id])
   assert.deepEqual((await both.call('changes', chat)).repositories, repositories)

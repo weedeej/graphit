@@ -1,7 +1,7 @@
 // Run node tests/connection-tour.test.mjs against dist or GRAPHIT_TEST_DIST.
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -42,10 +42,11 @@ async function desktop(t) {
   await start.waitFor()
   async function connected() {
     await folder.waitFor()
+    await button('New Project').and(page.locator(':focus')).waitFor()
     assert.equal(await settings.isVisible(), false)
     assert.deepEqual(await page.evaluate(async () => (await window.graphit.load()).projects), [])
   }
-  return { page, profile, cli, button, start, settings, connected }
+  return { app, page, profile, cli, button, start, folder, settings, connected }
 }
 
 test('the tour waits for a current Codex sign-in, including after closing Settings or signing out', async t => {
@@ -76,6 +77,52 @@ test('the tour waits for a current Codex sign-in, including after closing Settin
   await settings.getByText('Signed in').waitFor()
   await button('Use Codex').click()
   await connected()
+})
+
+test('the guided picker stays on New Project after cancellation or an unavailable folder, then shows the chosen project', async t => {
+  const { app, page, profile, cli, button, folder, connected } = await desktop(t)
+  const project = join(profile, 'Reports')
+  await app.evaluate(({ dialog }, { profile, project }) => {
+    const canceled = { canceled: true, filePaths: [profile] }
+    const selected = { canceled: false, filePaths: [project] }
+    const results = [canceled, selected, selected]
+    dialog.showOpenDialog = async () => results.shift()
+  }, { profile, project })
+  const picker = button('New Project')
+  const focused = picker.and(page.locator(':focus'))
+  await cli('in')
+  await button('Settings').click()
+  await button('Use Codex').click()
+  await connected()
+  await focused.click()
+  await connected()
+  assert.equal(await page.getByRole('alert').count(), 0)
+
+  await focused.click()
+  await page.getByRole('alert').filter({ hasText: 'Project folder unavailable' }).waitFor()
+  await connected()
+  await button('Dismiss').click()
+  await page.getByRole('alert').waitFor({ state: 'hidden' })
+  await folder.waitFor()
+
+  const win = await app.browserWindow(page)
+  await win.evaluate(win => win.setSize(...win.getMinimumSize()))
+  await button('Show sidebar').waitFor()
+  mkdirSync(project)
+  await picker.click()
+  await folder.waitFor({ state: 'detached' })
+  await button('Reports').waitFor()
+  const add = button('Add canvas to Reports')
+  await add.and(page.locator(':focus')).waitFor()
+  const library = await page.evaluate(() => window.graphit.load())
+  assert.deepEqual(library.projects.map(p => p.folder), [project])
+  assert.deepEqual(library.canvases, [])
+  assert.deepEqual(library.tabs, [])
+  assert.equal(library.activeId, '')
+  await add.click()
+  await page.getByRole('tab', { name: 'Untitled canvas', selected: true }).waitFor()
+  const { canvases } = await page.evaluate(() => window.graphit.load())
+  assert.deepEqual(canvases.map(c => c.projectId), [library.projects[0].id])
 })
 
 test('a saved provider needs the CLI and a usable model list before the folder step', async t => {

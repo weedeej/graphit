@@ -137,7 +137,8 @@ test('HTTP inputs reject foreign, unavailable and malformed selections without p
   const { projectId, canvasId } = target
   const folder = join(host.root, 'other')
   mkdirSync(folder)
-  const { canvas: other } = await desktop.openProject(folder)
+  const { project } = await desktop.openProject(folder)
+  const other = await desktop.newCanvas(project.id)
   for (const id of [other.projectId, projectId]) {
     const foreign = { projectId: id, canvasId: other.id, nodeId: other.graph.startId }
     await denied(read, foreign)

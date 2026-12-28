@@ -117,7 +117,8 @@ test('project keys discover strict run tools and cannot override a target, graph
   const { tools } = await client.listTools()
   const folder = join(host.root, 'other')
   mkdirSync(folder)
-  const { project, canvas } = await host.desktop.openProject(folder)
+  const { project } = await host.desktop.openProject(folder)
+  const canvas = await host.desktop.newCanvas(project.id)
   const ids = { runId: 'run', dispatchId: 'dispatch' }
   for (const [name, extra, readOnly = false] of [
     [preview, {}, true],

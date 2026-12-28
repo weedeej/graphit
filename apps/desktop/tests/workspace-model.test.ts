@@ -18,7 +18,7 @@ function setup(t: TestContext, legacyChoice?: ModelSettings) {
   t.after(() => rmSync(profile, { recursive: true, force: true }))
   const open = () => new LibraryStore(profile)
   const store = open()
-  const { id } = store.openProject(profile).canvas
+  const { id } = store.newCanvas(store.openProject(profile).project.id)
   const graph = structuredClone(example)
   Object.assign(graph.nodes[0], inheritedSelection(legacyChoice ?? { model: 'legacy' }))
   graph.nodes[1].modelSettings = {}

@@ -303,7 +303,8 @@ test('HTTP graph and review commands reject malformed graphs, mismatched targets
   const { source, target } = graph.edges[0]
   const folder = join(host.root, 'other')
   mkdirSync(folder)
-  const { project, canvas } = await desktop.openProject(folder)
+  const { project } = await desktop.openProject(folder)
+  const canvas = await desktop.newCanvas(project.id)
   await desktop.proposeFollowUp(project.id, 'Review this', { source: 'Result', quote: 'Draft' })
   const pending = desktop.snapshot().canvases.at(-1)
   for (const scope of [{}, { projectId: project.id }]) {

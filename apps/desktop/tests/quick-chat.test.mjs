@@ -1,8 +1,8 @@
-// After npm run build, run node tests/quick-chat.test.mjs from the project root.
+// Run node tests/quick-chat.test.mjs against dist or GRAPHIT_TEST_DIST.
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { _electron } from 'playwright-core'
@@ -92,9 +92,10 @@ test('Quick Chat opens above the canvas, keeps the clicked project chat when hid
   }
   const env = { ...process.env, GRAPHIT_CODEX: process.execPath }
   delete env.ELECTRON_RUN_AS_NODE
+  const entry = env.GRAPHIT_TEST_DIST ? resolve(env.GRAPHIT_TEST_DIST, 'main.cjs') : '.'
   const app = await _electron.launch({
     cwd: fileURLToPath(new URL('..', import.meta.url)),
-    args: ['.', '--user-data-dir=' + profile], env,
+    args: [entry, '--user-data-dir=' + profile], env,
   })
   try {
     assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
@@ -110,6 +111,7 @@ test('Quick Chat opens above the canvas, keeps the clicked project chat when hid
     await page.getByRole('tab', { selected: true }).waitFor()
     await showSidebar()
     await button('New Project').click()
+    await button('Add canvas to Reports').click()
     const active = page.getByRole('tab', { name: 'Untitled canvas', selected: true })
     await active.waitFor()
     await showSidebar()

@@ -75,6 +75,28 @@ test('Settings opens before choosing a folder and the library stays empty after 
   })
 })
 
+test('selecting a saved empty project again keeps the same project without creating a canvas', async t => {
+  const { session } = setup(t)
+  let saved
+  await session(async ({ page, button, sidebar }) => {
+    await page.keyboard.press('Escape')
+    await (await sidebar()).getByRole('button', { name: 'New Project' }).click()
+    await button('Add canvas to Reports').waitFor()
+    saved = await page.evaluate(() => window.graphit.load())
+    assert.equal(saved.projects.length, 1)
+    assert.deepEqual(saved.canvases, [])
+  })
+  await session(async ({ page, button, sidebar }) => {
+    const projects = await sidebar()
+    await button('Reports').waitFor()
+    await projects.getByRole('button', { name: 'New Project' }).click()
+    await button('Add canvas to Reports').and(page.locator(':focus')).waitFor()
+    assert.equal(await button('Reports').count(), 1)
+    assert.equal(await page.getByRole('tab').count(), 0)
+    assert.deepEqual(await page.evaluate(() => window.graphit.load()), saved)
+  })
+})
+
 test('a new project keeps multiple canvases, open tabs and the active selection across restart', async t => {
   const { profile, first, session } = setup(t)
   writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace: first }))
@@ -85,6 +107,13 @@ test('a new project keeps multiple canvases, open tabs and the active selection 
     await tab('Navigation').waitFor()
     const title = page.getByLabel('Canvas title', { exact: true })
     await (await sidebar()).getByRole('button', { name: 'New Project' }).click()
+    const add = button('Add canvas to Reports')
+    await add.waitFor()
+    assert.equal(await title.inputValue(), 'Navigation')
+    const state = await page.evaluate(() => window.graphit.load())
+    assert.deepEqual(state.tabs, [state.activeId])
+    assert.equal(state.canvases.find(canvas => canvas.id === state.activeId).graph.title, 'Navigation')
+    await add.click()
     await tab('Untitled canvas', true).waitFor()
     await title.fill('Overview')
     await button('Start Node').click()
@@ -101,7 +130,7 @@ test('a new project keeps multiple canvases, open tabs and the active selection 
     assert.equal(await instructions.inputValue(), 'Compare totals')
   })
 
-  await session(async ({ button, tab, sidebar, instructions }) => {
+  await session(async ({ page, button, tab, sidebar, instructions }) => {
     await tab('Navigation').waitFor()
     await tab('Details', true).waitFor()
     assert.equal(await tab('Overview').count(), 0)
@@ -114,5 +143,9 @@ test('a new project keeps multiple canvases, open tabs and the active selection 
     await tab('Navigation').click()
     await button('Menu').click()
     assert.equal(await instructions.inputValue(), 'List pages')
+    await (await sidebar()).getByRole('button', { name: 'New Project' }).click()
+    await tab('Details', true).waitFor()
+    assert.equal(await page.getByRole('tab').count(), 3)
+    assert.equal(await instructions.inputValue(), 'Compare totals')
   })
 })

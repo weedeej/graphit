@@ -21,7 +21,7 @@ function setup(t: TestContext) {
   t.after(() => rmSync(profile, { recursive: true, force: true }))
   const open = () => new LibraryStore(profile)
   const store = open()
-  const { id } = store.openProject(profile).canvas
+  const { id } = store.newCanvas(store.openProject(profile).project.id)
   const canvas = store.canvas(id)
   const graph = structuredClone(example)
   graph.nodes.find(n => n.id === 'docs')!.needs = [runtime]

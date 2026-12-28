@@ -18,6 +18,11 @@ const graphit: Graphit = {
   connect: () => invoke('connect'),
   connected: () => invoke('connected'),
   chooseWorkspace: () => invoke('choose-workspace'),
+  onProjectOpened(callback) {
+    const receive = (_event: IpcRendererEvent, ...args: Parameters<typeof callback>) => callback(...args)
+    ipcRenderer.on('project-opened', receive)
+    return () => ipcRenderer.removeListener('project-opened', receive)
+  },
   newCanvas: (projectId, settings) => invoke('new-canvas', projectId, settings),
   setModelPreference: (...args) => invoke('set-model-preference', ...args),
   setChatModelSettings: (...args) => invoke('set-chat-model-settings', ...args),

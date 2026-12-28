@@ -99,7 +99,8 @@ test('only an available matching selection follows creation across projects, inc
   const first = store.data.projects[0].id
   store.setModelPreference(first, 'lastCanvas', choice)
   const restored = open(async (from, to, settings) => from === a && to === b && settings.provider === choice.provider)
-  const { project, canvas } = await restored.openProjectWithSelection(b)
+  const { project } = restored.openProject(b)
+  const canvas = await restored.newCanvasForProject(project.id)
   assert.deepEqual(canvas.graph.modelSettings, choice)
   const local = { model: 'destination' }
   const older = await restored.newCanvasForProject(project.id, local)
@@ -107,7 +108,9 @@ test('only an available matching selection follows creation across projects, inc
   restored.edit(older.id, { ...older.graph, title: 'Renamed', modelSettings: { ...local, effort: undefined } })
   restored.setModelPreference(project.id, 'quickChat', { model: 'chat' })
   assert.deepEqual((await restored.newCanvasForProject(project.id)).graph.modelSettings, choice)
-  assert.equal((await restored.openProjectWithSelection(a)).canvas.graph.modelSettings, undefined)
+  const reopened = restored.openProject(a).canvas
+  assert.ok(reopened)
+  assert.equal(reopened.graph.modelSettings, undefined)
   const mismatch = open(async (from, to) => from === b && to === b)
   assert.deepEqual((await mismatch.newCanvasForProject(project.id)).graph.modelSettings, local)
   assert.equal((await mismatch.newCanvasForProject(first)).graph.modelSettings, undefined)
@@ -121,7 +124,8 @@ test('Reset and provider removal prevent reuse, including while creating a new c
   const store = open(async () => true)
   const first = store.data.projects[0].id
   store.setModelPreference(first, 'lastCanvas', choice)
-  const { canvas } = await store.openProjectWithSelection(b)
+  const { project } = store.openProject(b)
+  const canvas = await store.newCanvasForProject(project.id)
   store.edit(canvas.id, chooseCanvasModel(canvas.graph))
   const restored = open(async () => true)
   assert.equal((await restored.newCanvasForProject(canvas.projectId)).graph.modelSettings, undefined)

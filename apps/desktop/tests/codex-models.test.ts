@@ -384,7 +384,7 @@ test('approved agent tasks dispatch the saved default or canvas fallback while s
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-dispatch-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
   const store = new LibraryStore(profile)
-  const { id, projectId } = store.openProject(profile).canvas
+  const { id, projectId } = store.newCanvas(store.openProject(profile).project.id)
   const canvas = { model: 'canvas', effort: 'medium' }
   const agent = { model: 'agent', effort: 'high', serviceTier: 'priority' }
   const override = { provider: 'graphit_local', model: 'override', effort: 'low' }

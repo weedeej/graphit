@@ -50,7 +50,7 @@ test('saved canvas model edits and node Reset agree with Resume through history 
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-model-recovery-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
   let store = new LibraryStore(profile)
-  const { id } = store.openProject(profile).canvas
+  const { id } = store.newCanvas(store.openProject(profile).project.id)
   const doc = () => store.canvas(id)
   store.edit(id, release)
   store.begin(id, 'run')

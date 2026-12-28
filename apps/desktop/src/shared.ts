@@ -244,6 +244,7 @@ export type CanvasDoc = {
   activity: Activity[]
   gitReviews?: { nodeId: string; key: string; state: import('./git-review').GitReviewState }[]
 }
+export type OpenedProject = { project: Project; canvas: CanvasDoc | null }
 export type Library = {
   projects: Project[]
   canvases: CanvasDoc[]
@@ -297,7 +298,8 @@ export interface Graphit {
   load(): Promise<Library>
   connect?(): Promise<import('./background').DesktopSession>
   connected?(): Promise<void>
-  chooseWorkspace(): Promise<{ project: Project; canvas: CanvasDoc } | null>
+  chooseWorkspace(): Promise<OpenedProject | null>
+  onProjectOpened(callback: (opened: OpenedProject) => void): () => void
   newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
   setModelPreference(projectId: string, scope: ModelPreferenceScope, settings?: ModelSettings): Promise<ModelPreferences>
   setChatModelSettings(chatId: string, projectId: string, settings?: ModelSettings): Promise<void>

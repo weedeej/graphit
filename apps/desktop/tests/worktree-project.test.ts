@@ -86,7 +86,7 @@ test('alternatives require review and retain independent projects, edits and run
   const restored = open()
   for (const { project, canvas } of [first, second]) {
     const { folder, experiment } = project
-    assert.equal(restored.openProject(folder).canvas.id, canvas.id)
+    assert.equal(restored.openProject(folder).canvas?.id, canvas.id)
     assert.equal(restored.canvas(canvas.id).run?.status, 'stopped')
     assert.equal(layout(restored.projectFolder(project.id)), experiment.checkout.branch)
     assert.equal(git(folder, 'branch', '--show-current'), experiment.checkout.branch)

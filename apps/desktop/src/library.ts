@@ -25,8 +25,8 @@ import {
 import {
   interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, validModelPreferenceScope,
   validModelSettings, validResultOrigin, type Activity, type CanvasDoc, type Experiment, type Graph, type Library,
-  type ModelPreferences, type ModelPreferenceScope, type ModelSettings, type Progress, type Project, type RunMode,
-  type Step, type UsageAttempt,
+  type ModelPreferences, type ModelPreferenceScope, type ModelSettings, type OpenedProject, type Progress, type Project,
+  type RunMode, type Step, type UsageAttempt,
 } from './shared'
 
 type CanvasSelection = Pick<Graph, 'modelSettings'>
@@ -566,45 +566,24 @@ export class LibraryStore {
     return create({})
   }
 
-  private projectAt(path: string): Project {
+  openProject(path: string, includeProject?: ProjectAccess): OpenedProject {
     const folder = directory(path)
-    return this.data.projects.find(p => !relative(p.folder, folder)) ?? { id: randomUUID(), folder }
-  }
-
-  async openProjectWithSelection(path: string, includeProject?: ProjectAccess) {
-    const project = this.projectAt(path)
     // An apparently local alias may resolve to a network share.
-    if (includeProject && /^[\\/]{2}/.test(project.folder)) throw new Error('Project unavailable.')
-    const activate = (selection?: CanvasSelection) => this.activateProject(project, selection, includeProject)
-    if (this.data.canvases.some(c => c.projectId === project.id)) return activate()
-    requireProjectAccess(project, includeProject)
-    return this.withCanvasSelection(project, activate, includeProject)
-  }
-
-  openProject(path: string) {
-    return this.activateProject(this.projectAt(path))
-  }
-
-  private activateProject(destination: Project, selection?: CanvasSelection, includeProject?: ProjectAccess) {
+    if (includeProject && /^[\\/]{2}/.test(folder)) throw new Error('Project unavailable.')
     const { activeId, tabs, canvases, projects } = this.data
-    // Another open may have completed while checking the destination's provider.
-    const known = projects.find(p => !relative(p.folder, destination.folder))
-    const project = known ?? destination
+    const known = projects.find(p => !relative(p.folder, folder))
+    const project = known ?? { id: randomUUID(), folder }
     requireProjectAccess(project, includeProject)
-    const existing = [activeId, ...tabs].map(id => canvases.find(c => c.id === id))
+    const canvas = [activeId, ...tabs].map(id => canvases.find(c => c.id === id))
       .find(c => c?.projectId === project.id) ?? canvases.find(c => c.projectId === project.id)
-    const canvas = existing ?? createCanvas(project.id)
-    if (existing) this.interact(canvas.id)
-    else {
+    if (!canvas) {
       checkedFolder(project)
-      Object.assign(canvas.graph, selection ?? newCanvasSelection(known?.modelPreferences))
-      this.write(canvas)
-      this.fresh.add(canvas)
+      if (!known) this.saveIndex({ ...this.data, projects: [...projects, project] })
+      return { project, canvas: null }
     }
+    this.interact(canvas.id)
     this.saveIndex({
       ...this.data,
-      projects: known ? projects : [...projects, project],
-      canvases: existing ? canvases : [...canvases, canvas],
       tabs: tabs.includes(canvas.id) ? tabs : [...tabs, canvas.id],
       activeId: canvas.id,
     })

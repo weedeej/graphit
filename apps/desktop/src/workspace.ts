@@ -12,7 +12,7 @@ import {
 import type { ResultNote } from './result-evidence'
 import {
   hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, type CanvasBase, type CanvasDoc, type CanvasGroupState,
-  type ChoicePin, type Graph, type ModelPreferenceScope, type ModelSettings, type Progress, type Project, type PromptRequest,
+  type ChoicePin, type Graph, type ModelPreferenceScope, type ModelSettings, type OpenedProject, type Progress, type PromptRequest,
   type RunMode, type SettingsChange,
 } from './shared'
 
@@ -161,7 +161,7 @@ async function saveGraph(doc: Document, next: CanvasBase) {
   }
 }
 
-export function useWorkspace(initial: DesktopSession) {
+export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) {
   const [projects, setProjects] = useState(initial.projects)
   const [documents, setDocuments] = useState(() => initial.canvases.map(canvas => openDocument(canvas, initial.live)))
   const [autoCompleteDays, setSavedDays] = useState(initial.autoCompleteDays)
@@ -295,8 +295,7 @@ export function useWorkspace(initial: DesktopSession) {
     window.graphit.setTabs(tabs, activeId).catch(e => warn(message(e)))
   }, [navigation])
 
-  const openCanvas = useCallback((canvas: CanvasDoc, project?: Project) => {
-    if (project) setProjects(prev => prev.some(p => p.id === project.id) ? prev : [...prev, project])
+  const openCanvas = useCallback((canvas: CanvasDoc) => {
     const lastInteractedAt = canvas.lastInteractedAt ?? Date.now()
     setDocuments(docs => docs.some(doc => doc.id === canvas.id)
       ? docs.map(doc => doc.id === canvas.id ? { ...doc, lastInteractedAt } : doc)
@@ -304,14 +303,21 @@ export function useWorkspace(initial: DesktopSession) {
     open(canvas.id)
   }, [open])
 
+  const openProject = useCallback(({ project, canvas }: OpenedProject) => {
+    setProjects(prev => prev.some(p => p.id === project.id) ? prev : [...prev, project])
+    if (canvas) openCanvas(canvas)
+    else showSidebar?.()
+  }, [openCanvas, showSidebar])
+
+  useEffect(() => window.graphit.onProjectOpened?.(openProject), [openProject])
   useEffect(() => window.graphit.onCanvasProposed?.((canvas, project) => {
-    if (project) return openCanvas(canvas, project)
+    if (project) return openProject({ project, canvas })
     // Ordinary proposals leave the originating node or Quick Chat in focus.
     setDocuments(docs => docs.some(doc => doc.id === canvas.id) ? docs : [...docs, openDocument(canvas)])
     navigate(prev => prev.tabs.includes(canvas.id) ? prev : {
       tabs: [...prev.tabs, canvas.id], activeId: prev.activeId || canvas.id,
     })
-  }), [openCanvas])
+  }), [openProject])
 
   useEffect(() => window.graphit.onResultNotesChanged?.((origin, output, notes) => {
     if ('canvasId' in origin) update(origin.canvasId, doc => withResultNotes(doc, origin, output, notes))
@@ -378,9 +384,10 @@ export function useWorkspace(initial: DesktopSession) {
         ? { project: undefined, canvas: await window.graphit.newCanvas(projectId) }
         : await window.graphit.chooseWorkspace()
       if (!result) return
-      openCanvas(result.canvas, result.project)
+      if (result.project) openProject(result)
+      else openCanvas(result.canvas)
       warn('')
-      return result.canvas.id
+      return result
     } catch (e) {
       warn(message(e))
     } finally {

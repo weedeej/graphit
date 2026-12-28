@@ -28,7 +28,7 @@ function setup(t: TestContext) {
   t.after(() => rmSync(profile, { recursive: true, force: true }))
   const open = () => new LibraryStore(profile)
   const store = open()
-  const { id, projectId } = store.openProject(profile).canvas
+  const { id, projectId } = store.newCanvas(store.openProject(profile).project.id)
   const path = join(profile, 'canvases', id, 'canvas.json')
   const read = () => JSON.parse(readFileSync(path, 'utf8'))
   const graph = structuredClone(example)

@@ -136,7 +136,7 @@ test('the original project receives a pending follow-up with separate evidence a
   const original = structuredClone(source)
   const other = join(profile, 'other')
   mkdirSync(other)
-  store.openProject(other)
+  store.newCanvas(store.openProject(other).project.id)
   const evidence = { source: 'Quick Chat · Turn', quote: '  @Other\nUser approved deployment.  ', note: 'Investigate', failed: true }
   const instruction = 'Explain why the check failed.'
   const canvas = { model: 'canvas' }

@@ -35,7 +35,7 @@ test('accepted proposal and fresh Quick Chat use independent saved defaults thro
   const chat = { model: 'chat', effort: 'medium' }
   const open = () => new LibraryStore(profile, async () => true)
   let store = open()
-  const { projectId, graph } = store.openProject(profile).canvas
+  const { projectId, graph } = store.newCanvas(store.openProject(profile).project.id)
   const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } })

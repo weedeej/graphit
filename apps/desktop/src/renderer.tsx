@@ -376,15 +376,16 @@ function wrapSidebarFocus(event: React.KeyboardEvent<HTMLElement>) {
 }
 
 function App({ initial }: { initial: DesktopSession }) {
-  const workspace = useWorkspace(initial)
+  const [sidebar, setSidebar] = useState<'hidden' | 'docked' | 'overlay'>(compact.matches ? 'hidden' : 'docked')
+  const showSidebar = useCallback(() => setSidebar(compact.matches ? 'overlay' : 'docked'), [])
+  const workspace = useWorkspace(initial, showSidebar)
   const { projects, documents, activeId, error, warn } = workspace
   const doc = documents.find(d => d.id === activeId)
   const project = projects.find(p => p.id === doc?.projectId)
   const viewports = useRef(new Map<string, Viewport>())
-  const [sidebar, setSidebar] = useState<'hidden' | 'docked' | 'overlay'>(compact.matches ? 'hidden' : 'docked')
   const visible = sidebar !== 'hidden'
   const overlay = sidebar === 'overlay'
-  const chats = useChats(initial, () => setSidebar(compact.matches ? 'overlay' : 'docked'))
+  const chats = useChats(initial, showSidebar)
   // Navigation can replace the focused button or temporarily disable it while choosing a folder.
   const afterNavigation = useRef<() => void>(null)
   useLayoutEffect(() => {
@@ -427,9 +428,14 @@ function App({ initial }: { initial: DesktopSession }) {
   }
   async function choose(id?: string) {
     const opener = document.activeElement
-    if (await workspace.choose(id)) {
+    const result = await workspace.choose(id)
+    if (result?.canvas) {
       hideOverlay()
       afterNavigation.current = focusCurrentCanvas
+    } else if (result?.project) {
+      const projectId = result.project.id
+      setup?.onProjectChosen?.(projectId)
+      afterNavigation.current = () => document.getElementById('project-add-' + projectId)?.focus()
     } else if (opener instanceof HTMLElement) {
       afterNavigation.current = () => { if (document.activeElement === document.body) opener.focus() }
     }

@@ -354,6 +354,8 @@ export interface Graphit {
   onProgress(callback: (event: Progress, canvasId: string, graph?: Graph) => void): () => void
   onActivity(callback: (event: Activity, canvasId: string) => void): () => void
   onBuildDecisions?(callback: (update: BuildPublication) => void): () => void
+  onRunStarted?(callback: (run: RunState, progress: Progress[]) => void): () => void
+  onRunStopping?(callback: (canvasId: string, dispatchId: string) => void): () => void
   onRunEnded?(callback: (canvasId: string, dispatchId: string, error?: string, run?: RunState) => void): () => void
   onChatProgress(callback: (event: ChatProgress, chatId: string) => void): () => void
   onChatEnded?(callback: (chatId: string, status: 'completed' | 'error', reply: string) => void): () => void

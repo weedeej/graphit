@@ -73,6 +73,10 @@ export function runOrder(graph: Graph): Step[] {
   return reachable(graph).order
 }
 
+export function canResume(order: Step[], results: ReadonlyMap<string, Progress>) {
+  return results.size > 0 && order.some(node => results.get(node.id)?.status !== 'completed')
+}
+
 // History belongs to the task, even if its result is stale or it's no longer reachable.
 export function activityAfterEdit(graph: Graph, activity: Activity[]): Activity[] {
   if (!activity.length) return activity
@@ -246,13 +250,18 @@ export function completedOutput(event?: Progress) {
   if (event?.status === 'completed' && event.output?.trim()) return event.output
 }
 
+// Only admission errors with a safe message may cross the external boundary.
+export class RunReadinessError extends Error {
+  constructor(message: string, readonly publicMessage = message) { super(message) }
+}
+
 export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode, priorRun?: CanvasDoc['run']) {
-  if (hasPending(graph)) throw new Error('Review all pending nodes before running this canvas.')
+  if (hasPending(graph)) throw new RunReadinessError('Review all pending nodes before running this canvas.')
   const plan = reachable(graph)
   if (!plan.order.length) {
-    if (plan.unavailableProducer.size) throw new Error('Choose a Start Node that reaches all its required producers.')
-    if (graph.nodes.some(node => node.rejected)) throw new Error('Accept the Start Node or choose another before running.')
-    throw new Error('Add a Start Node before running the graph.')
+    if (plan.unavailableProducer.size) throw new RunReadinessError('Choose a Start Node that reaches all its required producers.')
+    if (graph.nodes.some(node => node.rejected)) throw new RunReadinessError('Accept the Start Node or choose another before running.')
+    throw new RunReadinessError('Add a Start Node before running the graph.')
   }
   if (mode !== 'run' && mode !== 'resume' && (!mode || typeof mode.retry !== 'string')) {
     throw new Error('Unknown run mode.')
@@ -270,14 +279,17 @@ export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode, pr
     const event = saved?.status === 'completed' && !output ? undefined : saved
     const ready = [...plan.parents.get(node.id)!].every(parent => outputs.has(parent))
     if (node.id === retry && (!ready || (!event && !retryAfterModelChange(priorRun, node.id)))) {
-      throw new Error('Retry requires a previous attempt and completed upstream tasks.')
+      throw new RunReadinessError('Retry requires a previous attempt and completed upstream tasks.')
     }
     if (mode !== 'run' && node.id !== retry && event && ready && (retry !== undefined || output)) {
       retained.push(event)
       if (output) outputs.set(node.id, output)
     } else if (retry === undefined || node.id === retry) {
       if (!node.instruction.trim()) {
-        throw new Error('Add instructions to ' + (node.title.trim() || 'the untitled node') + ' before running.')
+        throw new RunReadinessError(
+          'Add instructions to ' + (node.title.trim() || 'the untitled node') + ' before running.',
+          'Add instructions to every scheduled node before running.',
+        )
       }
       // Resume schedules unfinished steps, retaining the last checkpoint even
       // if the run stops before this ready task starts again.
@@ -285,7 +297,7 @@ export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode, pr
       pending.push(node)
     }
   }
-  if (retry !== undefined && !pending.length) throw new Error('Choose a reachable task to retry.')
+  if (retry !== undefined && !pending.length) throw new RunReadinessError('Choose a reachable task to retry.')
   return { ...plan, retained, pending, outputs }
 }
 

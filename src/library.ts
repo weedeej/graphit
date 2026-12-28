@@ -32,6 +32,16 @@ type CanvasSelection = Pick<Graph, 'modelSettings'>
 type CheckCanvasSelection = (sourceFolder: string, destinationFolder: string, settings: ModelSettings) => Promise<boolean>
 export type ProjectAccess = (projectId: string) => boolean
 
+type LaunchReceipt = { key: string; mode: RunMode; runId: string; dispatchId: string }
+
+function validLaunches(launches: LaunchReceipt[]) {
+  return Array.isArray(launches) && launches.every(item =>
+    typeof item?.key === 'string' && /^[a-f0-9]{64}$/.test(item.key) &&
+    typeof item.runId === 'string' && !!item.runId && typeof item.dispatchId === 'string' && !!item.dispatchId &&
+    (item.mode === 'run' || item.mode === 'resume' || (typeof item.mode?.retry === 'string' && !!item.mode.retry.trim()))) &&
+    new Set(launches.map(item => item.key)).size === launches.length
+}
+
 function requireProjectAccess(project: Project, includeProject?: ProjectAccess) {
   if (includeProject && includeProject(project.id) !== true) throw new Error('Project unavailable.')
 }
@@ -236,6 +246,9 @@ function requireResolvedDecisions(canvas: CanvasDoc, nodeId: string) {
 export class LibraryStore {
   readonly data: Library
   private readonly index: string
+  // Persist alongside the dispatch, but keep request history out of the
+  // canvas snapshots shared with the editor and workers.
+  private readonly launches = new Map<string, LaunchReceipt[]>()
 
   constructor(private readonly profile: string, initialFolder: string, private readonly checkSelection?: CheckCanvasSelection) {
     this.index = join(profile, 'library.json')
@@ -268,11 +281,16 @@ export class LibraryStore {
     const migrated = new Set<string>()
     const canvases = ids.map(id => {
       const path = join(this.folder(id), 'canvas.json')
-      const doc = readOptional(path) as CanvasDoc | undefined
+      const doc = readOptional(path) as (CanvasDoc & { launches?: LaunchReceipt[] }) | undefined
       if (!doc || doc.id !== id || !projects.some(p => p.id === doc.projectId) ||
         (doc.completed !== undefined && typeof doc.completed !== 'boolean') ||
         !Array.isArray(doc.progress) || !Array.isArray(doc.activity)) throw new Error('Invalid canvas at ' + path)
       checkGraph(doc.graph)
+      if (doc.launches !== undefined) {
+        if (!validLaunches(doc.launches)) throw new Error('Invalid launch history at ' + path)
+        this.launches.set(id, doc.launches)
+        delete doc.launches
+      }
       if ((doc.usageAttempts !== undefined && (!Array.isArray(doc.usageAttempts) ||
           !doc.usageAttempts.every(a => typeof a?.attemptId === 'string' && a.attemptId.trim() && typeof a.nodeId === 'string' &&
             (a.stepIndex === undefined || (Number.isSafeInteger(a.stepIndex) && a.stepIndex >= 0)) &&
@@ -337,15 +355,17 @@ export class LibraryStore {
     if (data.lastCanvasProjectId === undefined) delete this.data.lastCanvasProjectId
   }
 
-  private write(doc: CanvasDoc, previous?: CanvasDoc, index = this.data) {
+  private write(doc: CanvasDoc, previous?: CanvasDoc, index = this.data, launch?: LaunchReceipt) {
     const folder = this.folder(doc.id)
     const path = join(folder, 'canvas.json')
+    const prior = this.launches.get(doc.id)
+    const launches = launch ? [...(prior ?? []), launch] : prior
     const commit = () => {
-      saveJson(path, doc)
+      saveJson(path, launches ? { ...doc, launches } : doc)
       if (previous && index !== this.data) {
         // A failed preference write must leave this edit retryable, including its snapshot.
         try { this.saveIndex(index) } catch (error) {
-          saveJson(path, previous)
+          saveJson(path, prior ? { ...previous, launches: prior } : previous)
           throw error
         }
       }
@@ -353,6 +373,7 @@ export class LibraryStore {
     if (!previous) mkdirSync(folder, { recursive: true })
     if (previous && doc.graph !== previous.graph) withSnapshot(folder, previous.graph, commit)
     else commit()
+    if (launches) this.launches.set(doc.id, launches)
     if (previous) Object.assign(previous, doc)
   }
 
@@ -733,7 +754,11 @@ export class LibraryStore {
     return this.dispatch(id, mode).progress
   }
 
-  dispatch(id: string, mode: RunMode) {
+  savedLaunch(id: string, key: string) {
+    return this.launches.get(id)?.find(item => item.key === key)
+  }
+
+  dispatch(id: string, mode: RunMode, requestKey?: string) {
     const canvas = this.canvas(id)
     const folder = this.projectFolder(canvas.projectId)
     // A linked canvas can itself rely on a changed input. Recheck just this
@@ -757,7 +782,10 @@ export class LibraryStore {
     }
     const { modelPreferences } = this.project(canvas.projectId)
     const { canvas: next, plan } = beginRun(prior, mode, folder, this.data.canvases, modelPreferences)
-    this.write(next, canvas)
+    const launch = requestKey ? {
+      key: requestKey, mode: next.run.mode, runId: next.run.id, dispatchId: next.run.dispatchId,
+    } : undefined
+    this.write(next, canvas, this.data, launch)
     return { plan, progress: prior.progress }
   }
 

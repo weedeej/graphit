@@ -134,6 +134,16 @@ const graphit: Graphit = {
     ipcRenderer.on('build-decisions', receive)
     return () => ipcRenderer.removeListener('build-decisions', receive)
   },
+  onRunStarted(callback) {
+    const receive = (_event: IpcRendererEvent, ...args: Parameters<typeof callback>) => callback(...args)
+    ipcRenderer.on('run-started', receive)
+    return () => ipcRenderer.removeListener('run-started', receive)
+  },
+  onRunStopping(callback) {
+    const receive = (_event: IpcRendererEvent, ...args: Parameters<typeof callback>) => callback(...args)
+    ipcRenderer.on('run-stopping', receive)
+    return () => ipcRenderer.removeListener('run-stopping', receive)
+  },
   onRunEnded(callback) {
     const receive = (_event: IpcRendererEvent, canvasId: string, dispatchId: string, error?: string, run?: CanvasDoc['run']) =>
       callback(canvasId, dispatchId, error, run)

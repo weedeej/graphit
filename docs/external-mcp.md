@@ -116,6 +116,23 @@ Opening an absolute local folder reuses its existing project. Only **All project
 
 Canvas summaries include `projectId`, `canvasId`, display `name`, saved `title`, `completed`, `pending` and `lastInteractedAt` when available. Each single `canvas` result also contains the saved `graph` and `groups`.
 
+## Run a saved canvas
+
+Include `projectId` and `canvasId` in every call. A key with access to the project can launch its saved work and stop a running dispatch, including one started on the desktop. The canvas can be in a closed tab. Graphit uses its saved graph, project folder and model choices without switching tabs.
+
+| Tool | Additional arguments | Effect |
+| --- | --- | --- |
+| `graphit_start_run` | `requestId` | Start a fresh run from the Start Node. |
+| `graphit_resume_run` | `requestId` | Keep valid checkpoints and schedule unfinished work. |
+| `graphit_retry_node` | `requestId`, `nodeId` | Run only the selected task. It needs a previous attempt and completed parents. Resume to continue downstream. |
+| `graphit_stop_run` | `runId`, `dispatchId` | Request a stop for that exact dispatch. An older dispatch cannot stop its replacement. |
+
+Choose a new nonblank `requestId` for each deliberate launch. If the response is lost, repeat the same call with the same key and ID, even after reconnecting. Graphit returns the original IDs with `replayed: true` and starts no additional work. Reusing that request ID on the same canvas for a different operation or node fails.
+
+Save the returned `projectId`, `canvasId`, `runId` and `dispatchId` together. A fresh start creates a run ID. Resume and Retry keep the existing run ID and issue a new dispatch ID. Launch replies include `connectionId`, `acknowledged: true`, `replayed` and `mode` (`"run"`, `"resume"` or `{ "retry": "<nodeId>" }`). Stop returns the IDs, `connectionId` and `acknowledged: true`.
+
+An acknowledgement confirms Graphit accepted the command. Work can still be waiting for input, fail or stop. Check the run on the desktop for its outcome. The canvas's `completed` flag is a library setting. If the launch itself returns `isError`, check for pending reviews, missing instructions, another running dispatch or unavailable checkpoints before trying again.
+
 ## Edit a graph
 
 For direct authoring, call `graphit_create_canvas` and edit the blank Start Node using `canvas.graph.startId`, or choose a saved canvas. Include its `projectId` and `canvasId` in every call below. Each successful change returns the updated `canvas` alongside `connectionId`.

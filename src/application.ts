@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { applyChatProgress, chatInstruction, type DesktopSession, type LiveChat } from './background'
@@ -10,7 +10,7 @@ import { steerActivity } from './codex-activity'
 import type { CodexAnswer, CodexResponder } from './codex-request'
 import { desktopBuilds } from './desktop-builds'
 import { completedEdits, nodeResultEdits, resultBranch } from './experiment'
-import { parseExternalTarget } from './external-targets'
+import { ExternalTargetError, parseExternalTarget, targetUnavailable } from './external-targets'
 import { gitChanges, gitFile } from './git-changes'
 import { gitCommit, gitCommitPreview, validCommitAction, validCommitRequest } from './git-commit'
 import { gitReview, type GitReviewState } from './git-review'
@@ -27,6 +27,7 @@ import { chooseCanvasModel, chooseModel, resolveModelSettings, supportedModelSet
 import { activeMentions, linkedReferences, validContext } from './node-context'
 import { editNodeInputs, readNodeInputs, type NodeInputPatch } from './node-inputs'
 import { pinChoices, pinResult } from './pin-sources'
+import { canResume, runOrder, RunReadinessError } from './plan'
 import { pinsFor } from './project-pins'
 import { projectRules } from './project-rules'
 import { PromptRegistry } from './prompt-registry'
@@ -36,7 +37,7 @@ import { openResultSource } from './result-source'
 import type { RunState } from './run-state'
 import { runGraph, runTask } from './runner'
 import {
-  isManagedProvider, type Activity, type CanvasDoc, type ChatProgress, type ChoicePin, type Graphit, type Library,
+  hasPending, isManagedProvider, type Activity, type CanvasDoc, type ChatProgress, type ChoicePin, type Graph, type Graphit, type Library,
   type Mention, type ModelSettings, type ModelSettingsTarget, type Progress, type Project, type PromptRequest, type ResultOrigin,
   type RunMode, type SettingsChange, type SteerTarget, type UsageAttempt,
 } from './shared'
@@ -54,6 +55,8 @@ export type ApplicationEvent =
   | ['progress', ...EventArgs<'onProgress'>]
   | ['activity', ...EventArgs<'onActivity'>]
   | ['build-decisions', ...EventArgs<'onBuildDecisions'>]
+  | ['run-started', ...EventArgs<'onRunStarted'>]
+  | ['run-stopping', ...EventArgs<'onRunStopping'>]
   | ['run-ended', ...EventArgs<'onRunEnded'>]
   | ['chat-progress', ...EventArgs<'onChatProgress'>]
   | ['chat-ended', ...EventArgs<'onChatEnded'>]
@@ -72,7 +75,13 @@ export type DesktopApplication = UserOperations & Pick<Graphit, 'answerPrompt' |
 // capability. No caller-supplied role, tool name or argument can change it.
 type QuestionAnswer = CodexAnswer & { action: 'send' | 'cancel' }
 type ModelSelection = { modelSettings: ModelSettings | null; effective: ModelSettings | null }
+type CanvasTarget = { projectId: string; canvasId: string }
+type DispatchTarget = CanvasTarget & { runId: string; dispatchId: string }
+type RunAcknowledgement = DispatchTarget & { acknowledged: true }
 export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas' | 'setChatModelSettings'> & {
+  launchRun(target: CanvasTarget, mode: RunMode, connectionId: string, requestId: string):
+    Promise<RunAcknowledgement & { mode: RunMode; replayed: boolean }>
+  stopRun(target: DispatchTarget): Promise<RunAcknowledgement>
   getModelSettings(target: ModelSettingsTarget): Promise<ModelSelection>
   setModelSettings(target: ModelSettingsTarget, settings?: ModelSettings): Promise<ModelSelection>
   openProject(folder: string, includeProject?: ProjectAccess): Promise<{ project: Project; canvas: CanvasDoc }>
@@ -335,10 +344,10 @@ export function createApplication({
     const { canvasId, dispatchId, status, buildDecisions } = run
     send('build-decisions', first ? run : { canvasId, dispatchId, status, buildDecisions })
   }
-  async function run(origin: symbol, ...[graph, id, requestedMode]: Parameters<Graphit['run']>) {
+  function startRun(origin: symbol, graph: Graph, id: string, requestedMode: RunMode, requestKey?: string) {
     const canvas = store.canvas(id)
-    const { id: canvasId, projectId } = canvas
-    if (runs.has(canvasId)) throw new Error('This canvas is already running.')
+    const { id: canvasId } = canvas
+    if (runs.has(canvasId)) throw new RunReadinessError('This canvas is already running.')
     const mode = runMode(requestedMode)
     checkGraph(graph)
     // The editor saves its current draft on Run. External edits are explicit:
@@ -348,11 +357,26 @@ export function createApplication({
     } else {
       store.edit(canvasId, graph)
     }
-    const { plan } = store.dispatch(canvasId, mode)
-    const { dispatchId, folder, graph: runGraphSnapshot, agentNodeSettings } = canvas.run!
-    const controller = new AbortController()
-    const run: ActiveRun = { controller, dispatchId, stopping: false }
+    // Match the editor's Resume choice. Dispatch then rechecks linked inputs
+    // and can discard any checkpoints that are no longer safe to reuse.
+    if (mode === 'resume' && !hasPending(graph) &&
+      !canResume(runOrder(graph), new Map(canvas.progress.map(event => [event.nodeId, event])))) {
+      throw new RunReadinessError('Nothing to resume. Start a new run instead.')
+    }
+    const { plan } = store.dispatch(canvasId, mode, requestKey)
+    const { id: runId, dispatchId } = canvas.run!
+    const run: ActiveRun = { controller: new AbortController(), dispatchId, stopping: false }
     runs.set(canvasId, run)
+    if (origin === externalOrigin) desktopEvents.publish('run-started', canvas.run!, canvas.progress)
+    return { runId, dispatchId, completion: executeRun(origin, canvas, run, plan) }
+  }
+
+  async function executeRun(
+    origin: symbol, canvas: CanvasDoc, run: ActiveRun, plan: ReturnType<LibraryStore['dispatch']>['plan'],
+  ) {
+    const { id: canvasId, projectId } = canvas
+    const { mode, folder, graph: runGraphSnapshot, agentNodeSettings } = canvas.run!
+    const { controller, dispatchId } = run
     const active = () => !controller.signal.aborted && store.isActive(canvasId, dispatchId)
     const emit = (event: Progress, attempt?: UsageAttempt) => {
       if (!active()) return
@@ -382,8 +406,7 @@ export function createApplication({
         if (active()) store.resolveDecision(canvasId, dispatchId, id)
       }
     }
-    let failure: string | undefined
-    try {
+    async function execute() {
       const mentionContext = {
         projectId, canvasId, canvases: store.data.canvases,
         live: (nodeId: string, mentions: Mention[]) => liveTurn(projectId, { canvasId, nodeId }, mentions),
@@ -399,7 +422,11 @@ export function createApplication({
         },
         ...taskCheckout(projectId, folder, nodeId => nodeResultEdits(store.canvas(canvasId), nodeId)),
         atomicCheckpoints: true,
-      }).finally(() => settle(canvasId, run))
+      })
+    }
+    let failure: string | undefined
+    try {
+      await execute().finally(() => settle(canvasId, run))
       // The invoke reply can reach the originating renderer before the last event.
       return store.canvas(canvasId).run
     } catch (error) {
@@ -413,6 +440,72 @@ export function createApplication({
       notifyIdle()
     }
   }
+
+  function stop(origin: symbol, canvasId: string) {
+    const run = runs.get(store.canvas(canvasId).id)
+    if (!run) return
+    // Keep the user's intent if a failed write needs another try when the runner unwinds.
+    run.stopping = true
+    if (origin === externalOrigin) desktopEvents.publish('run-stopping', canvasId, run.dispatchId)
+    settle(canvasId, run)
+  }
+
+  function savedCanvas(input: CanvasTarget) {
+    const target = parseExternalTarget(input)
+    if (!('canvasId' in target) || 'nodeId' in target) throw new ExternalTargetError(targetUnavailable)
+    const canvas = store.data.canvases.find(doc => doc.id === target.canvasId && doc.projectId === target.projectId)
+    if (!canvas) throw new ExternalTargetError(targetUnavailable)
+    return canvas
+  }
+
+  function launchRun(target: CanvasTarget, mode: RunMode, connectionId: string, requestId: string) {
+    const canvas = savedCanvas(target)
+    if (typeof connectionId !== 'string' || !connectionId.trim() || typeof requestId !== 'string' || !requestId.trim()) {
+      throw new ExternalTargetError('Supply a nonblank requestId for this connection.')
+    }
+    if (mode !== 'run' && mode !== 'resume' &&
+      (typeof mode?.retry !== 'string' || !mode.retry.trim() || Object.keys(mode).length !== 1)) {
+      throw new ExternalTargetError('Choose Run, Resume or a node to retry.')
+    }
+    // Check and commit in one synchronous turn, before publishing any events.
+    // A late retry still names its original dispatch, even after a fresh run.
+    const key = createHash('sha256').update(JSON.stringify([connectionId, canvas.projectId, canvas.id, requestId])).digest('hex')
+    const previous = store.savedLaunch(canvas.id, key)
+    const reply = { ...target, mode, acknowledged: true as const }
+    if (previous) {
+      if (!isDeepStrictEqual(previous.mode, mode)) {
+        throw new ExternalTargetError('This requestId was used for another operation or node. Use a new requestId.')
+      }
+      return { ...reply, runId: previous.runId, dispatchId: previous.dispatchId, replayed: true }
+    }
+    try {
+      const { runId, dispatchId, completion } = startRun(externalOrigin, canvas.graph, canvas.id, mode, key)
+      // The worker owns its checkpoints and publishes run-ended on failure.
+      // Only callers waiting for completion receive a rejected promise.
+      void completion.catch(() => {})
+      return { ...reply, runId, dispatchId, replayed: false }
+    } catch (error) {
+      if (error instanceof RunReadinessError) throw new ExternalTargetError(error.publicMessage)
+      throw error
+    }
+  }
+
+  function stopRun({ runId, dispatchId, ...target }: DispatchTarget): RunAcknowledgement {
+    const canvas = savedCanvas(target)
+    const { run } = canvas
+    if (!run || run.id !== runId || run.dispatchId !== dispatchId ||
+      run.canvasId !== canvas.id || run.projectId !== canvas.projectId) {
+      throw new ExternalTargetError('Stale run or dispatch ID. Check the latest dispatch for this canvas.')
+    }
+    if (run.status !== 'stopped') {
+      if (run.status !== 'running' || runs.get(canvas.id)?.dispatchId !== dispatchId) {
+        throw new ExternalTargetError('This dispatch is no longer running.')
+      }
+      stop(externalOrigin, canvas.id)
+    }
+    return { ...target, runId, dispatchId, acknowledged: true }
+  }
+
   function settle(canvasId: string, { controller, dispatchId, stopping }: ActiveRun) {
     try {
       const canvas = store.canvas(canvasId)
@@ -778,7 +871,7 @@ export function createApplication({
     return getModelSettings(target)
   }
 
-  const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'run' | 'setChatModelSettings'> = {
+  const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'run' | 'stop' | 'setChatModelSettings'> = {
     load: command(load),
     ...projectCommands(),
     ...settingsCommands(),
@@ -819,14 +912,6 @@ export function createApplication({
     interact: command(id => store.interact(id)),
     setCanvasGroups: command((id, groups) => store.setCanvasGroups(id, groups)),
     save: command(save),
-    stop: command(id => {
-      const canvas = store.canvas(id)
-      const run = runs.get(canvas.id)
-      if (!run) return
-      // Keep the user's intent if a failed write needs another try when the runner unwinds.
-      run.stopping = true
-      settle(canvas.id, run)
-    }),
     listProviders: command(() => providers.list()),
     codexStatus: command(() => codexStatus()),
     listModels: command((projectId, provider) => {
@@ -939,7 +1024,8 @@ export function createApplication({
     setChatModelSettings: command((chatId, projectId, settings) => setChatModel(openModelChat(chatId, projectId), settings)),
     snapshot: () => snapshot(load()),
     subscribe: desktopEvents.subscribe,
-    run: command((...args) => run(desktopOrigin, ...args)),
+    run: command((graph, id, mode) => startRun(desktopOrigin, graph, id, mode).completion),
+    stop: command(id => stop(desktopOrigin, id)),
     answerPrompt: command((...args) => promptReply(prompts.answer(...args))),
     mcpServerStatus: command(() => mcp.status()),
     createMcpKey: command(projectIds => mcp.create(projectIds, store.data.projects)),
@@ -997,7 +1083,10 @@ export function createApplication({
     // Inspection never runs a desktop reconnect or inactivity sweep.
     snapshot: () => snapshot(library().data),
     subscribe: externalEvents.subscribe,
-    run: command((...args) => run(externalOrigin, ...args)),
+    run: command((graph, id, mode) => startRun(externalOrigin, graph, id, mode).completion),
+    stop: command(id => stop(externalOrigin, id)),
+    launchRun: command(launchRun),
+    stopRun: command(stopRun),
     answerQuestion: command((...args) => promptReply(prompts.answerQuestion(...args))),
   }
   function startMcpServer() {

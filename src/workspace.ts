@@ -54,6 +54,22 @@ function settledProgress(event: Progress, previous?: NodeProgress): NodeProgress
   return { ...event, composer: previous.composer, pendingSteerId: previous.pendingSteerId }
 }
 
+function checkpointGraph(doc: Document, saved: Graph) {
+  if (!doc.activityScope?.dispatchId || !doc.run) return saved
+  // An external run used the saved graph, which can differ from the editor's draft.
+  // Only additions are published with progress. Keep their assigned IDs for later edits.
+  const original = new Set(doc.run.graph.nodes.map(node => node.id))
+  const current = new Set(doc.graph.nodes.map(node => node.id))
+  const additions = saved.nodes.filter(node => node.additionOf && current.has(node.additionOf)
+    && !original.has(node.id) && !current.has(node.id))
+  if (!additions.length) return doc.graph
+  const ids = new Set(additions.map(node => node.id))
+  return {
+    ...doc.graph, nodes: [...doc.graph.nodes, ...additions],
+    edges: [...doc.graph.edges, ...saved.edges.filter(edge => ids.has(edge.target))],
+  }
+}
+
 function openDocument(canvas: CanvasDoc, live?: DesktopSession['live']): Document {
   const run = live?.runs.find(run => run.canvasId === canvas.id)
   const progress = run ? canvas.progress.map(event => {
@@ -161,7 +177,7 @@ export function useWorkspace(initial: DesktopSession) {
   const currentPrompts = useRef(prompts)
   const [error, warn] = useState('')
   const { tabs, activeId } = navigation
-  // Reattached runs finish by dispatch ID. Locally started runs own their invoke promise.
+  // External and reattached runs finish by dispatch ID. Local runs own their invoke promise.
   const active = useRef(new Map<string, { dispatchId?: string; stopping: boolean }>(
     initial.live?.runs.map(({ canvasId, dispatchId, stopping }) => [canvasId, { dispatchId, stopping }]),
   ))
@@ -386,6 +402,32 @@ export function useWorkspace(initial: DesktopSession) {
     })
   }), [update])
 
+  function clearRunPrompts(id: string) {
+    // A previous run can finish before the final prompt withdrawal reaches this window.
+    if (currentPrompts.current.some(p => p.canvasId === id)) {
+      publishPrompts(currentPrompts.current.filter(p => p.canvasId !== id))
+    }
+  }
+
+  useEffect(() => window.graphit.onRunStarted?.((run, progress) => {
+    const { canvasId, dispatchId } = run
+    if (active.current.get(canvasId)?.dispatchId === dispatchId) return
+    active.current.set(canvasId, { dispatchId, stopping: false })
+    clearRunPrompts(canvasId)
+    // Keep the editor's graph, selection and history. The scheduler chose the retained checkpoints.
+    update(canvasId, doc => ({
+      ...doc, run, progress, busy: true, stopping: false, showActivity: !doc.selection,
+      activityScope: { start: doc.activity.length, dispatchId },
+    }))
+  }), [update])
+
+  useEffect(() => window.graphit.onRunStopping?.((id, dispatchId) => {
+    const owner = active.current.get(id)
+    if (!owner || owner.stopping || (owner.dispatchId && owner.dispatchId !== dispatchId)) return
+    owner.stopping = true
+    update(id, doc => ({ ...doc, stopping: true }))
+  }), [update])
+
   useEffect(() => window.graphit.onRunEnded?.((id, dispatchId, error, saved) => {
     if (active.current.get(id)?.dispatchId !== dispatchId) return
     active.current.delete(id)
@@ -409,7 +451,7 @@ export function useWorkspace(initial: DesktopSession) {
     })
   }), [update])
 
-  useEffect(() => window.graphit.onProgress((event, id, graph) => {
+  useEffect(() => window.graphit.onProgress((event, id, saved) => {
     update(id, doc => {
       if (!doc.busy && (event.status === 'running' ||
         doc.run?.nodes?.some(node => node.nodeId === event.nodeId && node.status === 'stale'))) return doc
@@ -426,7 +468,8 @@ export function useWorkspace(initial: DesktopSession) {
         }
       }
       const progress = [...doc.progress.filter(p => p.nodeId !== event.nodeId), result]
-      if (!graph) return { ...doc, progress }
+      const graph = saved && checkpointGraph(doc, saved)
+      if (!graph || graph === doc.graph) return { ...doc, progress }
       return { ...doc, graph, progress, past: [...doc.past, doc.graph], future: [] }
     })
   }), [update])
@@ -508,11 +551,9 @@ export function useWorkspace(initial: DesktopSession) {
   async function run(doc: Document, mode: RunMode) {
     if (doc.busy || doc.reviewing || hasPending(doc.graph) || active.current.has(doc.id)) return
     const { id } = doc
-    active.current.set(id, { stopping: false })
-    // A previous run can finish before the final prompt withdrawal reaches this window.
-    if (currentPrompts.current.some(p => p.canvasId === id)) {
-      publishPrompts(currentPrompts.current.filter(p => p.canvasId !== id))
-    }
+    const owner = { stopping: false }
+    active.current.set(id, owner)
+    clearRunPrompts(id)
     let retained: Progress[] | undefined
     try {
       const progress = prepareRun(doc.graph, doc.progress, mode, doc.run).retained
@@ -523,12 +564,16 @@ export function useWorkspace(initial: DesktopSession) {
       }))
       warn('')
       const saved = await window.graphit.run(doc.graph, id, mode)
+      // Another client may already own this canvas by the time the IPC reply arrives.
+      if (active.current.get(id) !== owner) return
       update(id, prev => finishRun(saved ? { ...prev, run: saved } : prev, doc.graph))
     } catch (e) {
+      if (active.current.get(id) !== owner) return
       // A rejected run can already have committed results. The invoke reply can
       // even arrive before progress, so also check for new saved attempts.
       const saved = retained && await window.graphit.load()
         .then(library => library.canvases.find(canvas => canvas.id === id)).catch(() => undefined)
+      if (active.current.get(id) !== owner) return
       const known = new Set(doc.usageAttempts?.map(attempt => attempt.attemptId))
       const newAttempt = saved?.run && saved.run.dispatchId !== doc.run?.dispatchId &&
         (saved.run.buildDecisions || saved.usageAttempts?.some(attempt => !known.has(attempt.attemptId)))
@@ -550,7 +595,7 @@ export function useWorkspace(initial: DesktopSession) {
       })
       warn(message(e))
     } finally {
-      active.current.delete(id)
+      if (active.current.get(id) === owner) active.current.delete(id)
     }
   }
 

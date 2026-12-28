@@ -8,7 +8,7 @@ import {
 } from './external-targets'
 import type { GraphEdit } from './graph-edits'
 import type { NodeInputPatch } from './node-inputs'
-import { cyberAccessPrograms } from './shared'
+import { cyberAccessPrograms, type RunMode } from './shared'
 
 const invalidArguments = 'Use only the arguments shown in tools/list.'
 const id = z.string().regex(/\S/, 'Use a non-blank ID from graphit_list_targets.')
@@ -18,6 +18,9 @@ const nodeFields = { title: z.string().optional(), instruction: z.string().optio
 const coordinates = { x: z.number(), y: z.number() }
 const edge = { source: id, target: id }
 const nonblank = z.string().regex(/\S/)
+const launchIds = { ...canvasIds, requestId: nonblank }
+const launchHelp = 'Acknowledges launch with runId and dispatchId without waiting for completion. ' +
+  'Reuse requestId to recover the same acknowledgement. Choose a new ID for new work.'
 const needFields = { producerIds: z.array(nonblank).nonempty(), reason: nonblank }
 const needs = z.array(z.union([
   z.strictObject({ kind: z.literal('source'), ...needFields }, { error: invalidArguments }),
@@ -66,6 +69,7 @@ export type ExternalConnection = {
 // Create a separate server for each connection. Neither MCP client metadata nor tool inputs establish its identity.
 export function createExternalMcpServer(
   application: Pick<ExternalApplication, 'snapshot' | 'projectRules' | 'openProject' | 'newCanvas' | 'renameCanvas' | 'setCanvasCompleted'
+    | 'launchRun' | 'stopRun'
     | SettingsOperations
     | 'editGraph' | 'getNodeInputs' | 'setNodeInputs' | 'proposeCanvas' | 'reviewCanvas'>,
   { connectionId, authorize }: ExternalConnection,
@@ -261,6 +265,34 @@ export function createExternalMcpServer(
       select(projectId, includeProject).canvas(canvasId)
       await application.setCanvasCompleted(canvasId, completed)
       return { canvas: select(projectId, includeProject).canvas(canvasId) }
+    })
+
+  async function launch(
+    { projectId, canvasId, requestId }: { projectId: string; canvasId: string; requestId: string },
+    mode: RunMode, includeProject: IncludeProject,
+  ) {
+    select(projectId, includeProject).canvas(canvasId)
+    const result = await application.launchRun({ projectId, canvasId }, mode, connectionId, requestId)
+    if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
+    return result
+  }
+
+  tool('graphit_start_run', 'write', 'Start a fresh run of the saved canvas. ' + launchHelp, launchIds,
+    (input, scope) => launch(input, 'run', scope))
+
+  tool('graphit_resume_run', 'write', 'Resume unfinished work from saved checkpoints. ' + launchHelp, launchIds,
+    (input, scope) => launch(input, 'resume', scope))
+
+  tool('graphit_retry_node', 'write', 'Retry only the selected node after its parents have completed. ' + launchHelp,
+    { ...launchIds, nodeId: id }, (input, scope) => launch(input, { retry: input.nodeId }, scope))
+
+  tool('graphit_stop_run', 'write', 'Request a stop for the exact runId and dispatchId returned on launch.',
+    { ...canvasIds, runId: nonblank, dispatchId: nonblank },
+    async (target, includeProject) => {
+      select(target.projectId, includeProject).canvas(target.canvasId)
+      const result = await application.stopRun(target)
+      if (!includeProject(target.projectId)) throw new ExternalTargetError(targetUnavailable)
+      return result
     })
 
   tool('graphit_get_node', 'read', 'Read the saved node, including any pending or rejected review state.',

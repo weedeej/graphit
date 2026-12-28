@@ -17,7 +17,7 @@ import { editGraph, RequiredProducerError } from './graph-edits'
 import { CanvasModelSettingsButton } from './model-settings'
 import { Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
-import { retryAfterModelChange, runOrder, startNodeId } from './plan'
+import { canResume, retryAfterModelChange, runOrder, startNodeId } from './plan'
 import { SelectionSteering } from './selection-steering'
 import {
   canvasName, example, hasPending, projectName, type Graph, type Progress, type Project, type RunMode, type Step,
@@ -110,7 +110,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const liveActivity = useMemo(() => cardActivity({ activity, activityScope, progress, usageAttempts, run: doc.run }),
     [activity, activityScope, progress, usageAttempts, doc.run])
   const completed = order.filter(node => results.get(node.id)?.status === 'completed').length
-  const resumable = !!progress.length && completed < order.length
+  const resumable = canResume(order, results)
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
   const waiting = (nodeId: string) => prompts.some(request => request.nodeId === nodeId)
   const questions = (nodeId: string, view: 'card' | 'inspector' = 'card') => {

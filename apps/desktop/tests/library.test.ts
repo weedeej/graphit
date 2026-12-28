@@ -7,7 +7,7 @@ import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
 import { chooseCanvasModel, chooseModel, resolveModelSettings } from '../src/model-preferences'
 import { example, seedExample } from './example.mjs'
-import { assertUnavailableCanvas } from './unavailable-canvas'
+import { assertUnavailableCanvas, damageCanvas, readCanvasFiles } from './unavailable-canvas'
 
 function emptyProfile(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-checkpoints-')))
@@ -225,51 +225,68 @@ test('open tabs survive restart and closed canvases keep their project and run f
 })
 
 test('a damaged active canvas survives healthy edits and index changes and reopens after repair', t => {
+  checkDamagedCanvas(t, 'active')
+})
+
+test('a damaged inactive canvas preserves the active tab and its results across edits and repair', t => {
+  checkDamagedCanvas(t, 'inactive')
+})
+
+function checkDamagedCanvas(t: TestContext, state: 'active' | 'inactive') {
   const { profile, open, b } = setup(t)
   const store = open()
   const healthy = store.canvas(store.data.activeId)
   store.begin(healthy.id, 'run')
   store.activity(healthy.id, { nodeId: 'files', id: 'message', kind: 'commentary', text: 'Inspecting files' })
-  store.checkpoint(healthy.id, { nodeId: 'files', status: 'completed', output: 'README.md' })
+  const result = { nodeId: 'files', status: 'completed' as const, output: 'README.md' }
+  store.checkpoint(healthy.id, result)
   store.interrupt(healthy.id)
   const damaged = store.newCanvas(healthy.projectId)
   store.edit(damaged.id, { ...example, title: 'Before damage' })
-  const other = store.openProject(b).canvas
-  store.setTabs([other.id, damaged.id, healthy.id], damaged.id)
+  const other = store.newCanvas(store.openProject(b).project.id)
+  store.edit(other.id, { ...example, title: 'Unrelated project' })
+  const otherFiles = readCanvasFiles(profile, other.id)
+  const notes = join(b, 'notes.txt')
+  writeFileSync(notes, 'Unrelated work')
+  function assertOtherProjectUnchanged(current: LibraryStore) {
+    assert.deepEqual(current.data.projects, store.data.projects)
+    assert.deepEqual(current.canvas(other.id), other)
+    assert.deepEqual(readCanvasFiles(profile, other.id), otherFiles)
+    assert.equal(readFileSync(notes, 'utf8'), 'Unrelated work')
+  }
 
-  const folder = join(profile, 'canvases', damaged.id)
-  const path = join(folder, 'canvas.json')
-  const original = readFileSync(path)
-  const versions = join(folder, 'versions')
-  const snapshots = () => readdirSync(versions).map(name => [name, readFileSync(join(versions, name))])
-  const before = snapshots()
-  assert.ok(before.length)
-  const partial = original.subarray(0, -1)
-  writeFileSync(path, partial)
-
+  if (state === 'active') store.setTabs([other.id, damaged.id, healthy.id], damaged.id)
+  else store.setTabs([healthy.id, damaged.id, other.id], healthy.id)
+  const damage = damageCanvas(profile, damaged.id)
   const restored = assertUnavailableCanvas(profile, damaged.id)
-  assert.deepEqual(restored.data.projects, store.data.projects)
-  assert.deepEqual(restored.data.tabs, [other.id, healthy.id])
+  assertOtherProjectUnchanged(restored)
+  assert.deepEqual(restored.data.tabs, store.data.tabs.filter(id => id !== damaged.id))
   assert.equal(restored.data.activeId, healthy.id)
   assert.deepEqual(restored.canvas(healthy.id), healthy)
-  assert.deepEqual(restored.canvas(other.id), other)
   assert.throws(() => restored.edit(damaged.id, example))
   assert.throws(() => restored.setTabs([damaged.id], damaged.id))
+  damage.assertPreserved()
+
   const edited = { ...healthy.graph, title: 'After restart' }
   restored.edit(healthy.id, edited)
   restored.setTabs([healthy.id, other.id], other.id)
   const reopened = assertUnavailableCanvas(profile, damaged.id)
+  assertOtherProjectUnchanged(reopened)
   assert.deepEqual(reopened.data.tabs, [healthy.id, other.id])
   assert.equal(reopened.data.activeId, other.id)
   assert.deepEqual(reopened.canvas(healthy.id).graph, edited)
   assert.deepEqual(reopened.canvas(healthy.id).activity, healthy.activity)
+  assert.deepEqual(reopened.canvas(healthy.id).progress, [result])
   assert.deepEqual(reopened.begin(healthy.id, 'resume'), healthy.progress)
-  assert.deepEqual(readFileSync(path), partial)
-  assert.deepEqual(snapshots(), before)
+  damage.assertPreserved()
 
-  writeFileSync(path, original)
-  assert.deepEqual(open().canvas(damaged.id), damaged)
-})
+  damage.restore()
+  const repaired = open()
+  assert.deepEqual(repaired.canvas(damaged.id), damaged)
+  assert.deepEqual(repaired.canvas(healthy.id).graph, edited)
+  assert.deepEqual(repaired.canvas(healthy.id).progress, [result])
+  assertOtherProjectUnchanged(repaired)
+}
 
 test('a project with a missing canvas can add a new one without replacing the missing file', t => {
   const { profile, open } = setup(t)

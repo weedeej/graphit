@@ -9,6 +9,7 @@ import { chooseCanvasModel, resolveModelSettings } from '../src/model-preference
 import { prepareRun } from '../src/plan'
 import type { CanvasDoc, ModelSettings, Progress } from '../src/shared'
 import { example, seedExample } from './example.mjs'
+import { assertUnavailableCanvas, damageCanvas } from './unavailable-canvas'
 
 function setup(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-recovery-')))
@@ -18,7 +19,7 @@ function setup(t: TestContext) {
   const store = open()
   const id = store.data.activeId
   const save = (doc: CanvasDoc) => writeFileSync(join(profile, 'canvases', id, 'canvas.json'), JSON.stringify(doc))
-  return { store, id, open, save }
+  return { store, id, open, save, profile }
 }
 
 function completed(nodeId: string): Progress {
@@ -469,4 +470,44 @@ test('recovery drops a changed or missing input and its join while retaining the
     assert.deepEqual(restored.canvas(id).progress, [completed('files'), completed('structure')])
     assert.equal(restored.canvas(id).run?.nodes.find(n => n.nodeId === 'overview')?.status, 'waiting')
   }
+})
+
+test('a linked canvas keeps independent results across edits and resume while its source is unavailable and after repair', t => {
+  const { store, id, open, profile } = setup(t)
+  const source = store.newCanvas(store.canvas(id).projectId)
+  store.edit(source.id, { ...structuredClone(example), title: 'Source' })
+  store.begin(source.id, 'run')
+  store.checkpoint(source.id, { ...completed('files'), output: 'Source inventory' })
+  store.interrupt(source.id)
+
+  const graph = structuredClone(example)
+  graph.nodes[1].context = { references: [{ id: source.id, nodeId: 'files' }] }
+  store.edit(id, graph)
+  store.begin(id, 'run')
+  const results = graph.nodes.map(node => completed(node.id))
+  for (const result of results) store.checkpoint(id, result)
+  store.interrupt(id)
+  assert.deepEqual(open().canvas(id).progress, results)
+
+  const damage = damageCanvas(profile, source.id)
+  const restored = assertUnavailableCanvas(profile, source.id)
+  const retained = [completed('files'), completed('structure')]
+  assert.deepEqual(restored.canvas(id).progress, retained)
+  const edited = { ...graph, title: 'Edited while source unavailable' }
+  restored.edit(id, edited)
+
+  function checkResume(reopened: LibraryStore) {
+    assert.deepEqual(reopened.canvas(id).graph, edited)
+    assert.deepEqual(reopened.canvas(id).progress, retained)
+    const { plan } = reopened.dispatch(id, 'resume')
+    assert.deepEqual(plan.retained, retained)
+    assert.deepEqual(plan.outputs, new Map(retained.map(event => [event.nodeId, event.output])))
+    assert.deepEqual(plan.pending.map(node => node.id), ['docs', 'overview'])
+  }
+  checkResume(assertUnavailableCanvas(profile, source.id))
+  damage.assertPreserved()
+  damage.restore()
+  const repaired = open()
+  assert.deepEqual(repaired.canvas(source.id), source)
+  checkResume(repaired)
 })

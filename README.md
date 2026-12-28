@@ -10,6 +10,8 @@ Switch canvases by clicking a tab or a canvas in the sidebar. Closing a tab leav
 
 Type `@` in a node title, its instructions or Quick Chat and select a canvas. The agent can check live progress on that canvas and steer its running nodes. In Quick Chat, select the canvas in each message that needs this access.
 
+To [connect an external MCP client](docs/external-mcp.md), open **Settings → MCP Server** for the server URL and create a key under **Authorization Keys**.
+
 Click the gear beside **Add node** in the canvas toolbar to choose a **Provider** and **Model**. When you switch back to a model, Graphit restores the supported **Reasoning**, **Speed mode** and **Cyber access** options you last used with that provider and model in this project.
 
 Each canvas keeps its own selection. New canvases reuse your last canvas choice, even across projects, if the provider matches and the model and options are available. Otherwise Graphit tries the destination project's last canvas choice, then its Codex configuration. **Reset** in the toolbar restores the project’s Codex configuration for this canvas and clears the remembered choice for new canvases.

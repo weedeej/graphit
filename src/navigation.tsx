@@ -23,17 +23,12 @@ import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
 import { BranchResultButton } from './result-branch'
 import { useChatSteeringTarget } from './selection-steering'
-import { canvasName, hasPending, type Project } from './shared'
+import { canvasName, hasPending, projectName, type Project } from './shared'
 import { sidebarProgress } from './sidebar-progress'
 import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
 import './sidebar.css'
 import './quick-chat.css'
-
-export function projectName({ folder, experiment }: Project, canvasTitle?: string) {
-  if (experiment && experiment.checkout.branch !== canvasTitle) return experiment.checkout.branch
-  return folder.split(/[\\/]/).pop() || folder || 'Choose folder'
-}
 
 function CanvasIcon({ doc, waiting, completed }: { doc: Document; waiting: boolean; completed?: boolean }) {
   if (waiting) return <Status waiting />
@@ -64,7 +59,7 @@ function useSettings({ activeId, documents, projects, autoCompleteDays, setAutoC
     setTarget({ projectId: documents.find(doc => doc.id === activeId)?.projectId })
   }
   const dialog = target && <ProviderSettings close={() => setTarget(undefined)}
-    project={projects.find(project => project.id === target.projectId)}
+    projects={projects} project={projects.find(project => project.id === target.projectId)}
     setModelPreference={setModelPreference} forgetProviderPreferences={forgetProviderPreferences}
     autoCompleteDays={autoCompleteDays} setAutoCompleteDays={setAutoCompleteDays} />
   return { openSettings, dialog }

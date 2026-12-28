@@ -64,6 +64,9 @@ const graphit: Graphit = {
   listProviders: () => invoke('list-providers'),
   saveProvider: input => invoke('save-provider', input),
   deleteProvider: id => invoke('delete-provider', id),
+  mcpServerStatus: () => invoke('mcp-server-status'),
+  createMcpKey: projectIds => invoke('create-mcp-key', projectIds),
+  revokeMcpKey: id => invoke('revoke-mcp-key', id),
   async sendChat(...args) {
     const turnId = crypto.randomUUID()
     const channel = 'chat-finished-' + turnId

@@ -82,6 +82,7 @@ function startDesktop() {
   })
   const commands = application.desktop
   commands.subscribe(send)
+  void application.startMcpServer()
 
   function quitIfIdle() {
     if (!quitting && !window && application.isIdle()) app.quit()
@@ -195,6 +196,9 @@ function startDesktop() {
   handle('list-providers', commands.listProviders)
   handle('save-provider', commands.saveProvider)
   handle('delete-provider', commands.deleteProvider)
+  handle('mcp-server-status', commands.mcpServerStatus)
+  handle('create-mcp-key', commands.createMcpKey)
+  handle('revoke-mcp-key', commands.revokeMcpKey)
   handle('codex-status', commands.codexStatus)
   handle('list-models', commands.listModels)
   handle('compare-experiments', commands.compareExperiments)

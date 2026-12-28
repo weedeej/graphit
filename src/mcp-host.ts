@@ -1,0 +1,193 @@
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { BlockList } from 'node:net'
+import { networkInterfaces } from 'node:os'
+import { join } from 'node:path'
+import { toNodeHandler, type NodeMcpRequestHandler } from '@modelcontextprotocol/node'
+import { createMcpHandler, type McpHttpHandler } from '@modelcontextprotocol/server'
+import { z } from 'zod'
+import type { ExternalApplication } from './application'
+import { createExternalMcpServer } from './external-mcp'
+import { saveJson } from './graph-store'
+import type { McpAuthorizationKey, McpServerStatus, Project } from './shared'
+
+const scope = z.union([z.literal('all'), z.array(z.string().regex(/\S/)).nonempty()])
+const configuration = z.strictObject({
+  port: z.int().positive().max(65535),
+  keys: z.array(z.strictObject({ id: z.uuid(), projectIds: scope, digest: z.hash('sha256') })),
+})
+type Configuration = z.infer<typeof configuration>
+
+function loadConfiguration(path: string): Configuration {
+  try {
+    const config = configuration.parse(JSON.parse(readFileSync(path, 'utf8')))
+    if (new Set(config.keys.map(key => key.id)).size !== config.keys.length) throw new Error()
+    return config
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { port: 0, keys: [] }
+    throw new Error('Could not read MCP server settings. Check ' + path + ' and restart Graphit.')
+  }
+}
+
+function digest(token: string) {
+  return createHash('sha256').update(token).digest()
+}
+
+function addresses() {
+  return Object.values(networkInterfaces()).flatMap(entries =>
+    entries?.filter(entry => entry.family === 'IPv4' && !entry.internal && entry.cidr) ?? [])
+}
+
+// Serve loopback and directly connected IPv4 networks. Never trust forwarded
+// addresses or use a caller-supplied host to construct a discovery URL.
+function localRequest({ headers, headersDistinct, socket }: IncomingMessage) {
+  const { localAddress, localPort, remoteAddress } = socket
+  if (!remoteAddress || !localAddress || headersDistinct.host?.length !== 1) return false
+  if (headers.host !== localAddress + ':' + localPort &&
+    !(localAddress === '127.0.0.1' && headers.host === 'localhost:' + localPort)) return false
+  if (headers.origin !== undefined && headers.origin !== 'http://' + headers.host) return false
+  if (localAddress === '127.0.0.1') return remoteAddress === localAddress
+  const address = addresses().find(item => item.address === localAddress)
+  if (!address?.cidr) return false
+  const network = new BlockList()
+  network.addSubnet(localAddress, Number(address.cidr.split('/')[1]))
+  return network.check(remoteAddress)
+}
+
+function reject(response: ServerResponse, status: number, message: string) {
+  response.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' }).end(message)
+}
+
+// One host per locked desktop profile. A key identifies one client across
+// stateless HTTP exchanges. Every request still has to present its secret.
+export class McpHost {
+  private readonly path: string
+  private config?: Configuration
+  private readonly http = createServer()
+  private readonly lifetime = new AbortController()
+  private handler?: McpHttpHandler
+  private startup?: Promise<void>
+  private error?: string
+
+  constructor(profile: string) {
+    this.path = join(profile, 'mcp-server.json')
+  }
+
+  start(application: ExternalApplication) {
+    return this.startup ??= this.listen(application).catch(error => {
+      this.error = 'Could not start MCP server. ' + error.message
+      this.close()
+    })
+  }
+
+  private async listen(application: ExternalApplication) {
+    this.config = loadConfiguration(this.path)
+    this.handler = createMcpHandler(({ authInfo }) => {
+      if (!authInfo) throw new Error('Missing MCP authorization.')
+      return createExternalMcpServer(application, {
+        connectionId: authInfo.clientId,
+        authorize: ({ connectionId, tool, projectId }) => {
+          if (tool !== 'graphit_list_targets' && tool !== 'graphit_resolve_target') return false
+          const key = this.config?.keys.find(item => item.id === connectionId)
+          return !!key && (projectId === undefined || key.projectIds === 'all' || key.projectIds.includes(projectId))
+        },
+      })
+    })
+    const serve = toNodeHandler(this.handler)
+    this.http.on('request', (request, response) => {
+      void this.handle(serve, request, response).catch(() => {
+        if (response.headersSent) response.destroy()
+        else reject(response, 503, 'MCP server unavailable. Check the network and retry.')
+      })
+    })
+    const { signal } = this.lifetime
+    const bind = (port: number) => {
+      signal.throwIfAborted()
+      this.http.listen(port, '0.0.0.0')
+      return once(this.http, 'listening', { signal })
+    }
+    // Keep configured clients working across restarts when the port is free.
+    try {
+      await bind(this.config.port)
+    } catch (error) {
+      if (!this.config.port || !['EADDRINUSE', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+      await bind(0)
+    }
+    signal.throwIfAborted()
+    this.http.on('error', error => {
+      this.error = 'MCP server stopped. Restart Graphit. ' + error.message
+      this.close()
+    }).unref()
+    const address = this.http.address()
+    if (address && typeof address === 'object' && this.config.port !== address.port) {
+      this.save({ ...this.config, port: address.port })
+    }
+  }
+
+  private async handle(serve: NodeMcpRequestHandler, request: IncomingMessage, response: ServerResponse) {
+    response.setHeader('Cache-Control', 'no-store')
+    if (!localRequest(request)) return reject(response, 403, 'Use a local address from Settings > MCP Server.')
+    if (request.url !== '/mcp') return reject(response, 404, 'Use the /mcp endpoint.')
+    const auth = this.authenticate(request)
+    if (!auth) {
+      response.setHeader('WWW-Authenticate', 'Bearer realm="Graphit"')
+      return reject(response, 401, 'Send a bearer key from Settings > MCP Server > Authorization Keys.')
+    }
+    await serve(Object.assign(request, { auth }), response)
+  }
+
+  private authenticate(request: IncomingMessage) {
+    if (request.headersDistinct.authorization?.length !== 1) return
+    const token = /^Bearer +(\S+)$/i.exec(request.headers.authorization ?? '')?.[1]
+    if (!token) return
+    const presented = digest(token)
+    const key = this.config?.keys.find(item => timingSafeEqual(Buffer.from(item.digest, 'hex'), presented))
+    if (key) return { clientId: key.id, token, scopes: [] }
+  }
+
+  private save(config: Configuration) {
+    saveJson(this.path, config)
+    this.config = config
+  }
+
+  async status(): Promise<McpServerStatus> {
+    await this.startup
+    const keys = this.config?.keys.map(({ id, projectIds }) => ({ id, projectIds })) ?? []
+    if (!this.http.listening || !this.config) return { keys, urls: [], error: this.error ?? 'MCP server is offline.' }
+    const { port } = this.config
+    const hosts = ['127.0.0.1']
+    try {
+      for (const { address } of addresses()) hosts.push(address)
+    } catch {
+      // Loopback is still usable while the system cannot enumerate LAN interfaces.
+    }
+    return { keys, urls: hosts.map(host => 'http://' + host + ':' + port + '/mcp') }
+  }
+
+  create(projectIds: McpAuthorizationKey['projectIds'], projects: Project[]) {
+    if (!this.config || !this.http.listening) throw new Error(this.error ?? 'MCP server is offline.')
+    if (!scope.safeParse(projectIds).success || (projectIds !== 'all' &&
+      (new Set(projectIds).size !== projectIds.length || projectIds.some(id => !projects.some(item => item.id === id))))) {
+      throw new Error('Choose specific projects from the current library or select all projects.')
+    }
+    const key = { id: randomUUID(), projectIds }
+    const token = 'graphit_' + key.id + '.' + randomBytes(32).toString('base64url')
+    this.save({ ...this.config, keys: [{ ...key, digest: digest(token).toString('hex') }, ...this.config.keys] })
+    return { key, token }
+  }
+
+  revoke(id: string) {
+    if (!this.config?.keys.some(key => key.id === id)) throw new Error('Unknown MCP authorization key. Refresh Settings.')
+    this.save({ ...this.config, keys: this.config.keys.filter(key => key.id !== id) })
+  }
+
+  close() {
+    if (this.lifetime.signal.aborted) return
+    this.lifetime.abort()
+    this.http.close()
+    this.http.closeAllConnections()
+    void this.handler?.close()
+  }
+}

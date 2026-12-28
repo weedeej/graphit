@@ -26,9 +26,20 @@ export function isolatedHost() {
   const userData = join(root, 'profile'), sourceRoot = join(root, 'project')
   mkdirSync(userData)
   mkdirSync(sourceRoot)
-  const application = createApplication({ userData, sourceRoot, safeStorage: { isEncryptionAvailable: () => false } })
+  const open = () => createApplication({ userData, sourceRoot, safeStorage: { isEncryptionAvailable: () => false } })
+  let application = open()
   return {
-    root, desktop: application.desktop,
+    root, userData,
+    get desktop() { return application.desktop },
+    async startHttp() {
+      const current = application
+      await current.startMcpServer()
+      return current.desktop.mcpServerStatus()
+    },
+    restart() {
+      application.shutdown()
+      application = open()
+    },
     server: connection => createExternalMcpServer(application.external, connection),
     async close() {
       application.shutdown()

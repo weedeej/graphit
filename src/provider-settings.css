@@ -41,7 +41,7 @@
   font-weight: 620;
 }
 .settings-layout section:not([hidden]) { display: flex; flex-direction: column; }
-.settings-layout :is(form, .providers-list, .default-models) {
+.settings-layout :is(form, .providers-list, .default-models, .mcp-settings) {
   flex: 1;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -106,6 +106,32 @@
   padding-top: 8px;
 }
 .headers-title button { color: var(--accent); }
+.mcp-settings .headers-title { margin-block: 16px 8px; }
+.mcp-urls {
+  --url-row: 44px;
+  max-height: round(down, 50%, var(--url-row));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  margin: -4px;
+  padding-inline: 4px;
+}
+.mcp-value, .mcp-key { display: flex; align-items: center; gap: 8px; }
+.mcp-urls .mcp-value { min-height: var(--url-row); }
+.provider-settings .mcp-value textarea {
+  field-sizing: content;
+  resize: none;
+  min-width: 0;
+  margin: 0;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+.mcp-value button { color: var(--text); }
+.mcp-value .lucide-check { color: var(--green); }
+.mcp-key { min-height: 38px; border-bottom: 1px solid var(--line); }
+.mcp-key > svg, .mcp-key code { color: var(--soft); }
+.mcp-key code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-key span { flex: 2; padding-block: 8px; }
+#mcp-key-form label:first-of-type { border-bottom: 1px solid var(--line); padding-bottom: 14px; }
 .header-fields {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;

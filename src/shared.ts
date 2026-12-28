@@ -57,6 +57,8 @@ export function isManagedProvider(id: string) {
   return /^graphit_[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id)
 }
 export type CodexStatus = { installed: boolean; version?: string; signedIn?: boolean }
+export type McpAuthorizationKey = { id: string; projectIds: 'all' | string[] }
+export type McpServerStatus = { urls: string[]; error?: string; keys: McpAuthorizationKey[] }
 export type Provider = {
   id: string
   name: string
@@ -269,6 +271,11 @@ export function buildDecisionsFor(canvas: CanvasDoc, nodeId: string) {
   return canvas.run?.buildDecisions?.filter(d => d.childId === nodeId || d.need.producerIds.includes(nodeId)) ?? []
 }
 
+export function projectName({ folder, experiment }: Project, canvasTitle?: string) {
+  if (experiment && experiment.checkout.branch !== canvasTitle) return experiment.checkout.branch
+  return folder.split(/[\\/]/).pop() || folder || 'Choose folder'
+}
+
 export function canvasName(doc: CanvasDoc, docs: CanvasDoc[]) {
   if (doc.graph.title.trim()) return doc.graph.title.trim()
   const blank = docs.filter(other => other.projectId === doc.projectId && !other.graph.title.trim())
@@ -319,6 +326,9 @@ export interface Graphit {
   listProviders(): Promise<Provider[]>
   saveProvider(input: ProviderInput): Promise<Provider[]>
   deleteProvider(id: string): Promise<Provider[]>
+  mcpServerStatus(): Promise<McpServerStatus>
+  createMcpKey(projectIds: McpAuthorizationKey['projectIds']): Promise<{ key: McpAuthorizationKey; token: string }>
+  revokeMcpKey(id: string): Promise<void>
   sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[],
     context?: ContextLinks): Promise<string>
   openChat?(chatId: string, projectId: string): Promise<void>

@@ -20,6 +20,7 @@ import { checkGraph, validModelSettings } from './graph-store'
 import { minute } from './interaction-time'
 import { LibraryStore } from './library'
 import { LiveCanvases } from './live-canvases'
+import { McpHost } from './mcp-host'
 import { supportedModelSettings } from './model-preferences'
 import { activeMentions, linkedReferences, validContext } from './node-context'
 import { pinChoices, pinResult } from './pin-sources'
@@ -52,13 +53,14 @@ export type ApplicationEvent =
   | ['chat-ended', ...EventArgs<'onChatEnded'>]
 
 type Observer = (...event: ApplicationEvent) => void
-type UserOperations = Omit<Required<Graphit>, 'connect' | 'connected' | 'chooseWorkspace' | 'answerPrompt' | `on${string}`> & {
+type McpSettings = 'mcpServerStatus' | 'createMcpKey' | 'revokeMcpKey'
+type UserOperations = Omit<Required<Graphit>, 'connect' | 'connected' | 'chooseWorkspace' | 'answerPrompt' | McpSettings | `on${string}`> & {
   openProject(folder: string): Promise<{ project: Project; canvas: CanvasDoc }>
   snapshot(): DesktopSession
   subscribe(observer: Observer): () => void
 }
 
-export type DesktopApplication = UserOperations & Pick<Graphit, 'answerPrompt'>
+export type DesktopApplication = UserOperations & Pick<Graphit, 'answerPrompt' | McpSettings>
 
 // For the authorized external MCP adapter only. Neither surface is a worker
 // capability. No caller-supplied role, tool name or argument can change it.
@@ -164,6 +166,7 @@ export function createApplication({
 
   let store: LibraryStore
   const providers = new ProviderStore(userData, safeStorage)
+  const mcp = new McpHost(userData)
   const live = new LiveCanvases(() => store.data.canvases, logSteer, async (projectId, input) => {
     const canvas = await store.proposeCanvasWithSelection(projectId, input)
     send('canvas-proposed', canvas)
@@ -593,6 +596,7 @@ export function createApplication({
   function shutdown() {
     if (closed) return
     closed = true
+    mcp.close()
     clearInterval(completionTimer)
     desktopEvents.clear()
     externalEvents.clear()
@@ -804,6 +808,9 @@ export function createApplication({
     subscribe: desktopEvents.subscribe,
     run: command((...args) => run(desktopOrigin, ...args)),
     answerPrompt: command((...args) => promptReply(prompts.answer(...args))),
+    mcpServerStatus: command(() => mcp.status()),
+    createMcpKey: command(projectIds => mcp.create(projectIds, store.data.projects)),
+    revokeMcpKey: command(id => mcp.revoke(id)),
   }
   const external: ExternalApplication = {
     ...shared,
@@ -813,5 +820,9 @@ export function createApplication({
     run: command((...args) => run(externalOrigin, ...args)),
     answerQuestion: command((...args) => promptReply(prompts.answerQuestion(...args))),
   }
-  return { desktop, external, workspaceFolder, attachDesktop, detachDesktop, isIdle, shutdown }
+  function startMcpServer() {
+    if (closed) throw new Error('Graphit has shut down.')
+    return mcp.start(external)
+  }
+  return { desktop, external, startMcpServer, workspaceFolder, attachDesktop, detachDesktop, isIdle, shutdown }
 }

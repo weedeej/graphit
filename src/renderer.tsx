@@ -14,12 +14,12 @@ import { CanvasCompletionAction } from './canvas-menu'
 import { cardActivity } from './card-activity'
 import { CodexPromptForm, promptInput } from './codex-dialog'
 import { CanvasModelSettingsButton } from './model-settings'
-import { projectName, Sidebar, Tabs, useChats } from './navigation'
+import { Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { retryAfterModelChange, runOrder, startNodeId } from './plan'
 import { SelectionSteering } from './selection-steering'
 import {
-  canvasName, example, hasPending, type Graph, type Progress, type Project, type RunMode, type Step,
+  canvasName, example, hasPending, projectName, type Graph, type Progress, type Project, type RunMode, type Step,
 } from './shared'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
 

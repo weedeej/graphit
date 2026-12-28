@@ -35,6 +35,81 @@ async function settings(t, prepare) {
   return { page, button, dialog, field }
 }
 
+test('MCP Server copies the URL and new key, keeps project scope and revokes a selected key', async t => {
+  const { page, button, dialog, field } = await settings(t, page => page.addInitScript(() => {
+    const load = window.graphit.load
+    window.graphit.load = async () => {
+      const library = await load()
+      library.projects.push({ id: 'another', folder: 'C:\\Projects\\Another' }, { id: 'other', folder: 'C:\\Other\\Example' })
+      return library
+    }
+    let keys = []
+    window.graphit.mcpServerStatus = async () => ({ urls: ['http://192.168.1.20/mcp'], keys: structuredClone(keys) })
+    window.graphit.createMcpKey = async projectIds => {
+      const key = { id: 'key-' + keys.length, projectIds }
+      keys.push(key)
+      return { key, token: 'token-for-' + key.id }
+    }
+    window.graphit.revokeMcpKey = async id => { keys = keys.filter(key => key.id !== id) }
+    navigator.clipboard.writeText = async value => { window.copied = value }
+  }))
+  await page.setViewportSize({ width: 740, height: 480 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await button('MCP Server').click()
+  await dialog.getByRole('heading', { name: 'Authorization Keys' }).waitFor()
+  await button('Copy server URL').click()
+  assert.equal(await page.evaluate(() => window.copied), 'http://192.168.1.20/mcp')
+  const create = button('Create key')
+  await create.click()
+  assert.ok(await create.isDisabled())
+  await field('C:\\Projects\\Example').check()
+  await field('Another').check()
+  await create.click()
+  await button('Copy authorization key').click()
+  assert.equal(await page.evaluate(() => window.copied), 'token-for-key-0')
+  await button('Done').click()
+  assert.equal(await field('authorization key').count(), 0)
+  await dialog.getByText('C:\\Projects\\Example, Another').waitFor()
+
+  await create.click()
+  await field('All projects').check()
+  assert.ok(await field('C:\\Other\\Example').isDisabled())
+  await create.click()
+  await button('Done').click()
+  await button('Close settings').click()
+  await button('Settings').click()
+  await button('MCP Server').click()
+  await dialog.getByText('All projects').waitFor()
+  assert.equal(await field('authorization key').count(), 0)
+  assert.deepEqual(await page.evaluate(async () => (await window.graphit.mcpServerStatus()).keys), [
+    { id: 'key-0', projectIds: ['project', 'another'] }, { id: 'key-1', projectIds: 'all' },
+  ])
+  page.once('dialog', confirmation => confirmation.accept())
+  await button('Revoke key key-0').click()
+  await button('Revoke key key-0').waitFor({ state: 'detached' })
+  await button('Providers').click()
+  await button('MCP Server').click()
+  await button('Revoke key key-1').waitFor()
+  assert.equal(await button('Revoke key key-0').count(), 0)
+})
+
+test('MCP Server keeps revocation available on server errors and retains a key if revocation fails', async t => {
+  const { page, button, dialog } = await settings(t)
+  await page.evaluate(() => {
+    window.graphit.mcpServerStatus = async () => ({
+      error: 'Could not start MCP server', urls: [], keys: [{ id: 'example', projectIds: 'all' }],
+    })
+    window.graphit.revokeMcpKey = async () => { throw new Error('Could not revoke key') }
+  })
+  await button('MCP Server').click()
+  await dialog.getByRole('alert').filter({ hasText: 'Could not start MCP server' }).waitFor()
+  assert.ok(await button('Create key').isDisabled())
+  page.once('dialog', confirmation => confirmation.accept())
+  await button('Revoke key example').click()
+  await dialog.getByRole('alert').filter({ hasText: 'Could not revoke key' }).waitFor()
+  assert.ok(await button('Revoke key example').isEnabled())
+})
+
 test('Providers shows CLI status independently of saved providers', async t => {
   const { page, button, dialog } = await settings(t)
   await dialog.getByRole('button', { name: 'Providers', exact: true }).waitFor()

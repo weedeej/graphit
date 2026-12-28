@@ -1,5 +1,6 @@
 import { startTransition, useActionState, useLayoutEffect, useOptimistic, useRef, useState, type FormEvent } from 'react'
-import { Boxes, Pencil, Plug, Plus, SquareTerminal, Trash2, Workflow, X } from 'lucide-react'
+import { Boxes, Pencil, Plug, Plus, Server, SquareTerminal, Trash2, Workflow, X } from 'lucide-react'
+import { McpSettings } from './mcp-settings'
 import { forgetProvider } from './model-preferences'
 import { ModelSettingsPicker } from './model-settings'
 import type { CodexStatus, ModelSettings, Project, Provider } from './shared'
@@ -19,7 +20,7 @@ function CliStatus({ status }: { status?: CodexStatus | null }) {
 }
 
 type Header = { id: string; savedName?: string }
-type SettingsProps = Pick<Workspace, 'autoCompleteDays' | 'setAutoCompleteDays' | 'setModelPreference' |
+type SettingsProps = Pick<Workspace, 'projects' | 'autoCompleteDays' | 'setAutoCompleteDays' | 'setModelPreference' |
   'forgetProviderPreferences'> & { project?: Project; close: () => void }
 const defaults = [
   { scope: 'quickChat', heading: 'Quick Chat' },
@@ -32,10 +33,10 @@ function showModelError(alert: HTMLDivElement | null) {
   alert?.scrollIntoView({ block: 'nearest' })
 }
 
-export function ProviderSettings({ close, project, autoCompleteDays, setAutoCompleteDays,
+export function ProviderSettings({ close, project, projects, autoCompleteDays, setAutoCompleteDays,
   setModelPreference, forgetProviderPreferences }: SettingsProps) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const [category, setCategory] = useState<'providers' | 'canvases' | 'models'>('providers')
+  const [category, setCategory] = useState<'providers' | 'canvases' | 'models' | 'mcp'>('providers')
   const [status, setStatus] = useState<CodexStatus | null>()
   const [providers, setProviders] = useState<Provider[]>()
   const [editing, setEditing] = useState<Provider | 'new'>()
@@ -146,6 +147,10 @@ export function ProviderSettings({ close, project, autoCompleteDays, setAutoComp
             disabled={busy || !project} onClick={() => setCategory('models')}>
             <Boxes />Default Models
           </button>
+          <button aria-current={category === 'mcp' ? 'page' : undefined} aria-controls="mcp-server"
+            disabled={busy} onClick={() => setCategory('mcp')}>
+            <Server />MCP Server
+          </button>
         </nav>
         <section id="providers" aria-labelledby="providers-title" hidden={category !== 'providers'}>
           {editing ? <>
@@ -229,6 +234,9 @@ export function ProviderSettings({ close, project, autoCompleteDays, setAutoComp
               </div>
             ))}
           </div>
+        </section>
+        <section id="mcp-server" aria-labelledby="mcp-server-title" hidden={category !== 'mcp'}>
+          {category === 'mcp' && <McpSettings projects={projects} busy={busy} setSaving={setSaving} />}
         </section>
       </div>
     </dialog>

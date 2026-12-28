@@ -13,6 +13,11 @@ import { createExternalMcpServer } from './external-mcp'
 import { saveJson } from './graph-store'
 import type { McpAuthorizationKey, McpServerStatus, Project } from './shared'
 
+const httpTools = new Set([
+  'graphit_list_targets', 'graphit_resolve_target',
+  'graphit_list_projects', 'graphit_get_project', 'graphit_get_project_rules', 'graphit_open_project',
+  'graphit_get_canvas', 'graphit_create_canvas', 'graphit_rename_canvas', 'graphit_set_canvas_completed',
+])
 const scope = z.union([z.literal('all'), z.array(z.string().regex(/\S/)).nonempty()])
 const configuration = z.strictObject({
   port: z.int().positive().max(65535),
@@ -89,7 +94,7 @@ export class McpHost {
       return createExternalMcpServer(application, {
         connectionId: authInfo.clientId,
         authorize: ({ connectionId, tool, projectId }) => {
-          if (tool !== 'graphit_list_targets' && tool !== 'graphit_resolve_target') return false
+          if (!httpTools.has(tool)) return false
           const key = this.config?.keys.find(item => item.id === connectionId)
           return !!key && (projectId === undefined || key.projectIds === 'all' || key.projectIds.includes(projectId))
         },

@@ -100,7 +100,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
   const locked = busy || doc.reviewing
   const structureLocked = locked || pending
   const [menu, setMenu] = useState(false)
-  const lastField = useRef<string>(undefined)
+  const lastField = useRef<{ field: string; graph: Graph }>(undefined)
   const lastGesture = useRef<number>(undefined)
   const [fitRequest, setFitRequest] = useState(0)
   const selected = graph.nodes.find(node => node.id === selection)
@@ -171,8 +171,8 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
 
   function edit(next: Graph, field?: string) {
     if (locked) return
-    const merge = !!field && lastField.current === field
-    lastField.current = field
+    const merge = !!field && lastField.current?.field === field && lastField.current.graph === graph
+    lastField.current = field ? { field, graph: next } : undefined
     workspace.editGraph(doc, next, merge)
   }
 

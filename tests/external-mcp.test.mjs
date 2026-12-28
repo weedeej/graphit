@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { Client, InMemoryTransport, ProtocolError } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import { isolatedHost } from './external-mcp-host.mjs'
+import { expectedTools, isolatedHost } from './external-mcp-host.mjs'
 
 const list = 'graphit_list_targets', resolve = 'graphit_resolve_target'
 
@@ -64,7 +64,7 @@ test('an independent MCP client discovers and resolves desktop targets without r
   const connectionId = 'reader'
   const client = await connect(connectionId)
   const { tools } = await client.listTools()
-  assert.deepEqual(tools.map(tool => tool.name).sort(), [list, resolve])
+  assert.deepEqual(tools.map(tool => tool.name).sort(), expectedTools)
   const schema = tools.find(tool => tool.name === resolve).inputSchema
   assert.deepEqual(Object.keys(schema.properties).sort(), ['canvasId', 'chatId', 'nodeId', 'projectId'])
   assert.deepEqual(schema.required, ['projectId'])
@@ -121,6 +121,60 @@ test('resolution rejects ambiguous, mismatched and stale IDs even with an active
   await denied(client, { projectId, canvasId, nodeId })
   assert.deepEqual((await read(client, list)).chats, [])
   assert.deepEqual(desktop.snapshot(), after)
+})
+
+test('project and canvas commands reject missing, malformed and mismatched targets without editing the active tab', async t => {
+  const { desktop, connect, root } = fixture(t)
+  const { canvases: [{ projectId, id: canvasId }] } = desktop.snapshot()
+  const folder = join(root, 'another-project')
+  mkdirSync(folder)
+  const { canvas } = await desktop.openProject(folder)
+  const client = await connect('editor')
+  const before = desktop.snapshot()
+  for (const [name, args] of [
+    ['graphit_list_projects', { projectId }],
+    ['graphit_get_project', {}],
+    ['graphit_get_project_rules', { projectId: 'missing' }],
+    ['graphit_open_project', { folder: 'relative' }],
+    ['graphit_open_project', { folder: join(root, 'missing') }],
+    ['graphit_create_canvas', { projectId: 'missing' }],
+    ['graphit_create_canvas', { projectId, modelSettings: { model: ' ' } }],
+    ['graphit_create_canvas', { projectId, modelSettings: { unsupported: true } }],
+    ['graphit_get_canvas', { projectId }],
+    ['graphit_rename_canvas', { canvasId, title: 'Missing project' }],
+    ['graphit_rename_canvas', { projectId, canvasId, title: null }],
+    ['graphit_rename_canvas', { projectId, canvasId, title: 'Forged', graph: canvas.graph }],
+    ['graphit_set_canvas_completed', { projectId, canvasId, completed: 'false' }],
+  ]) await denied(client, args, name)
+  for (const id of ['missing', canvas.id]) {
+    const target = { projectId, canvasId: id }
+    await denied(client, target, 'graphit_get_canvas')
+    await denied(client, { ...target, title: 'Wrong canvas' }, 'graphit_rename_canvas')
+    await denied(client, { ...target, completed: true }, 'graphit_set_canvas_completed')
+  }
+  assert.deepEqual(desktop.snapshot(), before)
+})
+
+test('pending canvas titles follow desktop review restrictions and can be cleared after review', async t => {
+  const { desktop, connect } = fixture(t)
+  const { projects: [{ id: projectId }] } = desktop.snapshot()
+  await desktop.proposeFollowUp(projectId, 'Check the result', { source: 'Result', quote: 'Draft' })
+  const before = desktop.snapshot()
+  const { id: canvasId, graph } = before.canvases.at(-1)
+  const target = { projectId, canvasId }
+  const client = await connect('editor')
+  const { canvas } = await read(client, 'graphit_get_canvas', target)
+  assert.equal(canvas.pending, true)
+  assert.deepEqual(canvas.graph, graph)
+  await assert.rejects(desktop.save({ ...graph, title: '' }, canvasId), /pending/)
+  await denied(client, { ...target, title: '' }, 'graphit_rename_canvas')
+  assert.deepEqual(desktop.snapshot(), before)
+  await desktop.reviewCanvas(canvasId, 'accept')
+  const cleared = await read(client, 'graphit_rename_canvas', { ...target, title: '' })
+  assert.equal(cleared.canvas.pending, false)
+  assert.equal(cleared.canvas.title, '')
+  assert.equal(cleared.canvas.name, 'Untitled canvas')
+  assert.equal(desktop.snapshot().canvases.at(-1).graph.title, '')
 })
 
 test('clients with the same name see only their authorized projects and tools, including after revocation', async t => {

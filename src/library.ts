@@ -30,6 +30,11 @@ import {
 
 type CanvasSelection = Pick<Graph, 'modelSettings'>
 type CheckCanvasSelection = (sourceFolder: string, destinationFolder: string, settings: ModelSettings) => Promise<boolean>
+export type ProjectAccess = (projectId: string) => boolean
+
+function requireProjectAccess(project: Project, includeProject?: ProjectAccess) {
+  if (includeProject && includeProject(project.id) !== true) throw new Error('Project unavailable.')
+}
 
 function readOptional(path: string): unknown {
   try {
@@ -447,13 +452,17 @@ export class LibraryStore {
 
   // Check the latest choice first, then the destination's own choice. Commit
   // synchronously after checking so a Reset or deletion cannot race the save.
-  private async withCanvasSelection<T>(destination: Project, create: (selection: CanvasSelection) => T): Promise<T> {
+  private async withCanvasSelection<T>(
+    destination: Project, create: (selection: CanvasSelection) => T, includeProject?: ProjectAccess,
+  ): Promise<T> {
     if (!this.checkSelection) return create(newCanvasSelection(destination.modelPreferences))
     const { lastCanvasProjectId } = this.data
     for (const id of new Set([lastCanvasProjectId, destination.id])) {
       const source = this.data.projects.find(p => p.id === id)
-      const { modelSettings } = newCanvasSelection(source?.modelPreferences)
-      if (!source || !modelSettings) continue
+      // A scoped client cannot inherit a choice from an inaccessible project.
+      if (!source || (includeProject && includeProject(source.id) !== true)) continue
+      const { modelSettings } = newCanvasSelection(source.modelPreferences)
+      if (!modelSettings) continue
       let available = false
       try {
         const from = checkedFolder(source)
@@ -463,7 +472,7 @@ export class LibraryStore {
       } catch { /* A missing folder or unavailable provider cannot supply a new selection. */ }
       if (lastCanvasProjectId !== this.data.lastCanvasProjectId ||
         !sameModelSettings(modelSettings, this.project(source.id).modelPreferences?.lastCanvas)) break
-      if (available) return create({ modelSettings })
+      if (available && (!includeProject || includeProject(source.id) === true)) return create({ modelSettings })
     }
     return create({})
   }
@@ -473,21 +482,26 @@ export class LibraryStore {
     return this.data.projects.find(p => !relative(p.folder, folder)) ?? { id: randomUUID(), folder }
   }
 
-  async openProjectWithSelection(path: string) {
+  async openProjectWithSelection(path: string, includeProject?: ProjectAccess) {
     const project = this.projectAt(path)
-    if (this.data.canvases.some(c => c.projectId === project.id)) return this.activateProject(project)
-    return this.withCanvasSelection(project, selection => this.activateProject(project, selection))
+    // An apparently local alias may resolve to a network share.
+    if (includeProject && /^[\\/]{2}/.test(project.folder)) throw new Error('Project unavailable.')
+    const activate = (selection?: CanvasSelection) => this.activateProject(project, selection, includeProject)
+    if (this.data.canvases.some(c => c.projectId === project.id)) return activate()
+    requireProjectAccess(project, includeProject)
+    return this.withCanvasSelection(project, activate, includeProject)
   }
 
   openProject(path: string) {
     return this.activateProject(this.projectAt(path))
   }
 
-  private activateProject(destination: Project, selection?: CanvasSelection) {
+  private activateProject(destination: Project, selection?: CanvasSelection, includeProject?: ProjectAccess) {
     const { activeId, tabs, canvases, projects } = this.data
     // Another open may have completed while checking the destination's provider.
     const known = projects.find(p => !relative(p.folder, destination.folder))
     const project = known ?? destination
+    requireProjectAccess(project, includeProject)
     const existing = [activeId, ...tabs].map(id => canvases.find(c => c.id === id))
       .find(c => c?.projectId === project.id) ?? canvases.find(c => c.projectId === project.id)
     const canvas = existing ?? createCanvas(project.id)
@@ -516,13 +530,15 @@ export class LibraryStore {
     return this.addCanvas(canvas, canvas.id, selection, data)
   }
 
-  async newCanvasForProject(projectId: unknown, modelSettings?: ModelSettings) {
-    if (modelSettings !== undefined) return this.newCanvas(projectId, modelSettings)
+  async newCanvasForProject(projectId: unknown, modelSettings?: ModelSettings, includeProject?: ProjectAccess) {
     const project = this.project(projectId)
+    requireProjectAccess(project, includeProject)
+    if (modelSettings !== undefined) return this.newCanvas(project.id, modelSettings)
     return this.withCanvasSelection(project, selection => {
+      requireProjectAccess(project, includeProject)
       const canvas = createCanvas(project.id)
       return this.addCanvas(canvas, canvas.id, selection)
-    })
+    }, includeProject)
   }
 
   proposeCanvas(projectId: string, input: unknown) {

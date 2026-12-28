@@ -311,6 +311,7 @@ export interface Graphit {
   openBrowserPreview(projectId: string, source: string, html?: string): Promise<import('./browser-preview').BrowserPreview>
   closeBrowserPreview(url: string): Promise<void>
   onCanvasProposed(callback: (canvas: CanvasDoc, project?: Project) => void): () => void
+  onCanvasRenamed(callback: (id: string, title: string, lastInteractedAt?: number) => void): () => void
   setCanvasCompleted(id: string, completed: boolean): Promise<void>
   setAutoCompleteDays(days?: number): Promise<void>
   onCanvasCompletion(callback: (ids: string[], completed: boolean, lastInteractedAt?: number) => void): () => void

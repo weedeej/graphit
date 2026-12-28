@@ -9,7 +9,7 @@ import {
 } from './plan'
 import {
   hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, type CanvasDoc, type CanvasGroupState,
-  type ChoicePin, type Graph, type ModelSettings, type Progress, type PromptRequest, type RunMode,
+  type ChoicePin, type Graph, type ModelSettings, type Progress, type Project, type PromptRequest, type RunMode,
 } from './shared'
 
 export type PendingPrompt = PromptRequest & { draftKey: object; sending?: boolean }
@@ -171,6 +171,14 @@ export function useWorkspace(initial: DesktopSession) {
       : doc))
   }), [])
 
+  useEffect(() => window.graphit.onCanvasRenamed?.((id, title, lastInteractedAt) => {
+    // Keep the editor's current draft and make the rename a single undo step.
+    update(id, doc => doc.graph.title === title ? doc : {
+      ...doc, graph: { ...doc.graph, title }, past: [...doc.past, doc.graph], future: [],
+      lastInteractedAt: lastInteractedAt ?? doc.lastInteractedAt,
+    })
+  }), [update])
+
   const open = useCallback((id: string) => {
     navigate(previous => previous.activeId === id ? previous : {
       tabs: previous.tabs.includes(id) ? previous.tabs : [...previous.tabs, id], activeId: id,
@@ -192,18 +200,23 @@ export function useWorkspace(initial: DesktopSession) {
     window.graphit.setTabs(tabs, activeId).catch(e => warn(message(e)))
   }, [navigation])
 
+  const openCanvas = useCallback((canvas: CanvasDoc, project?: Project) => {
+    if (project) setProjects(prev => prev.some(p => p.id === project.id) ? prev : [...prev, project])
+    const lastInteractedAt = canvas.lastInteractedAt ?? Date.now()
+    setDocuments(docs => docs.some(doc => doc.id === canvas.id)
+      ? docs.map(doc => doc.id === canvas.id ? { ...doc, lastInteractedAt } : doc)
+      : [...docs, openDocument({ ...canvas, lastInteractedAt })])
+    open(canvas.id)
+  }, [open])
+
   useEffect(() => window.graphit.onCanvasProposed?.((canvas, project) => {
-    setDocuments(docs => docs.some(doc => doc.id === canvas.id) ? docs : [...docs, openDocument(canvas)])
-    if (project) {
-      setProjects(prev => prev.some(p => p.id === project.id) ? prev : [...prev, project])
-      open(canvas.id)
-      return
-    }
+    if (project) return openCanvas(canvas, project)
     // Ordinary proposals leave the originating node or Quick Chat in focus.
+    setDocuments(docs => docs.some(doc => doc.id === canvas.id) ? docs : [...docs, openDocument(canvas)])
     navigate(prev => prev.tabs.includes(canvas.id) ? prev : {
       tabs: [...prev.tabs, canvas.id], activeId: prev.activeId || canvas.id,
     })
-  }), [open])
+  }), [openCanvas])
 
   async function review(doc: Document, decision: 'accept' | 'reject', nodeId?: string) {
     if (doc.busy || doc.reviewing) return
@@ -247,15 +260,9 @@ export function useWorkspace(initial: DesktopSession) {
         ? { project: undefined, canvas: await window.graphit.newCanvas(projectId) }
         : await window.graphit.chooseWorkspace()
       if (!result) return
-      const { project, canvas } = result
-      if (project) setProjects(prev => prev.some(p => p.id === project.id) ? prev : [...prev, project])
-      const lastInteractedAt = canvas.lastInteractedAt ?? Date.now()
-      setDocuments(docs => docs.some(doc => doc.id === canvas.id)
-        ? docs.map(doc => doc.id === canvas.id ? { ...doc, lastInteractedAt } : doc)
-        : [...docs, openDocument({ ...canvas, lastInteractedAt })])
-      open(canvas.id)
+      openCanvas(result.canvas, result.project)
       warn('')
-      return canvas.id
+      return result.canvas.id
     } catch (e) {
       warn(message(e))
     } finally {

@@ -1,12 +1,12 @@
 // node tests/external-mcp-http.test.mjs
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { get } from 'node:http'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { isolatedHost } from './external-mcp-host.mjs'
+import { expectedTools, isolatedHost } from './external-mcp-host.mjs'
 
 const list = 'graphit_list_targets', resolve = 'graphit_resolve_target'
 const loopback = status => status.urls.find(url => new URL(url).hostname === '127.0.0.1')
@@ -17,7 +17,14 @@ async function getStatus(url, headers) {
   return response.statusCode
 }
 
-async function fixture(t) {
+async function call(client, name, args = {}) {
+  const result = await client.callTool({ name, arguments: args })
+  assert.ok(!result.isError, JSON.stringify(result.content))
+  assert.deepEqual(result.content.map(block => JSON.parse(block.text)), [result.structuredContent])
+  return result.structuredContent
+}
+
+async function fixture(t, headers = {}) {
   const host = isolatedHost()
   const clients = []
   t.after(async () => {
@@ -33,7 +40,7 @@ async function fixture(t) {
     const client = new Client({ name: 'external-client', version: 'test' }, options)
     clients.push(client)
     await client.connect(new StreamableHTTPClientTransport(new URL(url), {
-      requestInit: { headers: { Authorization: 'Bearer ' + token } },
+      requestInit: { headers: { ...headers, Authorization: 'Bearer ' + token } },
     }))
     return client
   }
@@ -51,7 +58,7 @@ test('HTTP discovery on a locked profile scopes each client and reflects desktop
   const full = await connect(all.token, { versionNegotiation: { mode: { pin: '2026-07-28' } } })
   const read = client => client.callTool({ name: list, arguments: {} }).then(result => result.structuredContent)
   for (const client of [limited, full]) {
-    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), [list, resolve])
+    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), expectedTools)
     assert.deepEqual((await read(client)).chats, [])
   }
   await assert.rejects(full.callTool({ name: 'graphit_request_user_input', arguments: {} }), /Tool unavailable/)
@@ -80,6 +87,140 @@ test('HTTP discovery on a locked profile scopes each client and reflects desktop
   await assert.rejects(limited.listTools(), /Authorization Keys/)
   await assert.rejects(limited.callTool({ name: resolve, arguments: ids }), /Authorization Keys/)
   assert.deepEqual((await read(full)).chats, [chat])
+})
+
+test('HTTP clients reuse known folders and inspect the same projects, rules and canvases as the desktop', async t => {
+  const { host: { desktop, root }, connect } = await fixture(t)
+  const folder = join(root, 'design brief')
+  mkdirSync(folder)
+  const alias = join(root, 'alias')
+  symlinkSync(folder, alias, 'junction')
+  const path = join(folder, 'AGENTS.md'), text = 'Use the project style guide.'
+  writeFileSync(path, text)
+  const full = await connect((await desktop.createMcpKey('all')).token)
+  const { project, canvas } = await call(full, 'graphit_open_project', { folder })
+  const { projectId } = project
+  assert.deepEqual(project, { projectId, folder, name: 'design brief' })
+  assert.equal(desktop.snapshot().activeId, canvas.canvasId)
+  const opened = await desktop.openProject(folder)
+  assert.equal(opened.project.id, projectId)
+  assert.equal(opened.canvas.id, canvas.canvasId)
+  assert.deepEqual(opened.canvas.graph, canvas.graph)
+
+  const { key, token } = await desktop.createMcpKey([projectId])
+  const client = await connect(token)
+  const again = await call(client, 'graphit_open_project', { folder: alias + '/.' })
+  assert.deepEqual(again.project, project)
+  assert.equal(again.canvas.canvasId, canvas.canvasId)
+  const before = desktop.snapshot()
+  assert.deepEqual(before.projects.filter(p => p.folder === folder).map(p => p.id), [projectId])
+  assert.deepEqual(await call(client, 'graphit_list_projects'), { connectionId: key.id, projects: [project] })
+  const summary = await call(client, 'graphit_get_project', { projectId })
+  assert.deepEqual(summary.project, project)
+  assert.deepEqual(summary.canvases, [{
+    projectId, canvasId: canvas.canvasId, name: 'Untitled canvas', title: '', completed: false, pending: false,
+    lastInteractedAt: before.canvases.find(c => c.id === canvas.canvasId).lastInteractedAt,
+  }])
+  const rules = await call(client, 'graphit_get_project_rules', { projectId })
+  assert.deepEqual(rules, { connectionId: key.id, projectId, rules: [{ path, text }] })
+  assert.deepEqual(rules.rules, await desktop.projectRules(projectId))
+  assert.deepEqual(desktop.snapshot(), before)
+})
+
+test('HTTP canvas edits target closed tabs by ID and persist through completion and reopening', async t => {
+  // Keep the client from reusing a pooled socket after the host restarts.
+  const { host, connect } = await fixture(t, { Connection: 'close' })
+  const { desktop } = host
+  const { canvases: [original] } = desktop.snapshot()
+  const folder = join(host.root, 'second')
+  mkdirSync(folder)
+  const { project, canvas: first } = await desktop.openProject(folder)
+  const projectId = project.id
+  const { token } = await desktop.createMcpKey([projectId])
+  const client = await connect(token)
+  const modelSettings = { model: 'test-model', effort: 'high' }
+  const { canvas: created } = await call(client, 'graphit_create_canvas', { projectId, modelSettings })
+  const { canvasId } = created
+  const target = { projectId, canvasId }
+  assert.notEqual(canvasId, first.id)
+  assert.equal(created.projectId, projectId)
+  assert.equal(desktop.snapshot().activeId, canvasId)
+  assert.deepEqual(created.graph.modelSettings, modelSettings)
+  assert.deepEqual(created.graph, desktop.snapshot().canvases.find(c => c.id === canvasId).graph)
+  const graph = { ...original.graph, modelSettings }
+  const groups = [{ id: 'group', ids: graph.nodes.map(node => node.id), collapsed: true }]
+  await desktop.save(graph, canvasId, groups)
+  await desktop.setTabs([original.id], original.id)
+  const before = desktop.snapshot()
+  const { canvas: saved } = await call(client, 'graphit_get_canvas', target)
+  assert.deepEqual(saved.graph, graph)
+  assert.deepEqual(saved.groups, groups)
+  assert.deepEqual(desktop.snapshot(), before)
+
+  const title = 'Release review'
+  const { canvas: renamed } = await call(client, 'graphit_rename_canvas', { ...target, title })
+  assert.deepEqual(renamed.graph, { ...graph, title })
+  assert.deepEqual(renamed.groups, groups)
+  assert.equal(renamed.title, title)
+  assert.equal(renamed.name, title)
+  assert.deepEqual((await call(client, resolve, target)).target, { ...target, name: title })
+  const { canvas: done } = await call(client, 'graphit_set_canvas_completed', { ...target, completed: true })
+  assert.equal(done.completed, true)
+  const session = desktop.snapshot()
+  assert.equal(session.activeId, original.id)
+  assert.deepEqual(session.tabs, [original.id])
+  assert.deepEqual(session.canvases.filter(c => c.id !== canvasId), before.canvases.filter(c => c.id !== canvasId))
+  assert.deepEqual(session.canvases.find(c => c.id === canvasId).graph, renamed.graph)
+  assert.equal(session.canvases.find(c => c.id === canvasId).completed, true)
+  await client.close()
+  host.restart()
+  await host.startHttp()
+  const next = await connect(token)
+  assert.deepEqual((await call(next, 'graphit_get_canvas', target)).canvas, done)
+  const { canvases } = await call(next, 'graphit_get_project', { projectId })
+  assert.deepEqual(canvases.map(c => c.canvasId), [first.id, canvasId])
+  assert.equal(canvases.find(c => c.canvasId === canvasId).completed, true)
+  const restored = await call(next, 'graphit_set_canvas_completed', { ...target, completed: false })
+  assert.equal(restored.canvas.completed, false)
+  assert.deepEqual(restored.canvas.graph, renamed.graph)
+  assert.deepEqual(restored.canvas.groups, groups)
+  host.restart()
+  const reopened = host.desktop.snapshot().canvases.find(c => c.id === canvasId)
+  assert.equal(reopened.completed, false)
+  assert.deepEqual(reopened.graph, renamed.graph)
+  assert.deepEqual(reopened.groups, groups)
+})
+
+test('HTTP project grants exclude foreign data and cannot open unauthorized or new folders', async t => {
+  const { host: { root, desktop }, connect } = await fixture(t)
+  const { projects: [allowed] } = desktop.snapshot()
+  const client = await connect((await desktop.createMcpKey([allowed.id])).token)
+  const folder = join(root, 'restricted'), unopened = join(root, 'unopened')
+  mkdirSync(folder)
+  mkdirSync(unopened)
+  writeFileSync(join(folder, 'AGENTS.md'), 'Private rules')
+  const { project, canvas } = await desktop.openProject(folder)
+  const projectId = project.id
+  const target = { projectId, canvasId: canvas.id }
+  const before = desktop.snapshot()
+  assert.deepEqual((await call(client, 'graphit_list_projects')).projects,
+    [{ projectId: allowed.id, folder: allowed.folder, name: 'project' }])
+  for (const [name, args] of [
+    ['graphit_open_project', { folder }],
+    ['graphit_open_project', { folder: unopened }],
+    ['graphit_get_project', { projectId }],
+    ['graphit_get_project_rules', { projectId }],
+    ['graphit_create_canvas', { projectId }],
+    ['graphit_get_canvas', target],
+    ['graphit_rename_canvas', { ...target, title: 'Unauthorized' }],
+    ['graphit_set_canvas_completed', { ...target, completed: true }],
+  ]) {
+    const result = await client.callTool({ name, arguments: args })
+    assert.equal(result.isError, true, name)
+    assert.equal(result.structuredContent, undefined)
+    assert.doesNotMatch(JSON.stringify(result.content), /restricted|unopened|Private rules/)
+  }
+  assert.deepEqual(desktop.snapshot(), before)
 })
 
 test('HTTP authorization rejects missing credentials, unrelated origins and scope mistakes', async t => {

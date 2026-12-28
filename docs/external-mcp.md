@@ -7,7 +7,7 @@ Graphit starts a [Streamable HTTP](https://modelcontextprotocol.io/specification
 1. In Graphit, open **Settings → MCP Server**. Copy the URL with `127.0.0.1` for a client on the same computer. For another device, copy the URL for the IPv4 network the devices share.
 2. Under **Authorization Keys**, choose **Create key**. Select the projects this client may access or choose **All projects** to include current and future projects. Choose **Create key** and copy the full key before selecting **Done**. Graphit saves a digest and cannot display the secret again.
 3. In the client, choose **Streamable HTTP**, paste the URL including `/mcp`, and send the header `Authorization: Bearer <key>` with every request. If the client has a bearer token field, enter only the key. Keep the key out of URLs, command history and source control.
-4. Connect and run `tools/list`. The available tools are `graphit_list_targets` and `graphit_resolve_target`. Both are read-only.
+4. Connect and run `tools/list` to see the available tools and their input schemas. A key grants access to saved graphs and project rules and allows canvas changes within its scope.
 
 Use a separate key per client. The public key ID is the client's `connectionId` across stateless HTTP requests. Clients sharing a key share the same identity and access. To end access, revoke the matching ID under **Authorization Keys**. To change a scope, create a replacement key and revoke the old one.
 
@@ -65,6 +65,25 @@ Call `graphit_list_targets` with `{}` to get `projects`, `canvases`, `nodes` and
 Read `structuredContent` for the inventory or the resolved `target`. Both include `connectionId` alongside the result. Entries contain IDs and display names where available. Chat entries contain only IDs.
 
 An unavailable tool raises `ProtocolError`. Invalid arguments or an unavailable target return `isError: true` with an explanation in `content`. Refresh the list if IDs are stale or mismatched. Graphit never substitutes the active canvas.
+
+## Projects and canvases
+
+Use `graphit_list_projects` to find a folder and its stable `projectId`. Use `graphit_get_project` to find a `canvasId`, including for closed tabs and completed canvases. Keep both IDs when the active tab changes.
+
+| Tool | Arguments | Result alongside `connectionId` |
+| --- | --- | --- |
+| `graphit_list_projects` | `{}` | `projects` with ID, name, folder and branch when applicable |
+| `graphit_get_project` | `projectId` | `project` and `canvases` summaries |
+| `graphit_get_project_rules` | `projectId` | `projectId` and `rules` with path and text |
+| `graphit_get_canvas` | `projectId`, `canvasId` | Saved `canvas` |
+| `graphit_open_project` | `folder` | Opened `project` and `canvas` |
+| `graphit_create_canvas` | `projectId`, optional `modelSettings` | New `canvas` |
+| `graphit_rename_canvas` | `projectId`, `canvasId`, `title` | Updated `canvas`. Use an empty title to clear it. |
+| `graphit_set_canvas_completed` | `projectId`, `canvasId`, `completed` | Updated `canvas`. Send `true` to complete it or `false` to reopen it. |
+
+Opening an absolute local folder reuses its existing project. Only **All projects** keys can open a folder outside the library. Opening a project and creating a canvas update the desktop selection.
+
+Canvas summaries include `projectId`, `canvasId`, display `name`, saved `title`, `completed`, `pending` and `lastInteractedAt` when available. Each single `canvas` result also contains the saved `graph` and `groups`.
 
 ## Troubleshooting
 

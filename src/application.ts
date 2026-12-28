@@ -18,7 +18,7 @@ import { gitReviewKey, type GitReviewAction, type GitReviewFile, type GitStageAc
 import { resultRevisions } from './git-worktree'
 import { checkGraph, validModelSettings } from './graph-store'
 import { minute } from './interaction-time'
-import { LibraryStore } from './library'
+import { LibraryStore, type ProjectAccess } from './library'
 import { LiveCanvases } from './live-canvases'
 import { McpHost } from './mcp-host'
 import { supportedModelSettings } from './model-preferences'
@@ -41,6 +41,7 @@ import {
 type EventArgs<Key extends Extract<keyof Graphit, `on${string}`>> = Parameters<Parameters<Required<Graphit>[Key]>[0]>
 export type ApplicationEvent =
   | ['canvas-proposed', ...EventArgs<'onCanvasProposed'>]
+  | ['canvas-renamed', ...EventArgs<'onCanvasRenamed'>]
   | ['canvas-completion', ...EventArgs<'onCanvasCompletion'>]
   | ['prompt', ...EventArgs<'onPrompt'>]
   | ['steer-ready', ...EventArgs<'onSteerReady'>]
@@ -65,7 +66,10 @@ export type DesktopApplication = UserOperations & Pick<Graphit, 'answerPrompt' |
 // For the authorized external MCP adapter only. Neither surface is a worker
 // capability. No caller-supplied role, tool name or argument can change it.
 type QuestionAnswer = CodexAnswer & { action: 'send' | 'cancel' }
-export type ExternalApplication = UserOperations & {
+export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas'> & {
+  openProject(folder: string, includeProject?: ProjectAccess): Promise<{ project: Project; canvas: CanvasDoc }>
+  newCanvas(projectId: string, modelSettings?: ModelSettings, includeProject?: ProjectAccess): Promise<CanvasDoc>
+  renameCanvas(canvasId: string, title: string): Promise<void>
   answerQuestion(id: number, attemptId: string, answer: QuestionAnswer | null, pins?: ChoicePin[]): Promise<void>
 }
 
@@ -618,16 +622,32 @@ export function createApplication({
     }
   }
 
+  // Bind the adapter's permission check outside the command's IPC arguments.
+  function projectCommands(includeProject?: ProjectAccess): Pick<UserOperations, 'openProject' | 'newCanvas'> {
+    return {
+      openProject: command(folder => {
+        if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('Invalid project folder.')
+        return store.openProjectWithSelection(folder, includeProject)
+      }),
+      newCanvas: command((projectId, settings) => {
+        if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
+        return store.newCanvasForProject(projectId, settings, includeProject)
+      }),
+    }
+  }
+
+  function save(...[graph, id, groups]: Parameters<Graphit['save']>) {
+    checkGraph(graph)
+    const canvas = store.canvas(id)
+    if (runs.has(canvas.id) && !isDeepStrictEqual(canvas.graph, graph)) {
+      throw new Error('Wait for this canvas to finish running before editing it.')
+    }
+    store.edit(canvas.id, graph, groups)
+  }
+
   const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'run'> = {
     load: command(load),
-    openProject: command(folder => {
-      if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('Invalid project folder.')
-      return store.openProjectWithSelection(folder)
-    }),
-    newCanvas: command((projectId, settings) => {
-      if (!validModelSettings(settings)) throw new Error('Invalid model settings.')
-      return store.newCanvasForProject(projectId, settings)
-    }),
+    ...projectCommands(),
     setModelPreference: command((projectId, scope, settings) => store.setModelPreference(projectId, scope, settings)),
     projectRules: command(projectId => {
       checkProjectId(projectId)
@@ -673,14 +693,7 @@ export function createApplication({
     }),
     interact: command(id => store.interact(id)),
     setCanvasGroups: command((id, groups) => store.setCanvasGroups(id, groups)),
-    save: command((graph, id, groups) => {
-      checkGraph(graph)
-      const canvas = store.canvas(id)
-      if (runs.has(canvas.id) && !isDeepStrictEqual(canvas.graph, graph)) {
-        throw new Error('Wait for this canvas to finish running before editing it.')
-      }
-      store.edit(canvas.id, graph, groups)
-    }),
+    save: command(save),
     stop: command(id => {
       const canvas = store.canvas(id)
       const run = runs.get(canvas.id)
@@ -814,6 +827,22 @@ export function createApplication({
   }
   const external: ExternalApplication = {
     ...shared,
+    async openProject(folder, includeProject) {
+      const result = await projectCommands(includeProject).openProject(folder)
+      desktopEvents.publish('canvas-proposed', result.canvas, result.project)
+      return result
+    },
+    async newCanvas(projectId, settings, includeProject) {
+      const canvas = await projectCommands(includeProject).newCanvas(projectId, settings)
+      desktopEvents.publish('canvas-proposed', canvas, store.project(canvas.projectId))
+      return canvas
+    },
+    renameCanvas: command((id, title) => {
+      const canvas = store.canvas(id)
+      if (canvas.graph.title === title) return
+      save({ ...canvas.graph, title }, id)
+      desktopEvents.publish('canvas-renamed', canvas.id, title, canvas.lastInteractedAt)
+    }),
     // Inspection never runs a desktop reconnect or inactivity sweep.
     snapshot: () => snapshot(library().data),
     subscribe: externalEvents.subscribe,

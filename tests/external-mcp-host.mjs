@@ -21,6 +21,12 @@ const require = createRequire(import.meta.url)
 compileFunction(outputFiles[0].text, ['module', 'require'])(service, require)
 const { createApplication, createExternalMcpServer } = service.exports
 
+export const expectedTools = [
+  'graphit_create_canvas', 'graphit_get_canvas', 'graphit_get_project', 'graphit_get_project_rules',
+  'graphit_list_projects', 'graphit_list_targets', 'graphit_open_project', 'graphit_rename_canvas',
+  'graphit_resolve_target', 'graphit_set_canvas_completed',
+]
+
 export function isolatedHost() {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-mcp-')))
   const userData = join(root, 'profile'), sourceRoot = join(root, 'project')

@@ -280,7 +280,8 @@ test('desktop and external runs deliver identical worker inputs for desktop and 
   }
   const expected = await run(desktop, configured)
   const desktopSelection = await get()
-  await desktop.save(graph, canvasId)
+  // Deliberately reset the configured graph to compare the HTTP selections.
+  await desktop.save(graph, canvasId, undefined, { graph: configured })
   const selected = await set(patch)
   assert.deepEqual(selected, desktopSelection)
   assert.deepEqual(selected.pins, [{ ...keep, included: true }, { ...hide, included: false }])

@@ -26,20 +26,21 @@ function LineComment({ disabled, save, cancel }: {
 }
 
 type ReviewProps = {
-  initial: GitReview
+  review: GitReview
   saving: boolean
   staged: boolean
   stage: (action: GitStageAction) => Promise<void>
-  apply: (action: GitReviewAction) => Promise<GitReview>
+  apply: (action: GitReviewAction) => Promise<void>
 }
 
-export function GitReviewView({ initial, saving, staged, stage, apply }: ReviewProps) {
-  const [review, setReview] = useState(initial)
-  const [selected, setSelected] = useState<string[]>([])
+export function GitReviewView({ review, saving, staged, stage, apply }: ReviewProps) {
+  const [picks, setSelected] = useState<string[]>([])
   const [commenting, setCommenting] = useState<number>()
-  const [confirming, setConfirming] = useState(false)
+  const [confirmRevision, setConfirmRevision] = useState<string>()
   const [error, setError] = useState('')
   const { diff, changes, comments, revision, conflict, staging } = review
+  const confirming = confirmRevision === revision
+  const selected = picks.filter(id => changes.some(change => change.id === id && !change.accepted))
   const lines = useMemo(() => diffLines(diff), [diff])
   const hunks = useMemo(() => new Map(staging?.hunks.map((line, i) => [line, i + 1])), [staging])
   const notes = new Map<number, string[]>()
@@ -50,15 +51,14 @@ export function GitReviewView({ initial, saving, staged, stage, apply }: ReviewP
 
   async function submit(action: GitReviewAction) {
     try {
-      const next = await apply(action)
-      setReview(next)
+      await apply(action)
       setCommenting(undefined)
-      if (action.kind !== 'comment' || next.revision !== revision) setSelected([])
+      setSelected([])
     } catch (e) {
       setError(message(e))
       setSelected([])
     } finally {
-      setConfirming(false)
+      setConfirmRevision(undefined)
     }
   }
 
@@ -82,7 +82,7 @@ export function GitReviewView({ initial, saving, staged, stage, apply }: ReviewP
       <div className="git-review" role="group" aria-label="Review without staging">
         {confirming ? <>
           <strong>Revert the selected changes in the working tree?</strong>
-          <button type="button" disabled={saving} onClick={() => setConfirming(false)}>Cancel</button>
+          <button type="button" disabled={saving} onClick={() => setConfirmRevision(undefined)}>Cancel</button>
           <button type="button" className="reject" disabled={disabled}
             onClick={() => submit({ kind: 'reject', revision, ids: selected })}>Confirm rejection</button>
         </> : <>
@@ -90,7 +90,7 @@ export function GitReviewView({ initial, saving, staged, stage, apply }: ReviewP
           <button type="button" className="accept" disabled={disabled} title="Keep the selected changes in the working tree"
             onClick={() => submit({ kind: 'accept', revision, ids: selected })}><Check />Accept</button>
           <button type="button" className="reject" disabled={disabled} title="Revert the selected changes in the working tree"
-            onClick={() => setConfirming(true)}><X />Reject</button>
+            onClick={() => setConfirmRevision(revision)}><X />Reject</button>
         </>}
       </div>
     )}

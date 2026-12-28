@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { _electron } from 'playwright-core'
 
 // Report only the edits made by this turn, even when the developer has touched the same file.
@@ -39,7 +40,7 @@ function appServer() {
 
 const button = (scope, name) => scope.getByRole('button', { name, exact: true })
 
-test('node review keeps developer edits and staging intact, and Quick Chat blocks a stale rejection', async t => {
+async function openReview(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-review-')))
   let app
   t.after(async () => {
@@ -86,7 +87,7 @@ test('node review keeps developer edits and staging intact, and Quick Chat block
   writeFileSync(join(directory, 'canvas.json'), JSON.stringify({
     id, projectId: 'site', graph: { title: 'Website', nodes: [node], edges: [] }, progress: [], activity: [],
   }))
-  const main = resolve(process.argv[2] || 'dist/main.cjs')
+  const main = resolve(process.argv[2] || join(env.GRAPHIT_TEST_DIST || 'dist', 'main.cjs'))
   app = await _electron.launch({ args: [main, '--user-data-dir=' + profile], env })
   assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
   const page = await app.firstWindow()
@@ -107,6 +108,14 @@ test('node review keeps developer edits and staging intact, and Quick Chat block
   await page.getByRole('button', { name: /1 \/ 1/ }).click()
   const inspector = page.getByRole('complementary', { name: 'Node' })
   await button(inspector, 'Git changes').click()
+  return {
+    page, dialog, unstaged, select, accepted, capture, working, navigation, footer, index, before,
+    target: { projectId: 'site', canvasId: id, nodeId: node.id },
+  }
+}
+
+test('node review keeps developer edits and staging intact, and Quick Chat blocks a stale rejection', async t => {
+  const { page, dialog, unstaged, select, accepted, capture, working, navigation, footer, index, before } = await openReview(t)
   await button(dialog.getByRole('group', { name: 'Staged', exact: true }), 'Diff for navigation.md').click()
   await dialog.getByText('+Careers', { exact: true }).waitFor()
   assert.equal(await dialog.getByRole('checkbox').count(), 0)
@@ -175,4 +184,75 @@ test('node review keeps developer edits and staging intact, and Quick Chat block
   await button(dialog, 'Refresh').click()
   await dialog.getByText('+Company history', { exact: true }).waitFor()
   assert.equal(await dialog.getByRole('checkbox').count(), 0)
+})
+
+test('HTTP Git changes reach an open inspector without losing local drafts', async t => {
+  const { page, dialog, unstaged, select, accepted, target, footer } = await openReview(t)
+  const { urls } = await page.evaluate(() => window.graphit.mcpServerStatus())
+  const { token } = await page.evaluate(id => window.graphit.createMcpKey([id]), target.projectId)
+  const client = new Client({ name: 'git-desktop', version: 'test' })
+  t.after(() => client.close())
+  const url = urls.find(value => new URL(value).hostname === '127.0.0.1')
+  await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: { headers: { Authorization: 'Bearer ' + token } },
+  }))
+  const { tools } = await client.listTools()
+  async function call(action, args = {}) {
+    const name = 'graphit_git_' + action
+    assert.ok(tools.some(tool => tool.name === name), name)
+    const result = await client.callTool({ name, arguments: { ...target, ...args } })
+    assert.ok(!result.isError, JSON.stringify(result.content))
+    return result.structuredContent
+  }
+  await button(unstaged, 'Diff for navigation.md').click()
+  await button(dialog, 'Comment on new line 1').click()
+  const draft = dialog.getByRole('textbox', { name: 'Line comment' })
+  await draft.fill('Local draft')
+  const { repositories: [{ root, branch, head }] } = await call('changes')
+  const file = { root, branch, head, path: 'navigation.md', group: 'unstaged' }
+  const { review } = await call('diff', { file })
+  const line = review.diff.split('\n').indexOf('+Overview')
+  await call('comment', { file, revision: review.revision, line, text: 'Remote comment' })
+  await dialog.getByText('Remote comment').waitFor()
+  assert.equal(await draft.inputValue(), 'Local draft')
+  assert.equal(await draft.evaluate(element => element === document.activeElement), true)
+  await button(dialog, 'Save comment').click()
+  await draft.waitFor({ state: 'hidden' })
+  await dialog.getByText('Local draft').waitFor()
+  const { review: saved } = await call('diff', { file })
+  assert.deepEqual(saved.comments.map(comment => comment.text), ['Remote comment', 'Local draft'])
+  await select(1).check()
+  await select(2).check()
+  await button(dialog, 'Reject').click()
+  await button(dialog, 'Confirm rejection').waitFor()
+  const { review: checked } = await call('accept', { file, revision: saved.revision, ids: [saved.changes[0].id] })
+  await accepted.waitFor()
+  assert.equal(await button(dialog, 'Confirm rejection').count(), 0)
+  assert.equal(await select(2).isChecked(), true)
+  await call('reject', { file, revision: checked.revision, ids: [checked.changes[1].id], confirm: true })
+  await dialog.getByText('+Contact', { exact: true }).waitFor({ state: 'hidden' })
+  await accepted.waitFor()
+  await button(dialog, 'Back to Git changes').click()
+  await button(dialog, 'Review commit').click()
+  const message = dialog.getByRole('textbox', { name: 'Commit message' })
+  await message.fill('Keep this draft')
+  writeFileSync(footer, 'Updated footer\n')
+  const other = { ...file, path: 'footer.md' }
+  const { review: working } = await call('diff', { file: other })
+  await call('stage', { file: other, revision: working.revision })
+  const include = dialog.getByRole('checkbox', { name: 'Include footer.md' })
+  await include.waitFor()
+  assert.equal(await message.inputValue(), 'Keep this draft')
+  assert.equal(await message.evaluate(element => element === document.activeElement), true)
+  const staged = { ...other, group: 'staged' }
+  const { review: cached } = await call('diff', { file: staged })
+  await call('unstage', { file: staged, revision: cached.revision })
+  await include.waitFor({ state: 'hidden' })
+  const last = { ...file, group: 'staged' }
+  const { review: final } = await call('diff', { file: last })
+  await call('unstage', { file: last, revision: final.revision })
+  await dialog.getByText('No staged files available').waitFor()
+  assert.equal(await message.inputValue(), 'Keep this draft')
+  assert.equal(await message.evaluate(element => element === document.activeElement), true)
+  assert.equal((await page.evaluate(() => window.graphit.load())).activeId, target.canvasId)
 })

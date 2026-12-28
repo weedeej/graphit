@@ -1,6 +1,9 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, GitBranch, GitCommitHorizontal, History, Pencil, RefreshCw } from 'lucide-react'
-import type { GitChange, GitFileRequest, GitGroup, GitRepository, GitReviewAction, GitReviewFile, GitStageAction, GitTarget } from './git-types'
+import {
+  gitReviewKey, type GitChange, type GitFileRequest, type GitGroup, type GitRepository, type GitReviewAction,
+  type GitReviewFile, type GitStageAction, type GitTarget, type GitUpdate,
+} from './git-types'
 import { GitCommitView } from './git-commit-view'
 import { GitReviewView } from './git-review-view'
 import { InspectorPopover } from './inspector-popover'
@@ -13,15 +16,55 @@ const groups: Record<GitGroup, string> = {
 type View = GitFileRequest['view']
 type FileSelection = { repo: GitRepository; change: GitChange; view: View }
 type Selection = FileSelection | { repo: GitRepository; view: 'commit'; draft?: string }
+type CheckoutUpdate = Extract<GitUpdate, { kind: 'checkout' }>
 
-// Each target, refresh or file view mounts a new read. A late reply only reaches its own view.
-function GitRead<T>({ read, children }: { read: () => Promise<T>; children: (value: T) => ReactNode }) {
+function sameTarget(a: GitTarget, b: GitTarget) {
+  return 'chatId' in a ? 'chatId' in b && a.chatId === b.chatId && a.projectId === b.projectId
+    : 'canvasId' in b && a.canvasId === b.canvasId && a.nodeId === b.nodeId
+}
+
+// A late read or local reply must not overwrite a newer review.
+function GitRead<T>({ source, read, subscribe, children }: {
+  source: FileSelection
+  read: () => Promise<T>
+  subscribe?: (update: (value: T) => void) => (() => void) | undefined
+  children: (value: T, replace: (next: T) => void) => ReactNode
+}) {
   const [value, setValue] = useState<T>()
   const [error, setError] = useState('')
-  useEffect(() => { read().then(setValue).catch(e => setError(message(e))) }, [])
+  useEffect(() => {
+    let current = true
+    const unsubscribe = subscribe?.(next => {
+      current = false
+      setError('')
+      setValue(next)
+    })
+    read().then(next => {
+      if (!current) return
+      setError('')
+      setValue(next)
+    }).catch(e => { if (current) setError(message(e)) })
+    return () => { current = false; unsubscribe?.() }
+  }, [source])
   if (error) return <div role="alert">{error}</div>
   if (value === undefined) return <div role="status">Loading…</div>
-  return children(value)
+  return children(value, next => setValue(current => current === value ? next : current))
+}
+
+function reopen(list: GitRepository[], previous?: Selection, external = false): Selection | undefined {
+  if (!previous) return
+  // A remote commit or unstage can empty the index while the user is typing.
+  // The message stays in the same branch's editor, with a fresh, empty selection.
+  const keepDraft = external && previous.view === 'commit'
+  const repo = list.find(r => r.root === previous.repo.root && r.branch === previous.repo.branch &&
+    (keepDraft || r.head === previous.repo.head))
+  if (!repo) return
+  if (previous.view === 'commit') {
+    if (keepDraft || repo.changes.some(c => c.group === 'staged')) return { ...previous, repo }
+    return
+  }
+  const change = repo.changes.find(c => c.path === previous.change.path && c.group === previous.change.group)
+  if (change) return { repo, change, view: previous.view }
 }
 
 function Repository({ root, branch, head }: GitRepository) {
@@ -77,7 +120,10 @@ function FileList({ repo, evidence, open }: {
 function GitChanges({ target }: { target: GitTarget }) {
   const [repos, setRepos] = useState<GitRepository[]>()
   const [error, setError] = useState('')
-  const [selection, setSelection] = useState<Selection>()
+  const [selected, setSelection] = useState<Selection>()
+  const selection = repos && selected
+  const request = useRef(0)
+  const pending = useRef<CheckoutUpdate[]>([])
   const [saving, setSaving] = useState(false)
   const opener = useRef<HTMLButtonElement>(null)
   const reload = useRef<HTMLButtonElement>(null)
@@ -86,29 +132,39 @@ function GitChanges({ target }: { target: GitTarget }) {
     path: selection.change.path, group: selection.change.group,
   }
   const evidence = 'Codex reported editing this file in this ' + ('chatId' in target ? 'chat' : 'node')
+  const changed = useEffectEvent((update: GitUpdate) => {
+    if (update.kind !== 'checkout' || (repos && !repos.some(repo => repo.root === update.root))) return
+    void refresh(undefined, update)
+  })
+  useLayoutEffect(() => window.graphit.onGitChanged?.(changed), [])
   useEffect(() => { void refresh() }, [])
   useLayoutEffect(() => {
     if (!selection && opener.current) (opener.current.isConnected ? opener.current : reload.current)?.focus()
   }, [selection])
 
-  async function refresh(previous?: Selection) {
-    setSelection(undefined)
+  async function refresh(previous?: Selection, update?: CheckoutUpdate) {
+    const read = ++request.current
+    if (update) pending.current.push(update)
+    else {
+      setSelection(previous)
+      setRepos(undefined)
+    }
     setError('')
-    setRepos(undefined)
     try {
       const list = await window.graphit.gitChanges(target)
+      if (read !== request.current) return
+      // A single list read can supersede updates to several different files.
+      const changes = pending.current.splice(0)
       setRepos(list)
-      if (!previous) return
-      // Reopen only the same checkout, with a fresh review and no picks.
-      const repo = list.find(r => r.root === previous.repo.root && r.branch === previous.repo.branch && r.head === previous.repo.head)
-      if (!repo) return
-      if (previous.view === 'commit') {
-        if (repo.changes.some(c => c.group === 'staged')) setSelection({ ...previous, repo })
-        return
-      }
-      const change = repo.changes.find(c => c.path === previous.change.path && c.group === previous.change.group)
-      if (change) setSelection({ repo, change, view: previous.view })
+      setSelection(current => {
+        if (update && repos && current && !changes.some(({ root, path }) =>
+          current.repo.root === root && (!path || current.view === 'commit' || current.change.path === path))) return current
+        return reopen(list, current, !!update && !!repos)
+      })
     } catch (e) {
+      if (read !== request.current) return
+      pending.current = []
+      setSelection(undefined)
       setError(message(e))
     }
   }
@@ -168,13 +224,17 @@ function GitChanges({ target }: { target: GitTarget }) {
     {selection && file && <>
       <Repository {...selection.repo} />
       {selection.view === 'history' ? (
-        <GitRead key="history" read={() => window.graphit.gitFile(target, { ...file, view: 'history' })}>
+        <GitRead key="history" source={selection} read={() => window.graphit.gitFile(target, { ...file, view: 'history' })}>
           {text => text ? <pre tabIndex={0}>{text}</pre> : <div role="status">No history</div>}
         </GitRead>
       ) : (
-        <GitRead key="diff" read={() => window.graphit.gitReview(target, file)}>
-          {review => <GitReviewView initial={review} saving={saving} staged={file.group === 'staged'}
-            stage={action => stage(file, action)} apply={action => apply(file, action)} />}
+        <GitRead key="diff" source={selection} read={() => window.graphit.gitReview(target, file)}
+          subscribe={replace => window.graphit.onGitChanged?.(update => {
+            if (update.kind === 'review' && sameTarget(target, update.target) && gitReviewKey(file) === gitReviewKey(update.file)
+              && file.branch === update.file.branch && file.head === update.file.head) replace(update.review)
+          })}>
+          {(review, replace) => <GitReviewView key={review.diff} review={review} saving={saving} staged={file.group === 'staged'}
+            stage={action => stage(file, action)} apply={async action => replace(await apply(file, action))} />}
         </GitRead>
       )}
     </>}

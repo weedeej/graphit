@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowLeft, Check, ChevronRight, CircleAlert, Eye, FileDiff, GitBranch, GitCompare, ListChecks, LoaderCircle, RefreshCw,
@@ -8,10 +8,11 @@ import { Status } from './canvas'
 import type { Comparison } from './comparison'
 import type { AdoptionReview } from './git-compare'
 import { diffLines } from './git-diff-lines'
+import type { GitUpdate } from './git-types'
 import { previewChoices } from './preview-choices'
 import { PreviewSurface } from './preview-surface'
 import { useBrowserPreview, type PreviewChoice } from './result-preview'
-import { experimentGroups, type ExperimentGroup, type Project } from './shared'
+import { experimentGroups, sameExperimentGroup, type ExperimentGroup, type Project } from './shared'
 import { message } from './workspace'
 import './comparison-view.css'
 
@@ -167,8 +168,9 @@ function Column({ alternative, results, view, selection, showBase }: {
   )
 }
 
-function ComparisonDialog({ groups, close }: { groups: ExperimentGroup[]; close: () => void }) {
+function ComparisonDialog({ groups, projects, close }: { groups: ExperimentGroup[]; projects: Project[]; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const request = useRef(0)
   const [anchor, setAnchor] = useState(groups[0].anchorId)
   const [comparison, setComparison] = useState<Comparison>()
   const [view, setView] = useState<View>('Changes')
@@ -186,18 +188,35 @@ function ComparisonDialog({ groups, close }: { groups: ExperimentGroup[]; close:
     return () => element.close()
   }, [])
 
-  async function refresh(id = anchor) {
+  async function refresh(id = anchor, keepSelection = false) {
+    const read = ++request.current
     setAnchor(id)
     setError('')
-    setSelected(new Set())
+    if (!keepSelection) setSelected(new Set())
     setComparison(undefined)
     setReview(undefined)
     try {
-      setComparison(await window.graphit.compareExperiments(id))
+      const next = await window.graphit.compareExperiments(id)
+      if (read !== request.current) return
+      if (keepSelection) {
+        const available = new Set(next.alternatives.flatMap(item =>
+          item.files.flatMap(file => file.changes.map(change => change.id))))
+        setSelected(ids => new Set([...ids].filter(id => available.has(id))))
+      }
+      setComparison(next)
     } catch (e) {
-      setError(message(e))
+      if (read === request.current) setError(message(e))
     }
   }
+  const changed = useEffectEvent((update: GitUpdate) => {
+    if (update.kind !== 'checkout') return
+    const group = groups.find(item => item.anchorId === anchor)
+    if (group && (group.experiment.checkout.root === update.root ||
+      projects.some(project => project.folder === update.root && sameExperimentGroup(group.experiment, project.experiment)))) {
+      void refresh(anchor, true)
+    }
+  })
+  useLayoutEffect(() => window.graphit.onGitChanged?.(changed), [])
   useEffect(() => { void refresh() }, [])
 
   function toggle(ids: string[], value: boolean) {
@@ -212,14 +231,16 @@ function ComparisonDialog({ groups, close }: { groups: ExperimentGroup[]; close:
 
   async function submit(apply?: string) {
     if (!comparison || busy || !selected.size) return
+    const read = request.current
     setBusy(apply ? 'apply' : 'review')
     try {
       const next = await window.graphit.adoptExperiments(anchor, {
         revision: comparison.revision, ids: [...selected], ...(apply && { apply }),
       })
       if (next.applied) close()
-      else setReview(next)
+      else if (request.current === read) setReview(next)
     } catch (e) {
+      if (request.current !== read) return
       // A stale checkout or review must be refreshed before another write.
       setReview(undefined)
       setComparison(undefined)
@@ -307,6 +328,6 @@ export const ComparisonButton = memo(function ComparisonButton({ projects, proje
   return <>
     <button type="button" className="comparison-button" title={title} aria-label={title} aria-haspopup="dialog"
       aria-expanded={open} onClick={() => setOpen(true)}><GitCompare /></button>
-    {open && <ComparisonDialog groups={groups} close={() => setOpen(false)} />}
+    {open && <ComparisonDialog groups={groups} projects={projects} close={() => setOpen(false)} />}
   </>
 })

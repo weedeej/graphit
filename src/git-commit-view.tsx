@@ -1,4 +1,4 @@
-import { memo, useEffect, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { RefreshCw } from 'lucide-react'
 import type { GitCommitPreview, GitCommitRequest, GitRepository, GitTarget } from './git-types'
 import { message } from './workspace'
@@ -29,8 +29,13 @@ type CommitProps = {
 
 export function GitCommitView({ target, repo, initialDraft, cancel, refresh, committed, children }: CommitProps) {
   const { root, branch, head } = repo
-  const [request, setRequest] = useState<GitCommitRequest>({ root, branch, head, picks: [] })
-  const [files, setFiles] = useState<StagedFile[]>()
+  // Keep a focused draft when the index changes. Picks and previews belong
+  // only to the repository snapshot they were reviewed against.
+  const [selection, setSelection] = useState<{ repo: GitRepository; request: GitCommitRequest }>()
+  const request = useMemo<GitCommitRequest>(() =>
+    selection?.repo === repo ? selection.request : { root, branch, head, picks: [] }, [selection, repo])
+  const [available, setAvailable] = useState<{ repo: GitRepository; files: StagedFile[] }>()
+  const files = available?.repo === repo ? available.files : undefined
   const [result, setResult] = useState<{ request: GitCommitRequest; preview?: GitCommitPreview; error?: string }>()
   const [draft, setDraft] = useState(initialDraft ?? '')
   const [commitError, setCommitError] = useState('')
@@ -48,7 +53,7 @@ export function GitCommitView({ target, repo, initialDraft, cancel, refresh, com
     let current = true
     window.graphit.gitCommitPreview(target, request).then(preview => {
       if (!current) return
-      setFiles(preview.files)
+      setAvailable({ repo, files: preview.files })
       setResult({ request, preview })
     }).catch(e => {
       if (current) setResult({ request, error: message(e) })
@@ -68,7 +73,7 @@ export function GitCommitView({ target, repo, initialDraft, cancel, refresh, com
       if (included.size === hunks.length) picks.push({ path, revision })
       else if (included.size) picks.push({ path, revision, hunks: [...included] })
     }
-    setRequest({ ...request, picks })
+    setSelection({ repo, request: { ...request, picks } })
   }
 
   async function commit() {

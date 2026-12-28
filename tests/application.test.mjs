@@ -53,7 +53,13 @@ function fixture(t) {
   mkdirSync(userData)
   mkdirSync(sourceRoot)
   writeFileSync(join(sourceRoot, 'app-server'), '(' + appServer.toString() + ')()')
-  const application = createApplication({ userData, sourceRoot, safeStorage: { isEncryptionAvailable: () => false } })
+  const open = () => createApplication({ userData, sourceRoot, safeStorage: { isEncryptionAvailable: () => false } })
+  let application = open()
+  function restart() {
+    application.shutdown()
+    application = open()
+    return application
+  }
   t.after(async () => {
     application.shutdown()
     await rm(root, { recursive: true, force: true, maxRetries: 10 })
@@ -61,7 +67,7 @@ function fixture(t) {
   const saved = id => JSON.parse(readFileSync(join(userData, 'canvases', id, 'canvas.json'), 'utf8'))
   const registrations = join(sourceRoot, 'tools.json')
   const tools = () => existsSync(registrations) ? JSON.parse(readFileSync(registrations, 'utf8')).sort() : undefined
-  return { application, root, saved, tools }
+  return { application, restart, root, saved, tools }
 }
 
 test('external and desktop edits use the same saved library and reject invalid changes', async t => {
@@ -91,6 +97,101 @@ test('external and desktop edits use the same saved library and reject invalid c
   assert.deepEqual(external.snapshot().tabs, [original])
   assert.equal((await external.openProject(folder)).canvas.id, id)
   assert.deepEqual((await desktop.load()).tabs, [original, id])
+})
+
+test('older desktop and external graph copies cannot replace newer work or start a worker', async t => {
+  const { application: { desktop, external }, saved, tools } = fixture(t)
+  const { activeId: id, tabs } = desktop.snapshot()
+  const read = caller => caller.snapshot().canvases.find(canvas => canvas.id === id)
+  const older = read(desktop)
+  const remote = read(external)
+  const current = read(desktop).graph
+  current.title = 'Desktop'
+  await desktop.save(current, id)
+  current.title = 'More typing'
+  await desktop.save(current, id)
+  older.graph.nodes[0].title = 'Old draft'
+  await assert.rejects(desktop.save(older.graph, id), /canvas has changed/)
+  await assert.rejects(external.save(remote.graph, id), /canvas has changed/)
+
+  const base = structuredClone(read(desktop))
+  const refreshes = []
+  desktop.subscribe((event, canvas, change) => {
+    if (event === 'canvas-edited' && change === 'refresh') refreshes.push(canvas)
+  })
+  const latest = read(external).graph
+  latest.title = 'External'
+  await external.save(latest, id)
+  const nodeId = latest.nodes[0].id
+  await external.setNodeInputs(id, nodeId, { instruction: 'New instructions.' })
+  await external.renameCanvas(id, 'Updated title')
+  await external.setModelSettings({ canvasId: id, projectId: base.projectId }, { model: 'next' })
+  const expected = saved(id)
+  const draft = { ...base.graph, title: 'An edit from another frame' }
+  await assert.rejects(desktop.save(draft, id, [], base), /canvas has changed/)
+  await assert.rejects(desktop.save(draft, id), /canvas has changed/)
+  await assert.rejects(external.save(structuredClone(base.graph), id), /canvas has changed/)
+  for (const mode of ['run', 'resume', { retry: nodeId }]) {
+    await assert.rejects(desktop.run(draft, id, mode, base), /canvas has changed/)
+    await assert.rejects(desktop.run(base.graph, id, mode), /canvas has changed/)
+  }
+  assert.deepEqual(refreshes.at(-1).graph, expected.graph)
+  assert.deepEqual(saved(id), expected)
+  assert.deepEqual(desktop.snapshot().tabs, tabs)
+  assert.deepEqual(external.snapshot().live.runs, [])
+  assert.equal(tools(), undefined)
+
+  const fresh = structuredClone(read(desktop))
+  await desktop.save({ ...fresh.graph, title: 'New draft' }, id, fresh.groups, fresh)
+  assert.deepEqual(saved(id).graph, { ...expected.graph, title: 'New draft' })
+})
+
+test('a reopened profile refuses blind graph replacements and accepts a fresh draft', async t => {
+  const { application: { desktop }, restart, saved, tools } = fixture(t)
+  const { canvases: [{ graph, id }] } = desktop.snapshot()
+  const latest = { ...graph, title: 'Keep this revision' }
+  await desktop.save(latest, id)
+  const before = saved(id)
+  await assert.rejects(desktop.save(structuredClone(graph), id), /canvas has changed/)
+  const reopened = restart()
+  for (const caller of [reopened.desktop, reopened.external]) {
+    await assert.rejects(caller.save(graph, id), /canvas has changed/)
+    await assert.rejects(caller.run(graph, id, 'run'), /canvas has changed/)
+  }
+  assert.equal(tools(), undefined)
+  assert.deepEqual(saved(id), before)
+  const current = reopened.external.snapshot().canvases[0].graph
+  current.title = 'After reopen'
+  await reopened.external.save(current, id)
+  assert.deepEqual(saved(id).graph, current)
+})
+
+test('stale group and review submissions preserve the latest frames and decisions', async t => {
+  const { application: { desktop, external }, saved } = fixture(t)
+  const { projects: [{ id: projectId }] } = desktop.snapshot()
+  const { id, graph } = await external.proposeCanvas(projectId, {
+    title: 'Draft', nodes: [
+      { id: 'write', title: 'Write', instruction: 'Draft a page.' },
+      { id: 'check', title: 'Check', instruction: 'Check the draft.' },
+    ], edges: [{ source: 'write', target: 'check' }],
+  })
+  const read = () => desktop.snapshot().canvases.find(canvas => canvas.id === id)
+  const pending = read()
+  await external.reviewCanvas(id, 'reject', graph.startId)
+  await assert.rejects(desktop.reviewCanvas(id, 'accept', graph.startId, pending), /canvas has changed/)
+  assert.equal(saved(id).graph.nodes[0].rejected, true)
+  const reviewed = await desktop.reviewCanvas(id, 'accept', undefined, read())
+  const { groupId } = await external.editGraph(id, { kind: 'group', nodeIds: graph.nodes.map(node => node.id) })
+  const grouped = read()
+  await external.editGraph(id, { kind: 'collapse', groupId, collapsed: true })
+  const latest = saved(id)
+  assert.equal(latest.groups[0].collapsed, true)
+  await assert.rejects(desktop.save(reviewed.graph, id, [], reviewed), /canvas has changed/)
+  await assert.rejects(desktop.setCanvasGroups(id, [], grouped), /canvas has changed/)
+  await assert.rejects(desktop.setCanvasGroups(id, []), /canvas has changed/)
+  assert.deepEqual(saved(id), latest)
+  await desktop.setCanvasGroups(id, [], read())
+  assert.deepEqual(saved(id).groups, [])
 })
 
 test('external edits respect desktop runs and retire dependent checkpoints on the selected canvas', async t => {

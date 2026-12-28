@@ -50,7 +50,14 @@ async function workspace(t: TestContext, store: LibraryStore) {
       contents: `
         import { createRoot } from 'react-dom/client'
         import { useWorkspace } from './workspace'
-        window.graphit = { save, reviewCanvas, newCanvas, setTabs, onProgress: () => () => {} }
+        window.graphit = {
+          save, reviewCanvas, newCanvas, setTabs, onProgress: () => () => {},
+          onCanvasEdited(callback) {
+            const receive = event => callback(...event.detail)
+            window.addEventListener('canvas-edited', receive)
+            return () => window.removeEventListener('canvas-edited', receive)
+          },
+        }
         localStorage.setItem('graphit.modelSettings.' + initial.projects[0].id, JSON.stringify({ model: 'unrelated' }))
         function Host() {
           const app = useWorkspace(initial)
@@ -65,7 +72,12 @@ async function workspace(t: TestContext, store: LibraryStore) {
             <button onClick={() => app.review(doc, 'reject', doc.graph.startId)}>Reject start</button>
             <button onClick={() => app.review(doc, 'accept', doc.graph.startId)}>Accept start</button>
             <button onClick={() => app.review(doc, 'accept')}>Accept remaining</button>
-            <output>{JSON.stringify({ graph: doc.graph, progress: doc.progress })}</output>
+            <button onClick={() => {
+              app.editGraph(doc, { ...doc.graph, title: 'My title' })
+              app.update(doc.id, current => ({ ...current, selection: 'files' }))
+              app.changeComposer(doc.id, doc.progress[0], { text: 'Local draft', mentions: [], error: 'Not sent' })
+            }}>Edit locally</button>
+            <output data-selection={doc.selection}>{JSON.stringify({ graph: doc.graph, progress: doc.progress })}</output>
             {app.error && <div role="alert">{app.error}</div>}
           </>
         }
@@ -78,6 +90,27 @@ async function workspace(t: TestContext, store: LibraryStore) {
   const current = async () => JSON.parse(await page.locator('output').innerText())
   return { page, click, current }
 }
+
+test('a checkpoint withdrawal preserves the open graph, selection, surviving draft and Undo history', async t => {
+  const { store, graph, id } = setup(t)
+  const { page, click, current } = await workspace(t, store)
+  await click('Edit locally')
+  await t.waitFor(() => assert.equal(store.canvas(id).graph.title, 'My title'))
+  const draft = await current()
+  assert.equal(draft.progress[0].composer.text, 'Local draft')
+
+  const changed = structuredClone(graph)
+  changed.nodes[1].instruction = 'Review the new docs.'
+  store.edit(id, changed)
+  await page.evaluate(canvas => window.dispatchEvent(new CustomEvent('canvas-edited', {
+    detail: [canvas, 'checkpoints'],
+  })), store.canvas(id))
+  const progress = [draft.progress[0], draft.progress[2]]
+  await t.waitFor(async () => assert.deepEqual(await current(), { graph: draft.graph, progress }))
+  assert.equal(await page.locator('output').getAttribute('data-selection'), 'files')
+  await click('Undo')
+  assert.deepEqual(await current(), { graph, progress })
+})
 
 test('workspace model edits, Undo, Redo and Reset leave stale results cleared and determine the next canvas choice', async t => {
   const { store, open, id, graph, results } = setup(t)

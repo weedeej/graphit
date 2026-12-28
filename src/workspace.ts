@@ -10,7 +10,7 @@ import {
 } from './plan'
 import type { ResultNote } from './result-evidence'
 import {
-  hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, type CanvasDoc, type CanvasGroupState,
+  hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, type CanvasBase, type CanvasDoc, type CanvasGroupState,
   type ChoicePin, type Graph, type ModelPreferenceScope, type ModelSettings, type Progress, type Project, type PromptRequest,
   type RunMode, type SettingsChange,
 } from './shared'
@@ -31,6 +31,9 @@ export type NodeProgress = Progress & {
 
 export type Document = Omit<CanvasDoc, 'progress' | 'groups'> & {
   progress: NodeProgress[]
+  // Every replacement names the graph and visible frames it was edited from.
+  // A failed disk write can leave a local draft ahead of this base.
+  base: CanvasBase
   // Keep deleted members here for Undo. Only project and persist members in the current graph.
   groups: CanvasGroupState[]
   past: Graph[]
@@ -87,6 +90,10 @@ function checkpointGraph(doc: Document, saved: Graph) {
   }
 }
 
+function canvasBase({ graph, groups }: CanvasBase): CanvasBase {
+  return { graph, groups: normalizeCanvasGroups(graph, groups) }
+}
+
 function openDocument(canvas: CanvasDoc, live?: DesktopSession['live']): Document {
   const run = live?.runs.find(run => run.canvasId === canvas.id)
   const progress = run ? canvas.progress.map(event => {
@@ -98,7 +105,7 @@ function openDocument(canvas: CanvasDoc, live?: DesktopSession['live']): Documen
     return steer ? { ...event, steerId: steer.steerId } : event
   }) : canvas.progress
   return {
-    ...canvas, progress, groups: normalizeCanvasGroups(canvas.graph, canvas.groups),
+    ...canvas, progress, base: canvasBase(canvas), groups: normalizeCanvasGroups(canvas.graph, canvas.groups),
     past: [], future: [], selection: null, showActivity: !!run,
     activityScope: run && { start: 0, dispatchId: run.dispatchId },
     busy: !!run, reviewing: false, stopping: run?.stopping ?? false, unread: new Set(),
@@ -134,15 +141,21 @@ function selectionAfterEdit(selection: Selection, graph: Graph): Selection {
   return graph.edges.find(edge => sameEdge(edge, selection)) ?? null
 }
 
-function updatedGroups(doc: Document, groups: CanvasGroupState[]) {
-  const visible = new Set(normalizeCanvasGroups(doc.graph, doc.groups).map(group => group.id))
+function updatedGroups(doc: Document, { graph, groups = [] }: CanvasDoc) {
+  const visible = new Set(normalizeCanvasGroups(graph, doc.groups).map(group => group.id))
+  const present = new Set(graph.nodes.map(node => node.id))
   const incoming = new Map(groups.map(group => [group.id, group]))
   const claimed = new Set(groups.flatMap(group => group.ids))
   const retained = doc.groups.flatMap(group => {
     const next = incoming.get(group.id)
     if (next) {
       incoming.delete(group.id)
-      return { ...group, collapsed: next.collapsed }
+      // The same frame can have different members in the submitted graph.
+      const ids = [...next.ids]
+      group.ids.forEach((id, index) => {
+        if (!present.has(id)) ids.splice(index, 0, id)
+      })
+      return { ...next, ids }
     }
     // Only groups hidden by deletion can return on Undo. Regrouping takes precedence.
     return visible.has(group.id) || group.ids.some(id => claimed.has(id)) ? [] : group
@@ -167,7 +180,7 @@ function reviewedDocument(doc: Document, canvas: CanvasDoc): Document {
     return { ...graph, nodes }
   }
   return {
-    ...doc, ...canvas, groups: doc.groups, reviewing: false,
+    ...doc, ...canvas, base: canvasBase(canvas), groups: doc.groups, reviewing: false,
     past: doc.past.map(keepDecision), future: doc.future.map(keepDecision),
   }
 }
@@ -176,9 +189,9 @@ export function message(e: unknown) {
   return e instanceof Error ? e.message : String(e)
 }
 
-async function saveGraph(doc: Document, graph = doc.graph) {
+async function saveGraph(doc: Document, next: CanvasBase) {
   try {
-    await window.graphit.save(graph, doc.id, normalizeCanvasGroups(graph, doc.groups))
+    await window.graphit.save(next.graph, doc.id, next.groups, doc.base)
   } catch (e) {
     throw new Error('Could not save the canvas. ' + message(e))
   }
@@ -257,10 +270,12 @@ export function useWorkspace(initial: DesktopSession) {
         // Merge into the current draft. The service already saved this edit.
         update(target.canvasId, doc => {
           if (doc.projectId !== target.projectId) return doc
-          const graph = target.nodeId === undefined ? chooseCanvasModel(doc.graph, settings) : {
-            ...doc.graph, nodes: doc.graph.nodes.map(node => node.id === target.nodeId ? chooseModel(node, settings) : node),
+          const choose = (graph: Graph) => target.nodeId === undefined ? chooseCanvasModel(graph, settings) : {
+            ...graph, nodes: graph.nodes.map(node => node.id === target.nodeId ? chooseModel(node, settings) : node),
           }
-          return applyGraph(doc, graph, { past: [...doc.past, doc.graph], future: [] }, lastInteractedAt)
+          const graph = choose(doc.graph)
+          const base = { ...doc.base, graph: doc.graph === doc.base.graph ? graph : choose(doc.base.graph) }
+          return applyGraph({ ...doc, base }, graph, { past: [...doc.past, doc.graph], future: [] }, lastInteractedAt)
         })
       }
     }
@@ -284,9 +299,14 @@ export function useWorkspace(initial: DesktopSession) {
 
   useEffect(() => window.graphit.onCanvasRenamed?.((id, title, lastInteractedAt) => {
     // Keep the editor's current draft and make the rename a single undo step.
-    update(id, doc => doc.graph.title === title ? doc : {
-      ...doc, graph: { ...doc.graph, title }, past: [...doc.past, doc.graph], future: [],
-      lastInteractedAt: lastInteractedAt ?? doc.lastInteractedAt,
+    update(id, doc => {
+      const graph = { ...doc.graph, title }
+      const base = { ...doc.base, graph: doc.graph === doc.base.graph ? graph : { ...doc.base.graph, title } }
+      if (doc.graph.title === title) return { ...doc, base }
+      return {
+        ...doc, graph, base, past: [...doc.past, doc.graph], future: [],
+        lastInteractedAt: lastInteractedAt ?? doc.lastInteractedAt,
+      }
     })
   }), [update])
 
@@ -335,14 +355,34 @@ export function useWorkspace(initial: DesktopSession) {
 
   useEffect(() => window.graphit.onCanvasEdited?.((canvas, change) => {
     update(canvas.id, doc => {
+      if (change === 'checkpoints') {
+        // The same dispatch may have settled before its desktop reply arrives.
+        if (doc.busy && !doc.run) return doc
+        if (doc.run && canvas.run && doc.run.dispatchId !== canvas.run.dispatchId) return doc
+        // Only withdraw invalid results. Surviving entries own the editor's
+        // drafts and the local graph may already have retired more entries.
+        const retained = new Set(canvas.progress.map(event => event.nodeId))
+        return { ...doc, run: canvas.run, progress: doc.progress.filter(event => retained.has(event.nodeId)) }
+      }
       if (change === 'review') return reviewedDocument(doc, canvas)
+      const base = canvasBase(canvas)
+      const groups = updatedGroups(doc, canvas)
       if (change === 'groups') {
         // Group changes can arrive during a run. Keep live progress and drafts.
-        return { ...doc, groups: updatedGroups(doc, canvas.groups ?? []), lastInteractedAt: canvas.lastInteractedAt }
+        return { ...doc, base, groups, lastInteractedAt: canvas.lastInteractedAt }
+      }
+      if (change === 'refresh') {
+        // A rejected write is not an undo step. The ordered event stream
+        // also carries any edits made after the conflict was detected.
+        const next = doc.busy && canvas.run?.status === 'running' ? doc : { ...doc, ...canvas }
+        return {
+          ...next, base, graph: canvas.graph, groups,
+          selection: selectionAfterEdit(doc.selection, canvas.graph),
+        }
       }
       // Use the saved checkpoints and keep deleted group members available for Undo.
       return {
-        ...doc, ...canvas, groups: doc.groups, past: [...doc.past, doc.graph], future: [],
+        ...doc, ...canvas, base, groups, past: [...doc.past, doc.graph], future: [],
         selection: selectionAfterEdit(doc.selection, canvas.graph),
       }
     })
@@ -354,10 +394,12 @@ export function useWorkspace(initial: DesktopSession) {
     update(id, prev => ({ ...prev, reviewing: true }))
     try {
       // Review reads the saved graph. Retry any unsaved edits before replacing the local copy.
-      await saveGraph(doc)
+      const base = canvasBase(doc)
+      await saveGraph(doc, base)
+      update(id, prev => prev.base === doc.base ? { ...prev, base } : prev)
       warn('')
-      const canvas = await window.graphit.reviewCanvas(id, decision, nodeId)
-      update(id, prev => reviewedDocument(prev, canvas))
+      const canvas = await window.graphit.reviewCanvas(id, decision, nodeId, base)
+      update(id, prev => prev.base === base ? reviewedDocument(prev, canvas) : { ...prev, reviewing: false })
     } catch (e) {
       update(id, prev => ({ ...prev, reviewing: false }))
       warn(message(e))
@@ -489,9 +531,11 @@ export function useWorkspace(initial: DesktopSession) {
         }
       }
       const progress = [...doc.progress.filter(p => p.nodeId !== event.nodeId), result]
-      const graph = saved && checkpointGraph(doc, saved)
-      if (!graph || graph === doc.graph) return { ...doc, progress }
-      return { ...doc, graph, progress, past: [...doc.past, doc.graph], future: [] }
+      if (!saved) return { ...doc, progress }
+      const graph = checkpointGraph(doc, saved)
+      const base = { ...doc.base, graph: saved }
+      if (graph === doc.graph) return { ...doc, base, progress }
+      return { ...doc, base, graph, progress, past: [...doc.past, doc.graph], future: [] }
     })
   }), [update])
 
@@ -529,9 +573,13 @@ export function useWorkspace(initial: DesktopSession) {
   }), [update])
 
   function changeGroups(doc: Document, groups: CanvasGroupState[]) {
-    update(doc.id, prev => ({ ...prev, groups }))
-    window.graphit.setCanvasGroups(doc.id, normalizeCanvasGroups(doc.graph, groups))
-      .catch(e => warn('Could not save the canvas. ' + message(e)))
+    const next = normalizeCanvasGroups(doc.base.graph, groups)
+    const base = { ...doc.base, groups: next }
+    update(doc.id, prev => prev.base === doc.base ? { ...prev, base, groups } : prev)
+    window.graphit.setCanvasGroups(doc.id, next, doc.base).catch(e => {
+      update(doc.id, prev => prev.base === base ? { ...prev, base: doc.base } : prev)
+      warn('Could not save the canvas. ' + message(e))
+    })
   }
 
   function applyGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>,
@@ -544,9 +592,14 @@ export function useWorkspace(initial: DesktopSession) {
   function changeGraph(doc: Document, graph: Graph, history: Pick<Document, 'past' | 'future'>) {
     if (doc.busy || doc.reviewing) return
     const lastInteractedAt = Date.now()
-    update(doc.id, prev => applyGraph(prev, graph, history, lastInteractedAt))
+    const base = canvasBase({ graph, groups: doc.groups })
+    update(doc.id, prev => prev.base === doc.base
+      ? applyGraph({ ...prev, base }, graph, history, lastInteractedAt) : prev)
     warn('')
-    saveGraph(doc, graph).catch(e => warn(message(e)))
+    saveGraph(doc, base).catch(e => {
+      update(doc.id, prev => prev.base === base ? { ...prev, base: doc.base } : prev)
+      warn(message(e))
+    })
   }
 
   function editGraph(doc: Document, next: Graph, merge = false) {
@@ -573,6 +626,7 @@ export function useWorkspace(initial: DesktopSession) {
     if (doc.busy || doc.reviewing || hasPending(doc.graph) || active.current.has(doc.id)) return
     const { id } = doc
     const owner = { stopping: false }
+    const base = { ...doc.base, graph: doc.graph }
     active.current.set(id, owner)
     clearRunPrompts(id)
     let retained: Progress[] | undefined
@@ -580,14 +634,18 @@ export function useWorkspace(initial: DesktopSession) {
       const progress = prepareRun(doc.graph, doc.progress, mode, doc.run).retained
       retained = progress
       update(id, prev => ({
-        ...prev, progress, run: undefined, selection: null, showActivity: true, busy: true, stopping: false,
+        ...prev, base, progress, run: undefined, selection: null, showActivity: true, busy: true, stopping: false,
         activityScope: { start: prev.activity.length },
       }))
       warn('')
-      const saved = await window.graphit.run(doc.graph, id, mode)
+      const saved = await window.graphit.run(doc.graph, id, mode, doc.base)
       // Another client may already own this canvas by the time the IPC reply arrives.
       if (active.current.get(id) !== owner) return
-      update(id, prev => finishRun(saved ? { ...prev, run: saved } : prev, doc.graph))
+      update(id, prev => {
+        // A later edit can retire checkpoints before the terminal reply.
+        const retired = prev.run?.dispatchId === saved?.dispatchId && prev.run?.nodes.some(node => node.status === 'stale')
+        return finishRun(saved && !retired ? { ...prev, run: saved } : prev, doc.graph)
+      })
     } catch (e) {
       if (active.current.get(id) !== owner) return
       // A rejected run can already have committed results. The invoke reply can
@@ -599,6 +657,9 @@ export function useWorkspace(initial: DesktopSession) {
       const newAttempt = saved?.run && saved.run.dispatchId !== doc.run?.dispatchId &&
         (saved.run.buildDecisions || saved.usageAttempts?.some(attempt => !known.has(attempt.attemptId)))
       update(id, prev => {
+        if (prev.base !== base && prev.graph !== doc.graph && prev.run?.status !== 'running') {
+          return finishRun(prev, doc.graph, true)
+        }
         // No committed event means dispatch may have failed before saving local edits.
         const started = retained && (prev.progress !== retained || newAttempt)
         const current = started ? saved ?? prev : doc
@@ -610,7 +671,7 @@ export function useWorkspace(initial: DesktopSession) {
           return settledProgress(event, prev.progress.find(p => p.nodeId === nodeId))
         })
         return finishRun({
-          ...prev, graph: current.graph, run: current.run, progress,
+          ...prev, base: current === doc ? doc.base : canvasBase(current), graph: current.graph, run: current.run, progress,
           usageAttempts: current.usageAttempts, activity: current.activity,
         }, doc.graph, true)
       })

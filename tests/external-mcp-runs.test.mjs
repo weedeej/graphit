@@ -290,7 +290,7 @@ test('a reconnected HTTP client sees desktop progress, pending input, logs and c
   const { host: { desktop }, target, call, denied, client, credentials, connect, check, canvas } = await fixture(t)
   const plan = structuredClone(graph)
   plan.nodes[1].needs = [{ kind: 'source', producerIds: ['draft'], reason: 'Review the draft' }]
-  const local = desktop.run(plan, target.canvasId, 'run')
+  const local = desktop.run(plan, target.canvasId, 'run', { graph })
   await check()
   const { id: runId, dispatchId } = canvas().run
   const ids = { ...target, runId, dispatchId }

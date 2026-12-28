@@ -58,6 +58,7 @@ export function isolatedHost(safeStorage = { isEncryptionAvailable: () => false 
   let application = open()
   return {
     root, userData,
+    attachDesktop: () => application.attachDesktop(),
     get desktop() { return application.desktop },
     get external() { return application.external },
     async startHttp() {

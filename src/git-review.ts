@@ -305,7 +305,7 @@ export async function reviewedFile(folder: GitWorkspace, activity: Event[], file
 }
 
 export async function gitReview(folder: GitWorkspace, activity: Event[], file: GitReviewFile, previous?: GitReviewState,
-  action?: GitReviewAction, current?: () => boolean): Promise<{ review: GitReview; state?: GitReviewState }> {
+  action?: GitReviewAction, current?: () => boolean, onReplaced?: () => void): Promise<{ review: GitReview; state?: GitReviewState }> {
   const opened = await reviewedFile(folder, activity, file, previous)
   const { source, review, choices, restore } = opened
   let { state } = opened
@@ -338,6 +338,7 @@ export async function gitReview(folder: GitWorkspace, activity: Event[], file: G
   for (const [id, block] of choices) (action.ids.includes(id) ? selected : remaining).push(block)
   const next = source.kind === 'add' ? undefined : source.kind === 'delete' ? restore : revert(source, selected)
   replace(file, source.work, next, source.work.mode || (source.index.startsWith('100755 ') ? 0o755 : 0o644))
+  onReplaced?.()
   if (selected.length === source.blocks.length) {
     state = { snapshot: '', accepted: [], comments: [] }
     return { review: { revision: hash(JSON.stringify(state)), diff: '', changes: [], comments: [], clean: true }, state }

@@ -27,6 +27,11 @@ const graphit: Graphit = {
     return () => ipcRenderer.removeListener('settings-changed', receive)
   },
   gitChanges: target => invoke('git-changes', target),
+  onGitChanged(callback) {
+    const receive = (_event: IpcRendererEvent, ...args: Parameters<typeof callback>) => callback(...args)
+    ipcRenderer.on('git-changed', receive)
+    return () => ipcRenderer.removeListener('git-changed', receive)
+  },
   gitFile: (target, request) => invoke('git-file', target, request),
   gitReview: (target, file, action) => invoke('git-review', target, file, action),
   gitStage: (target, file, action) => invoke('git-stage', target, file, action),
@@ -80,12 +85,12 @@ const graphit: Graphit = {
     ipcRenderer.on('canvas-completion', receive)
     return () => ipcRenderer.removeListener('canvas-completion', receive)
   },
-  reviewCanvas: (id, decision, nodeId) => invoke('review-canvas', id, decision, nodeId),
+  reviewCanvas: (...args) => invoke('review-canvas', ...args),
   setTabs: (tabs, activeId) => invoke('set-tabs', tabs, activeId),
   interact: canvasId => invoke('interact', canvasId),
-  setCanvasGroups: (canvasId, groups) => invoke('set-canvas-groups', canvasId, groups),
+  setCanvasGroups: (...args) => invoke('set-canvas-groups', ...args),
   save: (...args) => invoke('save', ...args),
-  run: (graph, canvasId, mode) => invoke('run', graph, canvasId, mode),
+  run: (...args) => invoke('run', ...args),
   stop: (canvasId) => invoke('stop', canvasId),
   codexStatus: () => invoke('codex-status'),
   listModels: (projectId, provider) => invoke('list-models', projectId, provider),

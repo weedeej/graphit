@@ -247,11 +247,17 @@ function requireResolvedDecisions(canvas: CanvasDoc, nodeId: string) {
 export class LibraryStore {
   readonly data: Library
   private readonly index: string
+  // A legacy desktop draft can initialize a newly created canvas once.
+  // Restored graphs and frames always require their original edit base.
+  private readonly fresh = new WeakSet<CanvasDoc>()
   // Persist alongside the dispatch, but keep request history out of the
   // canvas snapshots shared with the editor and workers.
   private readonly launches = new Map<string, LaunchReceipt[]>()
 
-  constructor(private readonly profile: string, initialFolder: string, private readonly checkSelection?: CheckCanvasSelection) {
+  constructor(
+    private readonly profile: string, initialFolder: string, private readonly checkSelection?: CheckCanvasSelection,
+    private readonly onCheckpointsChanged?: (canvas: CanvasDoc) => void,
+  ) {
     this.index = join(profile, 'library.json')
     const manifest = readOptional(this.index)
     if (manifest === undefined) {
@@ -264,6 +270,7 @@ export class LibraryStore {
       if (graph) canvas.lastInteractedAt = statSync(join(profile, 'graph.json')).mtime.getTime()
       this.data = { projects: [project], canvases: [canvas], tabs: [canvas.id], activeId: canvas.id }
       this.write(canvas)
+      if (!graph) this.fresh.add(canvas)
       this.saveIndex(this.data)
       return
     }
@@ -375,7 +382,22 @@ export class LibraryStore {
     if (previous && doc.graph !== previous.graph) withSnapshot(folder, previous.graph, commit)
     else commit()
     if (launches) this.launches.set(doc.id, launches)
-    if (previous) Object.assign(previous, doc)
+    if (previous) {
+      if (doc.graph !== previous.graph || doc.groups !== previous.groups) this.fresh.delete(previous)
+      Object.assign(previous, doc)
+    }
+  }
+
+  isFresh(canvas: CanvasDoc) {
+    return this.fresh.has(canvas)
+  }
+
+  // Rechecking inputs can retire results on another canvas before the
+  // requested launch passes readiness. Publish each committed change.
+  private writeRecovered(doc: CanvasDoc, previous: CanvasDoc, index = this.data) {
+    const changed = doc.progress.length !== previous.progress.length || !isDeepStrictEqual(doc.run, previous.run)
+    this.write(doc, previous, index)
+    if (changed) this.onCheckpointsChanged?.(previous)
   }
 
   canvas(id: unknown) {
@@ -397,7 +419,7 @@ export class LibraryStore {
     for (const doc of this.data.canvases) {
       if (doc.projectId !== previous.id || doc.run?.status === 'running') continue
       const next = afterAgentModelChange(doc, before, after)
-      if (next !== doc) this.write(next, doc)
+      if (next !== doc) this.writeRecovered(next, doc)
     }
   }
 
@@ -532,6 +554,7 @@ export class LibraryStore {
       checkedFolder(project)
       Object.assign(canvas.graph, selection ?? newCanvasSelection(known?.modelPreferences))
       this.write(canvas)
+      this.fresh.add(canvas)
     }
     this.saveIndex({
       ...this.data,
@@ -628,6 +651,7 @@ export class LibraryStore {
     selection = newCanvasSelection(this.project(canvas.projectId).modelPreferences), data = this.data) {
     Object.assign(canvas.graph, selection)
     this.write(canvas)
+    this.fresh.add(canvas)
     this.saveIndex({
       ...data, canvases: [...data.canvases, canvas], tabs: [...data.tabs, canvas.id], activeId,
     })
@@ -753,7 +777,7 @@ export class LibraryStore {
     if (canvas.gitReviews) next.gitReviews = canvas.gitReviews.filter(r => graph.nodes.some(node => node.id === r.nodeId))
     const index = sameModelSettings(canvas.graph.modelSettings, graph.modelSettings) ? this.data
       : withPreference(this.data, project, 'lastCanvas', graph.modelSettings, true)
-    this.write({ ...next, activity, lastInteractedAt: Date.now() }, canvas, index)
+    this.writeRecovered({ ...next, activity, lastInteractedAt: Date.now() }, canvas, index)
   }
 
   begin(id: string, mode: RunMode) {
@@ -784,7 +808,7 @@ export class LibraryStore {
     const [prior, ...sources] = this.recover([...linked.values()])
     for (const doc of sources) {
       const previous = linked.get(doc.id)!
-      if (!isDeepStrictEqual(doc, previous)) this.write(doc, previous)
+      if (!isDeepStrictEqual(doc, previous)) this.writeRecovered(doc, previous)
     }
     const { modelPreferences } = this.project(canvas.projectId)
     const { canvas: next, plan } = beginRun(prior, mode, folder, this.data.canvases, modelPreferences)

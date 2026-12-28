@@ -178,6 +178,8 @@ test('HTTP Git tools respect project and checkout grants, including edits from Q
 
 test('node comments and decisions apply only to eligible edits, preserving nearby work and the index', async t => {
   const { desktop, folder, git, graph, node, target, chat, call, denied } = await fixture(t)
+  const updates = []
+  t.after(desktop.subscribe((type, update) => { if (type === 'git-changed') updates.push(update) }))
   const links = join(folder, 'links.md')
   const staged = base.replace('Jobs', 'Careers')
   writeFileSync(links, staged)
@@ -204,6 +206,7 @@ test('node comments and decisions apply only to eligible edits, preserving nearb
   await denied('accept', target, { file, revision: review.revision, ids: [keep.id] })
   const { review: accepted } = await call('accept', target, { file, revision: commented.revision, ids: [keep.id] })
   assert.equal(accepted.changes[0].accepted, true)
+  assert.deepEqual(updates.splice(0), [commented, accepted].map(review => ({ kind: 'review', target: node, file, review })))
   const { review: isolated } = await call('diff', chat, { file })
   assert.deepEqual(isolated.comments, [])
   assert.deepEqual(isolated.changes, [])
@@ -214,6 +217,7 @@ test('node comments and decisions apply only to eligible edits, preserving nearb
   await denied('reject', target, { ...reject, ids: [remove.id, keep.id], confirm: true })
   assert.equal(readFileSync(links, 'utf8'), local.replace('Home', 'Overview').replace('Help', 'Support center'))
   const { review: remaining } = await call('reject', target, { ...reject, confirm: true })
+  assert.deepEqual(updates, [{ kind: 'checkout', root, path: file.path }])
   assert.deepEqual(remaining, await desktop.gitReview(node, file))
   assert.deepEqual((await call('diff', target, { file })).review, remaining)
   assert.deepEqual(remaining.comments, [note])
@@ -224,6 +228,8 @@ test('node comments and decisions apply only to eligible edits, preserving nearb
 
 test('node and Quick Chat stage and undo a hunk, then commit exactly the confirmed fresh preview', async t => {
   const { desktop, folder, git, target, chat, call, denied } = await fixture(t)
+  const updates = []
+  t.after(desktop.subscribe((type, update) => { if (type === 'git-changed') updates.push(update) }))
   const links = join(folder, 'links.md')
   const staged = base.replace('Jobs', 'Careers')
   writeFileSync(links, staged)
@@ -270,6 +276,8 @@ test('node and Quick Chat stage and undo a hunk, then commit exactly the confirm
   assert.equal(git('rev-parse', 'HEAD').trim(), head)
   const { args: next, diff } = await previewFirstHunk()
   const { commitId } = await call('commit', chat, { ...next, confirm: true })
+  const checkoutUpdate = { kind: 'checkout', root, path: file.path }
+  assert.deepEqual(updates, [checkoutUpdate, checkoutUpdate, checkoutUpdate, { kind: 'checkout', root }])
   assert.equal(git('rev-parse', 'HEAD').trim(), commitId)
   assert.equal(git('rev-parse', 'HEAD^').trim(), head)
   assert.equal(git('log', '-1', '--format=%s').trim(), next.message)

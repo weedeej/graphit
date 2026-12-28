@@ -2,7 +2,7 @@ import type { ChildNeed } from './child-needs'
 import type { CodexAnswer, CodexPrompt } from './codex-request'
 import type {
   GitCommitAction, GitCommitPreview, GitCommitRequest, GitFileRequest, GitRepository, GitReview, GitReviewAction,
-  GitReviewFile, GitStageAction, GitTarget,
+  GitReviewFile, GitStageAction, GitTarget, GitUpdate,
 } from './git-types'
 import type { ContextLinks } from './node-context'
 import type { PinDraft, PinKind, PinOrigin, PinScope, ProjectPin } from './project-pins'
@@ -248,6 +248,7 @@ export type Project = {
   modelPreferences?: ModelPreferences
 }
 export type CanvasGroupState = { id: string; ids: string[]; collapsed: boolean }
+export type CanvasBase = { graph: Graph; groups?: CanvasGroupState[] }
 export type CanvasDoc = {
   id: string
   projectId: string
@@ -320,6 +321,7 @@ export interface Graphit {
   setChatModelSettings(chatId: string, projectId: string, settings?: ModelSettings): Promise<void>
   onSettingsChanged(callback: (change: SettingsChange) => void): () => void
   gitChanges(target: GitTarget): Promise<GitRepository[]>
+  onGitChanged(callback: (update: GitUpdate) => void): () => void
   gitFile(target: GitTarget, request: GitFileRequest): Promise<string>
   gitReview(target: GitTarget, file: GitReviewFile, action?: GitReviewAction): Promise<GitReview>
   gitStage(target: GitTarget, file: GitReviewFile, action: GitStageAction): Promise<void>
@@ -342,17 +344,17 @@ export interface Graphit {
   openBrowserPreview(projectId: string, source: string, html?: string): Promise<import('./browser-preview').BrowserPreview>
   closeBrowserPreview(url: string): Promise<void>
   onCanvasProposed(callback: (canvas: CanvasDoc, project?: Project) => void): () => void
-  onCanvasEdited(callback: (canvas: CanvasDoc, change: 'graph' | 'groups' | 'review') => void): () => void
+  onCanvasEdited(callback: (canvas: CanvasDoc, change: 'graph' | 'groups' | 'review' | 'refresh' | 'checkpoints') => void): () => void
   onCanvasRenamed(callback: (id: string, title: string, lastInteractedAt?: number) => void): () => void
   setCanvasCompleted(id: string, completed: boolean): Promise<void>
   setAutoCompleteDays(days?: number): Promise<void>
   onCanvasCompletion(callback: (ids: string[], completed: boolean, lastInteractedAt?: number) => void): () => void
-  reviewCanvas(id: string, decision: 'accept' | 'reject', nodeId?: string): Promise<CanvasDoc>
+  reviewCanvas(id: string, decision: 'accept' | 'reject', nodeId?: string, base?: CanvasBase): Promise<CanvasDoc>
   setTabs(tabs: string[], activeId: string): Promise<void>
   interact?(canvasId: string): Promise<void>
-  setCanvasGroups(canvasId: string, groups: CanvasGroupState[]): Promise<void>
-  save(graph: Graph, canvasId: string, groups?: CanvasGroupState[]): Promise<void>
-  run(graph: Graph, canvasId: string, mode: RunMode): Promise<RunState | void>
+  setCanvasGroups(canvasId: string, groups: CanvasGroupState[], base?: CanvasBase): Promise<void>
+  save(graph: Graph, canvasId: string, groups?: CanvasGroupState[], base?: CanvasBase): Promise<void>
+  run(graph: Graph, canvasId: string, mode: RunMode, base?: CanvasBase): Promise<RunState | void>
   stop(canvasId: string): Promise<void>
   codexStatus(): Promise<CodexStatus>
   listModels(projectId: string, provider?: string): Promise<ModelCatalog>

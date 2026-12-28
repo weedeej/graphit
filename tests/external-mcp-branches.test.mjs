@@ -343,6 +343,8 @@ test('comparison and reviewed adoption combine only authorized, current and comp
   const comment = await desktop.gitReview(target, file, {
     kind: 'comment', revision: before.revision, line: before.diff.split('\n').indexOf('+Private notes'), text: 'Keep.',
   })
+  const updates = []
+  t.after(desktop.subscribe((type, update) => { if (type === 'git-changed') updates.push(update) }))
   const { review: preview } = await call(review, args)
   assert.deepEqual(preview, await desktop.adoptExperiments(anchorId, selection))
   assert.ok(preview.token)
@@ -363,6 +365,7 @@ test('comparison and reviewed adoption combine only authorized, current and comp
   assert.notEqual(fresh.token, preview.token)
   const { review: applied } = await call(apply, { ...args, token: fresh.token })
   assert.deepEqual(applied, { applied: true, diff: fresh.diff, conflicts: [] })
+  assert.deepEqual(updates, [{ kind: 'checkout', root: folder }])
   const adopted = local.replace('Title', 'Large title').replace('Links', 'Resources')
   assert.equal(read(folder, 'page.txt'), adopted)
   assert.equal(read(left.folder, 'page.txt'), layout)

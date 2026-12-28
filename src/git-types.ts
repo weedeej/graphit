@@ -1,5 +1,9 @@
 export type GitTarget = { canvasId: string; nodeId: string } | { chatId: string; projectId: string }
 
+export type GitUpdate =
+  | { kind: 'review'; target: GitTarget; file: GitReviewFile; review: GitReview }
+  | { kind: 'checkout'; root: string; path?: string }
+
 export type GitGroup = 'staged' | 'unstaged' | 'untracked' | 'conflicted'
 
 export type GitChange = {

@@ -41,7 +41,7 @@ import type { RunState } from './run-state'
 import { activityView } from './run-view'
 import { runGraph, runTask } from './runner'
 import {
-  hasPending, isManagedProvider, type Activity, type CanvasDoc, type ChatProgress, type ChoicePin, type Graph, type Graphit, type Library,
+  hasPending, isManagedProvider, type Activity, type CanvasBase, type CanvasDoc, type ChatProgress, type ChoicePin, type Graph, type Graphit, type Library,
   type Mention, type ModelSettings, type ModelSettingsTarget, type Progress, type Project, type PromptRequest, type ResultOrigin,
   type RunMode, type SettingsChange, type SteerTarget, type UsageAttempt,
 } from './shared'
@@ -55,6 +55,7 @@ export type ApplicationEvent =
   | ['settings-changed', ...EventArgs<'onSettingsChanged'>]
   | ['pins-changed', ...EventArgs<'onPinsChanged'>]
   | ['result-notes-changed', ...EventArgs<'onResultNotesChanged'>]
+  | ['git-changed', ...EventArgs<'onGitChanged'>]
   | ['prompt', ...EventArgs<'onPrompt'>]
   | ['steer-ready', ...EventArgs<'onSteerReady'>]
   | ['usage', ...EventArgs<'onUsage'>]
@@ -291,7 +292,8 @@ export function createApplication({
   function library() {
     if (closed) throw new Error('Graphit has shut down.')
     if (!store) {
-      store = new LibraryStore(userData, sourceRoot, canvasModelAvailable)
+      store = new LibraryStore(userData, sourceRoot, canvasModelAvailable,
+        canvas => send('canvas-edited', canvas, 'checkpoints'))
       completionTimer = setInterval(completeInactiveCanvases, minute)
       completionTimer.unref()
     }
@@ -314,8 +316,26 @@ export function createApplication({
       },
     }
   }
+  // In-process callers can edit a returned graph directly. Capture its original
+  // immutable graph and groups before the caller mutates that detached copy.
+  // IPC callers send the base explicitly, since identity cannot cross IPC.
+  const copies = new WeakMap<Graph, CanvasBase>()
+  function remember(graph: Graph, source: CanvasBase) {
+    copies.set(graph, { graph: source.graph, groups: source.groups })
+  }
+  function readCopy<T extends Library>(data: T): T {
+    const copy = structuredClone(data)
+    data.canvases.forEach((canvas, index) => remember(copy.canvases[index].graph, canvas))
+    return copy
+  }
+  function copyCanvas<T extends CanvasDoc | { canvas: CanvasDoc }>(value: T): T {
+    const canvas = (result: CanvasDoc | { canvas: CanvasDoc }) => 'canvas' in result ? result.canvas : result
+    const copy = structuredClone(value)
+    remember(canvas(copy).graph, canvas(value))
+    return copy
+  }
   function snapshot(data: Library) {
-    return structuredClone(currentSession(data))
+    return readCopy(currentSession(data))
   }
   function workspaceFolder() {
     const active = library().data.activeId
@@ -474,7 +494,7 @@ export function createApplication({
     const { canvasId, dispatchId, status, buildDecisions } = run
     send('build-decisions', first ? run : { canvasId, dispatchId, status, buildDecisions })
   }
-  function startRun(origin: symbol, graph: Graph, id: string, requestedMode: RunMode, requestKey?: string) {
+  function startRun(origin: symbol, graph: Graph, id: string, requestedMode: RunMode, requestKey?: string, base?: CanvasBase) {
     const canvas = store.canvas(id)
     const { id: canvasId } = canvas
     if (runs.has(canvasId)) throw new RunReadinessError('This canvas is already running.')
@@ -485,7 +505,7 @@ export function createApplication({
     if (origin === externalOrigin) {
       if (!isDeepStrictEqual(canvas.graph, graph)) throw new Error('This canvas has changed. Refresh the canvas before running it.')
     } else {
-      store.edit(canvasId, graph)
+      save(graph, canvasId, undefined, origin, base)
     }
     // Match the editor's Resume choice. Dispatch then rechecks linked inputs
     // and can discard any checkpoints that are no longer safe to reuse.
@@ -501,6 +521,7 @@ export function createApplication({
       stopping: run.stopping, prompts: prompts.metadata(canvasId),
     })))
     if (origin === externalOrigin) desktopEvents.publish('run-started', canvas.run!, canvas.progress)
+    else externalEvents.publish('run-started', canvas.run!, canvas.progress)
     return { runId, dispatchId, completion: executeRun(origin, canvas, run, plan) }
   }
 
@@ -581,6 +602,7 @@ export function createApplication({
     run.stopping = true
     follows.get(canvasId)?.publish({ kind: 'run-stopping' })
     if (origin === externalOrigin) desktopEvents.publish('run-stopping', canvasId, run.dispatchId)
+    else externalEvents.publish('run-stopping', canvasId, run.dispatchId)
     settle(canvasId, run)
   }
 
@@ -695,7 +717,7 @@ export function createApplication({
     const before = chat && pinsFor(store.project(projectId))
     save()
     if (chat && !isDeepStrictEqual(before, pinsFor(store.project(projectId)))) chatChanged(chat)
-    desktopEvents.publish('pins-changed', projectId, listPins(projectId))
+    send('pins-changed', projectId, listPins(projectId))
   }
   function chatChanged(chat: Chat) {
     chat.revision++
@@ -798,23 +820,33 @@ export function createApplication({
       gitReview: command((file, action) => gitWrite(async () => {
         if (!validReviewFile(file) || !validReviewAction(action)) throw new Error('Invalid Git review request.')
         const { source, folder, activity, previous, current, authorized } = gitContext(!!action, file)
-        const { review, state } = await gitReview(folder, activity, file, previous, action, current)
-        if (state) {
-          try {
-            if (!current()) throw new Error('The review changed. Refresh Git changes.')
-            source.save(file, state)
-          } catch (error) {
-            const applied = action?.kind === 'reject' ? 'The working tree was updated. ' : ''
-            throw new Error(applied + 'Could not save the review. ' + errorMessage(error))
+        let replaced = false
+        try {
+          const { review, state } = await gitReview(folder, activity, file, previous, action, current, () => { replaced = true })
+          if (state) {
+            try {
+              if (!current()) throw new Error('The review changed. Refresh Git changes.')
+              source.save(file, state)
+            } catch (error) {
+              const applied = replaced ? 'The working tree was updated. ' : ''
+              throw new Error(applied + 'Could not save the review. ' + errorMessage(error))
+            }
+            if (scope && !replaced) desktopEvents.publish('git-changed', { kind: 'review', target, file, review })
           }
+          if (!authorized()) throw new ExternalTargetError(targetUnavailable)
+          return review
+        } finally {
+          // Rebuilding or saving the remaining review can fail after a rejection took effect.
+          if (scope && replaced) desktopEvents.publish('git-changed', { kind: 'checkout', root: file.root, path: file.path })
         }
-        if (!authorized()) throw new ExternalTargetError(targetUnavailable)
-        return review
       })),
       gitStage: command((file, action) => {
         if (!validReviewFile(file) || !validStageAction(action)) throw new Error('Invalid Git staging request.')
         const { folder, activity, previous, current } = gitContext(true, file)
-        return gitWrite(() => gitStage(folder, activity, file, previous, action, current))
+        return gitWrite(async () => {
+          await gitStage(folder, activity, file, previous, action, current)
+          if (scope) desktopEvents.publish('git-changed', { kind: 'checkout', root: file.root, path: file.path })
+        })
       }),
       gitCommitPreview: command(async request => {
         if (!validCommitRequest(request)) throw new Error('Invalid Git commit request.')
@@ -828,7 +860,11 @@ export function createApplication({
           throw new Error('Invalid Git commit request.')
         }
         const { checkout, current } = gitContext(true)
-        return gitWrite(() => gitCommit(...checkout, request, action, current))
+        return gitWrite(async () => {
+          const commit = await gitCommit(...checkout, request, action, current)
+          if (scope) desktopEvents.publish('git-changed', { kind: 'checkout', root: request.root })
+          return commit
+        })
       }),
     }
   }
@@ -983,11 +1019,12 @@ export function createApplication({
 
   // Both entry points have IPC's value semantics. Copy before any asynchronous
   // validation or work, and never hand out an object owned by the store.
-  function command<Args extends unknown[], Result>(operation: (...args: Args) => Result | Promise<Result>) {
+  function command<Args extends unknown[], Result>(operation: (...args: Args) => Result | Promise<Result>,
+    copy: (result: Result) => Result = structuredClone) {
     return async (...args: Args): Promise<Result> => {
       library()
       const result = operation(...structuredClone(args))
-      return structuredClone(result instanceof Promise ? await result : result)
+      return copy(result instanceof Promise ? await result : result)
     }
   }
 
@@ -997,11 +1034,11 @@ export function createApplication({
       openProject: command(folder => {
         if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('Invalid project folder.')
         return store.openProjectWithSelection(folder, includeProject)
-      }),
+      }, copyCanvas),
       newCanvas: command((projectId, settings) => {
         checkModelSelection(settings)
         return store.newCanvasForProject(projectId, settings, includeProject)
-      }),
+      }, copyCanvas),
     }
   }
 
@@ -1022,12 +1059,12 @@ export function createApplication({
     })
   }
 
-  function noteCommands(changed?: Parameters<Graphit['onResultNotesChanged']>[0]):
+  function noteCommands(changed: Parameters<Graphit['onResultNotesChanged']>[0]):
     Pick<UserOperations, 'saveResultNotes' | 'saveChatResultNotes'> {
     return {
       saveResultNotes: command((canvasId, nodeId, output, notes, attemptId) => {
         store.saveResultNotes(canvasId, nodeId, output, notes, attemptId)
-        changed?.({ canvasId, nodeId, attemptId }, output, notes)
+        changed({ canvasId, nodeId, attemptId }, output, notes)
       }),
       saveChatResultNotes: command((chatId, index, output, notes) => {
         checkChatId(chatId)
@@ -1042,24 +1079,67 @@ export function createApplication({
         else delete turn.resultNotes
         chatChanged(chat)
         const attemptId = turn.usageAttempts?.at(-1)?.attemptId
-        changed?.({ projectId: chat.transcript.projectId, chatId, turn: index + 1, attemptId }, output, notes)
+        changed({ projectId: chat.transcript.projectId, chatId, turn: index + 1, attemptId }, output, notes)
       }),
     }
   }
 
-  function reviewCanvas(...[id, decision, nodeId]: Parameters<Graphit['reviewCanvas']>) {
-    const canvas = store.canvas(id)
-    if (runs.has(canvas.id)) throw new Error('Wait for this canvas to finish running before editing it.')
-    return store.reviewCanvas(canvas.id, decision, nodeId)
+  function checkBase(origin: symbol, canvas: CanvasDoc, base?: CanvasBase) {
+    if (base && isDeepStrictEqual(canvas.graph, base.graph) &&
+        isDeepStrictEqual(canvas.groups ?? [], base.groups ?? [])) return
+    if (origin === desktopOrigin) desktopEvents.publish('canvas-edited', canvas, 'refresh')
+    throw new Error('This canvas has changed. Review the latest canvas before trying again.')
   }
 
-  function save(...[graph, id, groups]: Parameters<Graphit['save']>) {
+  // Scoped edits derive their replacement from the store in the same turn.
+  function save(graph: Graph, id: string, groups?: CanvasBase['groups'], origin?: symbol, base?: CanvasBase) {
     checkGraph(graph)
     const canvas = store.canvas(id)
-    if (runs.has(canvas.id) && !isDeepStrictEqual(canvas.graph, graph)) {
+    const { graph: previous, groups: frames } = canvas
+    const changed = !isDeepStrictEqual(previous, graph)
+    if (runs.has(canvas.id) && changed) {
       throw new Error('Wait for this canvas to finish running before editing it.')
     }
+    if (origin) {
+      const replacing = changed || (groups !== undefined && !isDeepStrictEqual(frames ?? [], groups))
+      if (base !== undefined || (replacing && (origin === externalOrigin || !store.isFresh(canvas)))) {
+        checkBase(origin, canvas, base)
+      }
+    }
     store.edit(canvas.id, graph, groups)
+    if (canvas.graph === previous && canvas.groups === frames) return
+    const events = origin === desktopOrigin ? externalEvents : desktopEvents
+    if (origin) events.publish('canvas-edited', canvas, canvas.graph !== previous ? 'graph' : 'groups')
+  }
+
+  function draftCommand<Arg, Result>(
+    operation: (graph: Graph, id: string, input: Arg, base?: CanvasBase) => Result | Promise<Result>,
+  ) {
+    return (graph: Graph, id: string, input: Arg, base = copies.get(graph)) =>
+      command((draft: Graph, value: Arg, expected?: CanvasBase) => {
+        const result = operation(draft, id, value, expected)
+        // Save and dispatch commit synchronously. Remember only this write,
+        // even if the worker or another client edits before the reply.
+        remember(graph, { graph: draft, groups: store.canvas(id).groups })
+        return result
+      })(graph, input, base)
+  }
+
+  function canvasCommands(external: boolean): Pick<Graphit, 'save' | 'setCanvasGroups' | 'reviewCanvas' | 'run'> {
+    const origin = () => external ? externalOrigin : desktopOrigin
+    return {
+      save: draftCommand((graph, id, groups, base) => save(graph, id, groups, origin(), base)),
+      run: draftCommand((graph, id, mode, base) => startRun(origin(), graph, id, mode, undefined, base).completion),
+      setCanvasGroups: command((id, groups, base) => save(store.canvas(id).graph, id, groups, origin(), base)),
+      reviewCanvas: command((id, decision, nodeId, base) => {
+        const canvas = store.canvas(id)
+        if (runs.has(canvas.id)) throw new Error('Wait for this canvas to finish running before editing it.')
+        if (base !== undefined) checkBase(origin(), canvas, base)
+        store.reviewCanvas(canvas.id, decision, nodeId)
+        send('canvas-edited', canvas, 'review')
+        return canvas
+      }, copyCanvas),
+    }
   }
 
   // Validate new choices without fetching a catalog or unlocking credentials.
@@ -1173,7 +1253,13 @@ export function createApplication({
   function experimentCommands(scope?: GitAccess): ExperimentCommands {
     return {
       compareExperiments: command(id => compareExperiments(store, chats, id, scope)),
-      adoptExperiments: command((id, request) => gitWrite(() => adoptExperiments(store, id, request, scope))),
+      adoptExperiments: command((id, request) => gitWrite(async () => {
+        const review = await adoptExperiments(store, id, request, scope)
+        if (scope && review.applied) {
+          desktopEvents.publish('git-changed', { kind: 'checkout', root: store.project(id).experiment!.checkout.root })
+        }
+        return review
+      })),
       branchBases: command((origin, output) => resultBranch(store, chats, origin, output, scope).bases()),
       branchResult: command(async (target, output, base, branch, instruction) => {
         const { origin, create } = resultBranch(store, chats, target, output, scope)
@@ -1191,8 +1277,9 @@ export function createApplication({
     }
   }
 
-  const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'run' | 'stop' | 'setChatModelSettings' | ScopedCommands> = {
-    load: command(load),
+  const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'stop' | 'setChatModelSettings' | ScopedCommands> = {
+    load: async () => readCopy(load()),
+    ...canvasCommands(false),
     ...projectCommands(),
     ...settingsCommands(),
     projectRules: command(projectId => {
@@ -1204,7 +1291,7 @@ export function createApplication({
       updatePins(projectId, () => pinResult(store, projectId, origin, output, draft))),
     changePin: command((projectId, id, revision, draft) =>
       updatePins(projectId, () => store.changePin(projectId, id, revision, draft))),
-    ...noteCommands(),
+    ...noteCommands((...args) => externalEvents.publish('result-notes-changed', ...args)),
     proposeFollowUp: async (...args) => { await proposeFollowUp()(...args) },
     openResultSource: command((projectId, target) => {
       checkProjectId(projectId)
@@ -1219,15 +1306,12 @@ export function createApplication({
       return previews.open(store.projectFolder(projectId), source, { html })
     }),
     closeBrowserPreview: command(url => previews.close(url)),
-    reviewCanvas: command(reviewCanvas),
     setTabs: command((tabs, activeId) => store.setTabs(tabs, activeId)),
     setCanvasCompleted: command((id, completed) => {
       const canvas = store.setCanvasCompleted(id, completed)
       if (canvas) send('canvas-completion', [canvas.id], completed, completed ? undefined : canvas.lastInteractedAt)
     }),
     interact: command(id => store.interact(id)),
-    setCanvasGroups: command((id, groups) => store.setCanvasGroups(id, groups)),
-    save: command(save),
     listProviders: command(() => providers.list()),
     codexStatus: command(() => codexStatus()),
     listModels: command((projectId, provider) => {
@@ -1266,7 +1350,6 @@ export function createApplication({
     setChatModelSettings: command((chatId, projectId, settings) => setChatModel(openModelChat(chatId, projectId), settings)),
     snapshot: () => snapshot(load()),
     subscribe: desktopEvents.subscribe,
-    run: command((graph, id, mode) => startRun(desktopOrigin, graph, id, mode).completion),
     stop: command(id => stop(desktopOrigin, id)),
     answerPrompt: command((...args) => promptReply(prompts.answer(...args))),
     mcpServerStatus: command(() => mcp.status()),
@@ -1275,6 +1358,7 @@ export function createApplication({
   }
   const external: ExternalApplication = {
     ...shared,
+    ...canvasCommands(true),
     experimentsFor({ projectId, includeProject, allProjects }) {
       if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
       const scope = { projectId, includeProject, allProjects }
@@ -1341,11 +1425,6 @@ export function createApplication({
       const content = html === undefined ? await openResultPreview(folder, source) : inlinePreview(html)
       return previewSnapshot(source, content)
     }),
-    reviewCanvas: command((...args) => {
-      const canvas = reviewCanvas(...args)
-      desktopEvents.publish('canvas-edited', canvas, 'review')
-      return canvas
-    }),
     editGraph: command((id, edit) => {
       const canvas = store.canvas(id)
       const { graph, groups } = canvas
@@ -1377,7 +1456,6 @@ export function createApplication({
     // Inspection never runs a desktop reconnect or inactivity sweep.
     snapshot: () => snapshot(library().data),
     subscribe: externalEvents.subscribe,
-    run: command((graph, id, mode) => startRun(externalOrigin, graph, id, mode).completion),
     stop: command(id => stop(externalOrigin, id)),
     launchRun: command(launchRun),
     stopRun: command(stopRun),

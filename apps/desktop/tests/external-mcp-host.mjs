@@ -1,4 +1,4 @@
-// Disposable MCP test host. Each process gets a new example project.
+// Disposable MCP test host. Seed an example unless the test needs a fresh profile.
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
@@ -51,11 +51,12 @@ export const expectedTools = [
   'graphit_propose_canvas', 'graphit_review_canvas',
 ].sort()
 
-export function isolatedHost(safeStorage = { isEncryptionAvailable: () => false }, openWeb) {
+export function isolatedHost(safeStorage = { isEncryptionAvailable: () => false }, openWeb, { empty = false } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-mcp-')))
   const userData = join(root, 'profile'), sourceRoot = join(root, 'project')
   mkdirSync(sourceRoot)
-  seedExample(userData, sourceRoot)
+  if (empty) mkdirSync(userData)
+  else seedExample(userData, sourceRoot)
   const open = () => createApplication({ userData, sourceRoot, safeStorage, openWeb })
   let application = open()
   return {

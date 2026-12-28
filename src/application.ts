@@ -25,6 +25,7 @@ import { LiveCanvases } from './live-canvases'
 import { McpHost } from './mcp-host'
 import { chooseCanvasModel, chooseModel, resolveModelSettings, supportedModelSettings } from './model-preferences'
 import { activeMentions, linkedReferences, validContext } from './node-context'
+import { editNodeInputs, readNodeInputs, type NodeInputPatch } from './node-inputs'
 import { pinChoices, pinResult } from './pin-sources'
 import { pinsFor } from './project-pins'
 import { projectRules } from './project-rules'
@@ -78,6 +79,8 @@ export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanva
   newCanvas(projectId: string, modelSettings?: ModelSettings, includeProject?: ProjectAccess): Promise<CanvasDoc>
   proposeCanvas(projectId: string, input: unknown, includeProject?: ProjectAccess): Promise<CanvasDoc>
   editGraph(canvasId: string, edit: GraphEdit): Promise<{ nodeId?: string; groupId?: string }>
+  getNodeInputs(canvasId: string, nodeId: string): Promise<ReturnType<typeof readNodeInputs>>
+  setNodeInputs(canvasId: string, nodeId: string, patch: NodeInputPatch): Promise<ReturnType<typeof readNodeInputs>>
   renameCanvas(canvasId: string, title: string): Promise<void>
   answerQuestion(id: number, attemptId: string, answer: QuestionAnswer | null, pins?: ChoicePin[]): Promise<void>
 }
@@ -971,6 +974,19 @@ export function createApplication({
       if (canvas.graph !== graph) desktopEvents.publish('canvas-edited', canvas, 'graph')
       else if (canvas.groups !== groups) desktopEvents.publish('canvas-edited', canvas, 'groups')
       return result
+    }),
+    getNodeInputs: command((id, nodeId) => {
+      const canvas = store.canvas(id)
+      return readNodeInputs(canvas, nodeId, store.project(canvas.projectId))
+    }),
+    setNodeInputs: command((id, nodeId, patch) => {
+      const canvas = store.canvas(id)
+      if (runs.has(canvas.id)) throw new Error('Wait for this canvas to finish running before editing it.')
+      const { graph } = canvas
+      const project = store.project(canvas.projectId)
+      save(editNodeInputs(canvas, nodeId, patch, project, store.data.canvases), canvas.id)
+      if (canvas.graph !== graph) desktopEvents.publish('canvas-edited', canvas, 'graph')
+      return readNodeInputs(canvas, nodeId, project)
     }),
     renameCanvas: command((id, title) => {
       const canvas = store.canvas(id)

@@ -12,6 +12,7 @@ import { InspectorPopover } from './inspector-popover'
 import { useMentionPicker, type MentionSource } from './mention-picker'
 import { chooseModel, resolveModelSettings } from './model-preferences'
 import { ModelSettingsButton } from './model-settings'
+import { updateNodeContext } from './node-inputs'
 import { PinResultButton } from './pin-editor'
 import { startNodeId } from './plan'
 import { EvidenceQuote, ResultOutput } from './result-actions'
@@ -162,11 +163,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       {!node.additionOf && !node.pending && <ComparisonButton projects={source.workspace.projects} projectId={doc.projectId} />}
       {!node.additionOf && !node.pending && <UsageButton doc={doc} nodeId={node.id} />}
       {!node.additionOf && <ContextEditor source={source} node={node} doc={doc} value={node.context}
-        disabled={locked || !!review} onChange={context => {
-          const updated = { ...node, context }
-          if (!context) delete updated.context
-          update(updated)
-        }} />}
+        disabled={locked || !!review} onChange={context => update(updateNodeContext(node, context))} />}
       {!node.additionOf && !node.pending && <ModelSettingsButton projectId={doc.projectId}
         value={resolveModelSettings({ kind: 'node', graph: doc.graph, node, preferences })}
         inherited={node.modelSettings === undefined}

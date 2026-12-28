@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { validChildNeeds, type ChildNeed } from './child-needs'
+import { producerNodes, updateNodeNeeds } from './node-inputs'
 import { runOrder, startNodeId } from './plan'
 import type { Graph, Step } from './shared'
 import './child-needs-editor.css'
@@ -8,12 +9,10 @@ import './child-needs-editor.css'
 const kinds = { source: 'Source', artifact: 'Built artifact', runtime: 'Loaded capability' }
 
 function producerNames(graph: Graph, child: string) {
-  const incoming = new Set(graph.edges.filter(edge => edge.target === child).map(edge => edge.source))
   const names = new Map<string, string>()
   const seen = new Set<string>()
   const duplicates = new Set<string>()
-  for (const node of graph.nodes) {
-    if (!incoming.has(node.id) || node.additionOf !== undefined) continue
+  for (const node of producerNodes(graph, child)) {
     const name = node.title.trim() || (node.id === startNodeId(graph) ? 'Start Node' : 'Untitled node')
     if (seen.has(name)) duplicates.add(name)
     seen.add(name)
@@ -105,9 +104,7 @@ export function ChildNeedsEditor({ graph, node, locked, update }: EditorProps) {
   if (!producers.size && !needs.length) return null
 
   function change(needs: ChildNeed[]) {
-    const next: Step = { ...node, needs }
-    if (!needs.length) delete next.needs
-    update(next)
+    update(updateNodeNeeds(node, needs))
   }
 
   // Drafts belong to this exact set of declarations and incoming connections.

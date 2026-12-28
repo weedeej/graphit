@@ -7,25 +7,36 @@ import {
   ExternalTargetError, externalProject, externalProjects, externalTargets, parseExternalTarget, resolveExternalTarget, targetUnavailable,
 } from './external-targets'
 import type { GraphEdit } from './graph-edits'
+import type { NodeInputPatch } from './node-inputs'
 import { cyberAccessPrograms } from './shared'
 
 const invalidArguments = 'Use only the arguments shown in tools/list.'
 const id = z.string().regex(/\S/, 'Use a non-blank ID from graphit_list_targets.')
 const canvasIds = { projectId: id, canvasId: id }
+const nodeIds = { ...canvasIds, nodeId: id }
 const nodeFields = { title: z.string().optional(), instruction: z.string().optional() }
 const coordinates = { x: z.number(), y: z.number() }
 const edge = { source: id, target: id }
-const proposalText = z.string().regex(/\S/)
-const needFields = { producerIds: z.array(proposalText).nonempty(), reason: proposalText }
-const proposedNode = z.strictObject({
-  id: proposalText, title: proposalText, instruction: proposalText,
-  needs: z.array(z.union([
-    z.strictObject({ kind: z.literal('source'), ...needFields }, { error: invalidArguments }),
-    z.strictObject({ kind: z.enum(['artifact', 'runtime']), ...needFields, target: proposalText }, { error: invalidArguments }),
-  ])).optional(),
-}, { error: invalidArguments })
-const targetIds = { projectId: id, canvasId: id.optional(), nodeId: id.optional(), chatId: id.optional() }
 const nonblank = z.string().regex(/\S/)
+const needFields = { producerIds: z.array(nonblank).nonempty(), reason: nonblank }
+const needs = z.array(z.union([
+  z.strictObject({ kind: z.literal('source'), ...needFields }, { error: invalidArguments }),
+  z.strictObject({ kind: z.enum(['artifact', 'runtime']), target: nonblank, ...needFields }, { error: invalidArguments }),
+])).optional()
+const proposedNode = z.strictObject({
+  id: nonblank, title: nonblank, instruction: nonblank, needs,
+}, { error: invalidArguments })
+const reference = { id, nodeId: id.optional() }
+const references = z.array(z.strictObject(reference, { error: invalidArguments })).optional()
+const ranges = z.array(z.strictObject({
+  ...reference, start: z.int().nonnegative(), end: z.int().positive(),
+}, { error: invalidArguments })).optional()
+const mentions = z.strictObject({ title: ranges, instruction: ranges }, { error: invalidArguments }).optional()
+const context = z.strictObject({
+  references, detachedMentions: references, excludedPins: z.array(nonblank).optional(), excludedParents: z.array(id).optional(),
+  includedAncestors: z.array(id).optional(), excludeEvidence: z.boolean().optional(),
+}, { error: invalidArguments }).nullable().optional()
+const targetIds = { projectId: id, canvasId: id.optional(), nodeId: id.optional(), chatId: id.optional() }
 const setting = nonblank.optional()
 const modelSettings = z.strictObject({
   provider: setting, model: setting, effort: setting, serviceTier: setting, cyberAccessProgram: z.enum(cyberAccessPrograms).optional(),
@@ -56,7 +67,7 @@ export type ExternalConnection = {
 export function createExternalMcpServer(
   application: Pick<ExternalApplication, 'snapshot' | 'projectRules' | 'openProject' | 'newCanvas' | 'renameCanvas' | 'setCanvasCompleted'
     | SettingsOperations
-    | 'editGraph' | 'proposeCanvas' | 'reviewCanvas'>,
+    | 'editGraph' | 'getNodeInputs' | 'setNodeInputs' | 'proposeCanvas' | 'reviewCanvas'>,
   { connectionId, authorize }: ExternalConnection,
 ) {
   if (typeof connectionId !== 'string' || !connectionId.trim() || typeof authorize !== 'function') {
@@ -253,13 +264,32 @@ export function createExternalMcpServer(
     })
 
   tool('graphit_get_node', 'read', 'Read the saved node, including any pending or rejected review state.',
-    { ...canvasIds, nodeId: id },
+    nodeIds,
     ({ projectId, canvasId, nodeId }, includeProject) => {
       const { graph } = select(projectId, includeProject).canvas(canvasId)
       const matches = graph.nodes.filter(node => node.id === nodeId)
       if (matches.length !== 1) throw new ExternalTargetError(targetUnavailable)
       return { projectId, canvasId, node: matches[0] }
     })
+
+  async function nodeInputs(projectId: string, canvasId: string, nodeId: string, includeProject: IncludeProject, patch?: NodeInputPatch) {
+    select(projectId, includeProject).canvas(canvasId)
+    const result = patch === undefined ? await application.getNodeInputs(canvasId, nodeId)
+      : await application.setNodeInputs(canvasId, nodeId, patch)
+    if (result.projectId !== projectId || !includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
+    return result
+  }
+
+  tool('graphit_get_node_inputs', 'read',
+    'Read saved text, mentions, context and needs with available outputs, producerIds, pins and resultEvidence.',
+    nodeIds, ({ projectId, canvasId, nodeId }, scope) => nodeInputs(projectId, canvasId, nodeId, scope))
+
+  tool('graphit_set_node_inputs', 'write',
+    'Update saved inputs using choices from graphit_get_node_inputs. References link snapshots by canvas id and optional nodeId. ' +
+    'Mention ranges cover @text in UTF-16 with an exclusive end. Detached whole-canvas mentions retain live access. ' +
+    'Needs use direct parent IDs. Arrays replace, [] clears and null resets context.',
+    { ...nodeIds, ...nodeFields, mentions, context, needs },
+    ({ projectId, canvasId, nodeId, ...patch }, scope) => nodeInputs(projectId, canvasId, nodeId, scope, patch))
 
   async function edit(projectId: string, canvasId: string, includeProject: IncludeProject, change: GraphEdit) {
     select(projectId, includeProject).canvas(canvasId)
@@ -273,7 +303,7 @@ export function createExternalMcpServer(
     ({ projectId, canvasId, ...args }, scope) => edit(projectId, canvasId, scope, { kind: 'add', ...args }))
 
   tool('graphit_edit_node', 'write', 'Set title, instruction or both on a node. An empty string clears the field.',
-    { ...canvasIds, nodeId: id, ...nodeFields },
+    { ...nodeIds, ...nodeFields },
     ({ projectId, canvasId, ...args }, scope) => edit(projectId, canvasId, scope, { kind: 'edit', ...args }))
 
   tool('graphit_move_nodes', 'write', 'Move nodes to absolute canvas coordinates.',
@@ -293,7 +323,7 @@ export function createExternalMcpServer(
     ({ projectId, canvasId, ...args }, scope) => edit(projectId, canvasId, scope, { kind: 'disconnect', ...args }))
 
   tool('graphit_set_start_node', 'write', 'Choose the Start Node for this canvas.',
-    { ...canvasIds, nodeId: id },
+    nodeIds,
     ({ projectId, canvasId, nodeId }, scope) => edit(projectId, canvasId, scope, { kind: 'start', nodeId }))
 
   tool('graphit_group_nodes', 'write', 'Group the selected nodes and return the groupId.',
@@ -310,8 +340,8 @@ export function createExternalMcpServer(
 
   tool('graphit_propose_canvas', 'write',
     'Submit a new canvas for review. Connect unique local node IDs from one start without cycles. Use direct parent IDs for needs. All nodes start pending.',
-    { projectId: id, title: proposalText, nodes: z.array(proposedNode).nonempty(),
-      edges: z.array(z.strictObject({ source: proposalText, target: proposalText }, { error: invalidArguments })) },
+    { projectId: id, title: nonblank, nodes: z.array(proposedNode).nonempty(),
+      edges: z.array(z.strictObject({ source: nonblank, target: nonblank }, { error: invalidArguments })) },
     async ({ projectId, ...proposal }, includeProject) => {
       select(projectId, includeProject)
       const doc = await application.proposeCanvas(projectId, proposal, includeProject)

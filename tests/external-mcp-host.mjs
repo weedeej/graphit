@@ -29,6 +29,7 @@ export const expectedTools = [
   'graphit_list_projects', 'graphit_list_targets', 'graphit_open_project', 'graphit_rename_canvas',
   'graphit_resolve_target', 'graphit_set_canvas_completed',
   'graphit_get_node', 'graphit_add_node', 'graphit_edit_node', 'graphit_move_nodes', 'graphit_remove_nodes',
+  'graphit_get_node_inputs', 'graphit_set_node_inputs',
   'graphit_connect_nodes', 'graphit_disconnect_nodes', 'graphit_set_start_node',
   'graphit_group_nodes', 'graphit_ungroup_nodes', 'graphit_set_group_collapsed',
   'graphit_propose_canvas', 'graphit_review_canvas',
@@ -44,6 +45,7 @@ export function isolatedHost(safeStorage = { isEncryptionAvailable: () => false 
   return {
     root, userData,
     get desktop() { return application.desktop },
+    get external() { return application.external },
     async startHttp() {
       const current = application
       await current.startMcpServer()

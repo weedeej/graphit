@@ -3,10 +3,10 @@ import { ChevronRight, Layers, Link2, Link2Off, LockKeyhole, PanelTop, Plus, Wor
 import { resolveReference, type Draft } from './canvas-mentions'
 import { InspectorPopover } from './inspector-popover'
 import { mentionOptions, type MentionSource } from './mention-picker'
-import { activeMentions, compactContext, sameRef, selectedPins, sendsOutput, type ContextLinks, type ContextRef } from './node-context'
+import { activeMentions, compactContext, sameRef, type ContextLinks, type ContextRef } from './node-context'
+import { outputChoices, pinChoices } from './node-inputs'
 import { sourceName } from './pin-editor'
-import { runPath, upstreamOf } from './plan'
-import { pinsFor, type ProjectPin } from './project-pins'
+import type { ProjectPin } from './project-pins'
 import type { CanvasDoc, Step } from './shared'
 import { message } from './workspace'
 import './context-editor.css'
@@ -91,8 +91,7 @@ function ContextFields({ source, node, doc, draft, value, disabled, onChange }: 
     if (!disabled) onChange(compactContext({ ...value, ...patch }))
   }
 
-  const applicable = pinsFor({ pins }, doc?.id, node?.id)
-  const included = selectedPins(applicable, value)
+  const applicable = pinChoices({ pins }, doc?.id, node?.id, value)
   const evidence = node?.resultEvidence
   const fields = node ? [
     { name: 'Title', mentions: node.mentions?.title ?? [] },
@@ -134,10 +133,12 @@ function ContextFields({ source, node, doc, draft, value, disabled, onChange }: 
     )
   }
 
-  const path = doc && runPath(doc.graph)
-  const parents = path && node && path.parents.get(node.id)
-  const upstream = path && node && upstreamOf(path.order, path.parents).get(node.id)
-  const outputs = options.filter(option => option.id === doc?.id && option.nodeId && upstream?.has(option.nodeId))
+  const upstream = doc && outputChoices(doc.graph, node)
+  const outputs = options.flatMap(option => {
+    const output = option.id === doc?.id && option.nodeId && upstream?.get(option.nodeId)
+    return output ? [{ ...option, ...output }] : []
+  })
+  const hasAncestor = outputs.some(output => !output.direct)
   const available = query === undefined ? [] : options.filter(option =>
     option.name.toLowerCase().includes(query.trim().toLowerCase()) && !targets.some(ref => sameRef(ref, option)))
 
@@ -175,18 +176,15 @@ function ContextFields({ source, node, doc, draft, value, disabled, onChange }: 
       {targets.map(reference)}
       {pinError && <div role="alert">{pinError}</div>}
       {applicable.map(pin => (
-        <ContextRow key={pin.id} name={pin.text} connected={included.includes(pin)} disabled={disabled}
+        <ContextRow key={pin.id} name={pin.text} connected={pin.included} disabled={disabled}
           reason={pin.scope[0].toUpperCase() + pin.scope.slice(1) + ' ' + pin.kind + ' · ' + sourceName(pin.source, documents)}
           change={() => edit({ excludedPins: toggle(value?.excludedPins, pin.id) })} />
       ))}
-      {outputs.map(({ nodeId, name, origin, context }) => {
-        if (!nodeId || !parents) return null
-        const direct = parents.has(nodeId)
-        const connected = sendsOutput(value, nodeId, direct)
+      {outputs.map(({ nodeId, name, origin, context, direct, included: connected }) => {
         const result = doc?.progress.find(event => event.nodeId === nodeId && event.status === 'completed')
         const reason = direct ? 'Direct parent' : 'Earlier ancestor'
         const status = connected ? result ? 'Included' : 'On completion'
-          : !direct || outputs.length > parents.size ? 'On demand' : 'Detached'
+          : hasAncestor ? 'On demand' : 'Detached'
         return (
           <ContextRow key={nodeId} name={name + ' output'}
             reason={[reason, status, context !== origin && origin].filter(Boolean).join(' · ')}

@@ -136,6 +136,27 @@ For direct authoring, call `graphit_create_canvas` and edit the blank Start Node
 
 Graphit applies the desktop's graph validation, running canvas restrictions and checkpoint rules. For example, cycles are invalid and changes to task instructions can invalidate saved results downstream.
 
+## Inspect and change node inputs
+
+Call `graphit_get_node_inputs` with `projectId`, `canvasId` and `nodeId`. Call `graphit_set_node_inputs` with the same IDs and the fields to change. Both return the IDs, `connectionId`, saved `title`, `instruction`, `mentions`, `context` and `needs`, plus the available `outputs`, `producerIds`, `pins` and `resultEvidence`.
+
+Send only the fields you want to change. Each supplied array replaces that selection. Send `[]` to clear it. Text edits can shift or remove mention ranges. Send `context: null` to restore the default context while keeping mentions and needs.
+
+| Field to change | How to choose |
+| --- | --- |
+| `context.excludedParents` | List direct parent IDs to omit their outputs. Each entry in `outputs` shows `nodeId`, `direct` and `included`. |
+| `context.includedAncestors` | List earlier ancestor IDs to include their outputs. Changing output choices leaves graph dependencies intact. |
+| `context.references` | Link snapshots from this project. Use `{ id }` for a canvas or `{ id, nodeId }` for another node. In both cases `id` is the source canvas ID. Linking a snapshot grants no live access. |
+| `mentions.title`, `mentions.instruction` | Supply ordered, non-overlapping ranges with the same target fields plus `start` and `end`. Count UTF-16 code units from zero, starting at `@` and ending just after the name. You can send the new `title` or `instruction` in the same call. |
+| `context.detachedMentions` | List mention targets without ranges to detach their snapshots. Detaching also removes any existing reference link to the same target. Remove a target from this list to reconnect its mention. Explicit whole-canvas mentions retain live access even when detached. |
+| `context.excludedPins` | List IDs from `pins` to omit those pins for this node. Each applicable pin shows its current `included` state. |
+| `context.excludeEvidence` | Send `true` to detach existing result evidence or `false` to reconnect it. The saved `resultEvidence` remains readable, or is `null` if absent. |
+| `needs` | For each entry, give a `kind`, a nonempty list of distinct direct parent IDs from `producerIds`, and a `reason`. Use `source` without a target, `artifact` with the built artifact as `target`, or `runtime` with the required loaded capability as `target`. |
+
+`outputs` follows the current run path. `producerIds` lists all directly connected parent tasks, including those outside that path. Update or remove a need before disconnecting its producer.
+
+Graphit validates the change as a single graph edit and reads back the saved selections. Pending nodes and running canvases stay locked.
+
 ## Propose and review a canvas
 
 To submit work for review, call `graphit_propose_canvas` with `projectId`, `title`, `nodes` and `edges`. Give each node a unique local `id`, a `title` and an `instruction`. Connect the nodes from a single start using `{ source, target }` edges with those local IDs. For a single node use `edges: []`.
@@ -162,5 +183,5 @@ External clients can review canvas proposals within their grants. They cannot ma
 Run the [HTTP client checks](../tests/external-mcp-http.test.mjs) and [isolated checks](../tests/external-mcp.test.mjs) from the repository root. The [stdio test host](../tests/external-mcp-host.mjs) always creates a temporary example profile and accepts no profile arguments.
 
 ```sh
-node --test tests/external-mcp-http.test.mjs tests/external-mcp-graph.test.mjs tests/external-mcp.test.mjs
+node --test tests/external-mcp-http.test.mjs tests/external-mcp-graph.test.mjs tests/external-mcp-inputs.test.mjs tests/external-mcp.test.mjs
 ```

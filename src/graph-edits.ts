@@ -1,4 +1,4 @@
-import { editDraft, type Draft } from './canvas-mentions'
+import { editDraft, validRanges, type Draft } from './canvas-mentions'
 import { height, width } from './layout'
 import { contextForMentions } from './node-context'
 import { executionOrder, startNodeId } from './plan'
@@ -21,10 +21,10 @@ export const cardGap = 16
 export const stackSpacing = height + 36
 export const sameEdge = (a: Edge, b: Edge) => a.source === b.source && a.target === b.target
 
-function task(graph: Graph, id: string) {
+export function task(graph: Graph, id: string) {
   const node = graph.nodes.find(node => node.id === id)
   if (!node) throw new Error('Node not found on this canvas.')
-  if (node.additionOf) throw new Error('Choose a task node instead of an addition.')
+  if (node.additionOf !== undefined) throw new Error('Choose a task node instead of an addition.')
   return node
 }
 
@@ -53,37 +53,43 @@ export function editGroups(nodes: { id: string }[], groups: CanvasGroupState[], 
 }
 
 export function updateNodeDraft(node: Step, field: 'title' | 'instruction', draft: Draft) {
-  const updated = { ...node, [field]: draft.text }
+  return updateNodeText(node, { [field]: draft.text, mentions: { [field]: draft.mentions } })
+}
+
+function replaceText(draft: Draft, text: string) {
+  // A full-field replacement has no caret. Keep the unchanged prefix and suffix,
+  // and let the editor drop any mentions touched by the replacement.
+  let start = 0, end = text.length, oldEnd = draft.text.length
+  while (start < Math.min(end, oldEnd) && text[start] === draft.text[start]) start++
+  while (end > start && oldEnd > start && text[end - 1] === draft.text[oldEnd - 1]) {
+    end--
+    oldEnd--
+  }
+  return editDraft(draft, text, end).mentions
+}
+
+export function updateNodeText(node: Step, edit: Partial<Pick<Step, 'title' | 'instruction' | 'mentions'>>) {
+  if (node.pending) throw new Error('Review this pending node before editing it.')
+  const updated = { ...node }
   const mentions = { ...node.mentions }
-  if (draft.mentions.length) mentions[field] = draft.mentions
-  else delete mentions[field]
+  for (const field of ['title', 'instruction'] as const) {
+    const text = edit[field] ?? node[field]
+    const ranges = edit.mentions?.[field]
+    if (text === node[field] && ranges === undefined) continue
+    if (!validRanges(text, ranges)) throw new Error('Invalid ' + field + ' mention ranges.')
+    updated[field] = text
+    const next = ranges ?? replaceText({ text: node[field], mentions: mentions[field] ?? [] }, text)
+    if (next.length) mentions[field] = next
+    else delete mentions[field]
+  }
   if (mentions.title || mentions.instruction) updated.mentions = mentions
   else delete updated.mentions
+  // A single edit may move a detached target between fields.
   if (node.context?.detachedMentions) {
     updated.context = contextForMentions(node.context, [...(mentions.title ?? []), ...(mentions.instruction ?? [])])
     if (!updated.context) delete updated.context
   }
   return updated
-}
-
-function updateText(node: Step, edit: Extract<GraphEdit, { kind: 'edit' }>) {
-  if (node.pending) throw new Error('Review this pending node before editing it.')
-  if (edit.title === undefined && edit.instruction === undefined) throw new Error('Provide a title or instructions.')
-  for (const field of ['title', 'instruction'] as const) {
-    const text = edit[field]
-    if (text === undefined || text === node[field]) continue
-    const draft = { text: node[field], mentions: node.mentions?.[field] ?? [] }
-    // A full-field replacement has no caret. Keep the unchanged prefix and suffix,
-    // and let the editor drop any mentions touched by the replacement.
-    let start = 0, end = text.length, oldEnd = draft.text.length
-    while (start < Math.min(end, oldEnd) && text[start] === draft.text[start]) start++
-    while (end > start && oldEnd > start && text[end - 1] === draft.text[oldEnd - 1]) {
-      end--
-      oldEnd--
-    }
-    node = updateNodeDraft(node, field, editDraft(draft, text, end))
-  }
-  return node
 }
 
 export class RequiredProducerError extends Error {
@@ -124,7 +130,8 @@ export function editGraph(graph: Graph, groups: CanvasGroupState[], edit: GraphE
     return { graph, ...editGroups(graph.nodes, groups, edit) }
   }
   if (edit.kind === 'edit') {
-    const updated = updateText(task(graph, edit.nodeId), edit)
+    if (edit.title === undefined && edit.instruction === undefined) throw new Error('Provide a title or instructions.')
+    const updated = updateNodeText(task(graph, edit.nodeId), { title: edit.title, instruction: edit.instruction })
     return { graph: { ...graph, nodes: graph.nodes.map(node => node.id === edit.nodeId ? updated : node) } }
   }
   if (hasPending(graph)) throw new Error('Review pending nodes before changing the canvas structure.')

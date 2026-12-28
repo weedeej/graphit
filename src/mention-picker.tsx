@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type SyntheticEvent } from 'react'
 import { PanelTop, Workflow } from 'lucide-react'
 import { editDraft, insertMention, mentionQuery, type Draft } from './canvas-mentions'
+import { referenceChoices } from './node-inputs'
 import { startNodeId } from './plan'
 import type { Document, Workspace } from './workspace'
 import './mention-picker.css'
@@ -17,14 +18,12 @@ export function mentionOptions({ workspace: { activeId, documents }, projectId, 
   query: string, excludeNodeId?: string) {
   const canvases: Option[] = []
   const nodes: Option[] = []
-  for (const doc of documents) {
-    if (doc.projectId !== projectId) continue
+  for (const { doc, nodes: available } of referenceChoices(documents, projectId, activeId, excludeNodeId)) {
     const { id, graph } = doc
     const canvas = canvasName(doc, documents).replace(/[\r\n]+/g, ' ')
     if (canvas.toLowerCase().includes(query)) canvases.push({ id, name: canvas, context: '' })
     let start = graph.startId
-    for (const node of graph.nodes) {
-      if (id === activeId && node.id === excludeNodeId) continue
+    for (const node of available) {
       let name = node.title.trim().replace(/[\r\n]+/g, ' ')
       if (!name) {
         start ??= startNodeId(graph)

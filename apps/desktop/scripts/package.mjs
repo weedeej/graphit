@@ -9,6 +9,7 @@ if (process.platform !== 'win32') throw new Error('Build Graphit.exe on Windows.
 const repository = resolve(import.meta.dirname, '../../..')
 const release = join(repository, 'release')
 const { name, productName, version, main } = JSON.parse(await readFile('package.json', 'utf8'))
+const publisher = 'ADJJ'
 const executable = productName + '.exe'
 
 async function releaseDirectory() {
@@ -48,7 +49,7 @@ async function packageGraphit(output, dist) {
     filter: (path) => path !== electron && path !== debugLog && basename(path) !== 'default_app.asar',
   })
   await cp(dist, join(app, 'dist'), { recursive: true })
-  await writeFile(join(app, 'package.json'), JSON.stringify({ name, productName, version, main }))
+  await writeFile(join(app, 'package.json'), JSON.stringify({ name, productName, publisher, version, main }))
 
   const exe = NtExecutable.from(await readFile(electron), { ignoreCert: true })
   const resources = NtExecutableResource.from(exe)
@@ -73,7 +74,7 @@ async function packageGraphit(output, dist) {
       ProductVersion: version,
       OriginalFilename: executable,
       InternalName: executable,
-      CompanyName: productName,
+      CompanyName: publisher,
     })
     info.outputToResourceEntries(resources.entries)
   }

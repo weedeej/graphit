@@ -44,5 +44,42 @@ export function renderReply<T>(reply: string | Token[],
 }
 
 export function renderedReply(tokens: Token[]) {
-  return renderReply<string>(tokens, (_, __, children) => children.join('')).join('')
+  // Keep ranges in DOM text coordinates. Chromium inserts layout separators
+  // into the visible selection, but they do not advance Range offsets.
+  let text = ''
+  const breaks = new Map<number, string>()
+  const links: { start: number; end: number; url: string }[] = []
+  const code: { start: number; end: number }[] = []
+  function separate(value: string) {
+    const before = breaks.get(text.length)
+    if (!before || before === '\t' || before.length < value.length) breaks.set(text.length, value)
+  }
+  function append(children: (string | (() => void))[]) {
+    for (const child of children) {
+      if (typeof child === 'string') text += child
+      else child()
+    }
+  }
+  append(renderReply<() => void>(tokens, (token, _, children, url) => () => {
+    const start = text.length
+    const block = token.block && token.type !== 'inline'
+    const separator = token.tag === 'p' ? '\n\n' : token.tag === 'td' || token.tag === 'th' ? '\t' : '\n'
+    if (block || token.tag === 'br') separate(separator)
+    append(children)
+    if (url) links.push({ start, end: text.length, url })
+    // Inline, fenced and indented code all render inside <code>.
+    if (token.tag === 'code') code.push({ start, end: text.length })
+    if (block) separate(separator)
+  }))
+  function visible(start: number, end: number) {
+    let offset = start, quote = ''
+    for (const [position, separator] of breaks) {
+      if (position >= end) break
+      if (position <= start) continue
+      quote += text.slice(offset, position) + separator
+      offset = position
+    }
+    return quote + text.slice(offset, end)
+  }
+  return { text, links, code, visible }
 }

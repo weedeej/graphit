@@ -30,7 +30,8 @@ async function editor(t, runs) {
     window.graphit.run = async (graph, id, mode) => {
       for (const attempt of runs[mode.retry ?? mode]) {
         usage(attempt, id)
-        progress({ nodeId: attempt.nodeId, status: attempt.status }, id)
+        const { nodeId, status } = attempt
+        progress({ nodeId, status, ...(status === 'completed' && { output: 'Completed ' + nodeId }) }, id)
       }
     }
   }, runs)

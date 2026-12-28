@@ -32,7 +32,7 @@ async function fixture(t) {
     await client.connect(new StreamableHTTPClientTransport(new URL(urls[0]), {
       requestInit: { headers: { Authorization: 'Bearer ' + token, Connection: 'close' } },
     }))
-    return async (name, args = {}, error = false) => {
+    const call = async (name, args = {}, error = false) => {
       const response = await client.callTool({ name, arguments: args })
       assert.doesNotMatch(JSON.stringify(response), /test-secret|encryptedKey|encryptedValue/)
       assert.equal(!!response.isError, error, name + ': ' + JSON.stringify(response.content))
@@ -42,6 +42,8 @@ async function fixture(t) {
       assert.equal(connectionId, key.id)
       return data
     }
+    call.listTools = () => client.listTools()
+    return call
   }
   return { host, connect, projectId, canvas: { projectId, canvasId }, node: { projectId, canvasId, nodeId: graph.nodes[0].id } }
 }
@@ -55,7 +57,7 @@ test('profile settings match desktop checks, persist and can be disabled only by
   for (const [name, args] of [
     [update, { days: 7 }],
     [saveProvider, { name: 'Gateway', baseUrl: 'https://example.org' }],
-    ['graphit_delete_provider', { id: 'provider' }],
+    ['graphit_delete_provider', { id: 'provider', confirm: true }],
   ]) await assert.rejects(scoped(name, args), /Tool unavailable/)
   for (const args of [{}, { days: 0 }, { days: 1.5 }, { days: '7' }]) await full(update, args, true)
   assert.deepEqual(await full(update, { days: 7 }), { autoCompleteDays: 7 })
@@ -70,6 +72,9 @@ test('profile settings match desktop checks, persist and can be disabled only by
 test('provider edits retain saved credentials, model discovery and errors never expose them, and deletion clears defaults', async t => {
   const { host, connect, projectId, node } = await fixture(t)
   const full = await connect('all'), scoped = await connect()
+  const remove = tool => tool.name === 'graphit_delete_provider'
+  assert.equal((await scoped.listTools()).tools.some(remove), false)
+  assert.deepEqual((await full.listTools()).tools.find(remove).inputSchema.required.toSorted(), ['confirm', 'id'])
   let received
   const server = createServer((request, response) => {
     received = request.headers
@@ -115,7 +120,12 @@ test('provider edits retain saved credentials, model discovery and errors never 
   await client(listModels, catalog)
   assert.equal(received.authorization, undefined)
   assert.equal(received['x-token'], undefined)
-  assert.deepEqual(await client('graphit_delete_provider', { id }), { providers: [] })
+  for (const args of [{ id }, { id, confirm: false }]) {
+    await client('graphit_delete_provider', args, true)
+    assert.deepEqual(await host.desktop.listProviders(), cleared.providers)
+    assert.deepEqual((await client(preferences, { projectId })).modelPreferences.quickChat, modelSettings)
+  }
+  assert.deepEqual(await client('graphit_delete_provider', { id, confirm: true }), { providers: [] })
   assert.deepEqual(await host.desktop.listProviders(), [])
   assert.deepEqual(await client(preferences, { projectId }), { projectId, modelPreferences: {} })
   await client(setModel, { ...node, modelSettings }, true)

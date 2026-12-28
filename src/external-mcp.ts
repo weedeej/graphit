@@ -2,13 +2,15 @@ import { isAbsolute, sep } from 'node:path'
 import { McpServer, ProtocolError, ProtocolErrorCode, type ListToolsResult } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { version } from '../package.json'
-import { evidenceSelection, externalResult, pinFields, resultNotes } from './external-results'
+import {
+  evidenceSelection, exactResult, externalResult, passage, pinFields, resultIds, resultNotes, selectionGuidance, steeringSelection,
+} from './external-results'
 import type { ExternalApplication, LiveTarget } from './application'
 import {
   ExternalTargetError, externalProject, externalProjects, externalTargets, parseExternalTarget, resolveExternalTarget, targetUnavailable,
 } from './external-targets'
 import type { Adoption } from './git-compare'
-import type { GraphEdit } from './graph-edits'
+import { RequiredProducerError, type GraphEdit } from './graph-edits'
 import type { NodeInputPatch } from './node-inputs'
 import { pinKinds, pinScopes } from './project-pins'
 import { cyberAccessPrograms, type RunMode } from './shared'
@@ -58,8 +60,6 @@ const modelSettings = z.strictObject({
 }, { error: invalidArguments })
 const selection = modelSettings.refine(value => !value.provider || !!value.model, 'Choose a model for this provider.').nullable()
 const providerHeader = z.strictObject({ name: nonblank, value: setting }, { error: invalidArguments })
-const resultIds = { ...targetIds, turn: z.int().positive().optional(), attemptId: nonblank.optional() }
-const exactResult = { ...resultIds, output: z.string() }
 const resultHelp = 'Copy the IDs, exact output and any attemptId from graphit_get_result.'
 const pinIds = { projectId: id, id: nonblank, revision: z.int().positive(), confirm: z.literal(true) }
 const checkout = { root: nonblank, branch: nonblank.nullable(), head: nonblank.nullable() }
@@ -111,11 +111,11 @@ export function createExternalMcpServer(
   application: Pick<ExternalApplication, 'snapshot' | 'projectRules' | 'openProject' | 'newCanvas' | 'renameCanvas' | 'setCanvasCompleted'
     | 'openQuickChat' | 'getQuickChat' | 'startQuickChat' | 'closeQuickChat' | 'subscribe'
     | 'getLiveTurn' | 'steerLive' | 'answerLiveQuestion'
-    | 'launchRun' | 'stopRun' | 'getRun' | 'getActivity' | 'waitRun'
+    | 'planRun' | 'launchRun' | 'stopRun' | 'getRun' | 'getActivity' | 'waitRun'
     | 'saveResultNotes' | 'saveChatResultNotes' | 'proposeResultFollowUp' | 'openResultSource' | 'resultPreview'
     | 'listPins' | 'pinResult' | 'changePin' | 'gitFor' | 'experimentsFor'
     | SettingsOperations
-    | 'editGraph' | 'getNodeInputs' | 'setNodeInputs' | 'proposeCanvas' | 'reviewCanvas'>,
+    | 'editGraph' | 'graphHistory' | 'travelGraph' | 'getNodeInputs' | 'setNodeInputs' | 'proposeCanvas' | 'reviewCanvas'>,
   { connectionId, authorize, revoked, allProjects }: ExternalConnection,
 ) {
   if (typeof connectionId !== 'string' || !connectionId.trim() || typeof authorize !== 'function') {
@@ -202,7 +202,7 @@ export function createExternalMcpServer(
   tool('graphit_open_chat', 'write', 'Open the project’s temporary Quick Chat on the desktop, reusing an open chat.',
     { projectId: id }, (target, scope) => chat(target, scope, () => application.openQuickChat(target.projectId)))
 
-  tool('graphit_get_chat', 'read', 'Read an open Quick Chat, including turns, current reply, settings, pins and revision.',
+  tool('graphit_get_chat', 'read', 'Read an open Quick Chat, including turns, current reply, settings, pins, usage and revision.',
     chatIds, (target, scope) => chat(target, scope, () => application.getQuickChat(target.projectId, target.chatId)))
 
   tool('graphit_send_chat', 'write',
@@ -267,9 +267,21 @@ export function createExternalMcpServer(
 
   tool('graphit_steer', 'write',
     'Send guidance attributed to this connection using steerId from graphit_get_live_turn. ' +
+    'For a selection, send message as guidance with a same-project result, local code, preview target or included pin. ' +
+    'Copy exact result IDs, output and attemptId or pin ID and revision. Selection text is quoted without mentions. ' +
     'Returns delivered only after confirmation. Mention ranges cover @text in UTF-16 with an exclusive end. ' + liveHelp,
-    { ...targetIds, steerId: nonblank, message: nonblank, mentions: ranges },
-    ({ steerId, message, mentions, ...ids }, scope) => live(ids, scope, async target => {
+    { ...targetIds, steerId: nonblank, message: nonblank, mentions: ranges, selection: steeringSelection.optional() },
+    ({ steerId, message, mentions, selection, ...ids }, scope) => live(ids, scope, async target => {
+      if (selection) {
+        if (mentions?.length) throw new ExternalTargetError('Omit mentions when steering with a selection.')
+        const reads = selection.kind === 'pin' ? ['graphit_list_pins'] : ['graphit_get_result']
+        if (selection.kind === 'code') reads.push('graphit_open_result_source')
+        if (selection.kind === 'preview') reads.push('graphit_get_result_preview')
+        const canRead = (id: string) => scope(id) && reads.every(name => allowed(name) && allowed(name, id))
+        if (application.getLiveTurn(target).steerId !== steerId) throw new ExternalTargetError(targetUnavailable)
+        message = await selectionGuidance(application, target, selection, message, canRead)
+        if (!canRead(target.projectId)) throw new ExternalTargetError(targetUnavailable)
+      }
       try {
         await application.steerLive(target, steerId, message, mentions, connectionId)
       } catch (error) {
@@ -302,7 +314,8 @@ export function createExternalMcpServer(
     { id: setting, name: nonblank, baseUrl: nonblank, apiKey: z.string().optional(), headers: z.array(providerHeader).optional() },
     async input => ({ providers: await application.saveProvider(input) }))
 
-  tool('graphit_delete_provider', 'write', 'Remove a saved provider by id and clear its project defaults.', { id: nonblank },
+  tool('graphit_delete_provider', 'write', 'Confirm removal of a saved provider by id and clear its project defaults.',
+    { id: nonblank, confirm: z.literal(true) },
     async ({ id }) => ({ providers: await application.deleteProvider(id) }))
 
   tool('graphit_list_models', 'read',
@@ -362,7 +375,8 @@ export function createExternalMcpServer(
   tool('graphit_set_model_settings', 'write',
     'Replace a canvas, node or Quick Chat selection. Use graphit_list_models for choices. Send null to reset or {} to select Codex defaults.',
     { ...targetIds, modelSettings: selection },
-    ({ modelSettings, ...ids }, includeProject) => application.setModelSettings(modelTarget(ids, includeProject), modelSettings ?? undefined))
+    ({ modelSettings, ...ids }, includeProject) =>
+      application.setModelSettings(modelTarget(ids, includeProject), modelSettings ?? undefined, connectionId))
 
   tool('graphit_list_projects', 'read', 'List available projects and their folders.', {},
     (_, includeProject) => ({ projects: externalProjects(application.snapshot(), includeProject) }))
@@ -390,8 +404,16 @@ export function createExternalMcpServer(
     { folder: z.string().refine(localFolder, 'Use an absolute local folder path.') },
     async ({ folder }, scope) => openedProject(await application.openProject(folder, scope), scope))
 
-  tool('graphit_get_canvas', 'read', 'Read the saved canvas graph and groups.', canvasIds,
-    ({ projectId, canvasId }, includeProject) => ({ canvas: select(projectId, includeProject).canvas(canvasId) }))
+  tool('graphit_get_canvas', 'read', 'Read the saved canvas graph, groups and this connection’s canUndo and canRedo flags.',
+    canvasIds, ({ projectId, canvasId }, includeProject) => {
+      const canvas = select(projectId, includeProject).canvas(canvasId)
+      const { canUndo, canRedo } = application.graphHistory(canvasId, connectionId)
+      return {
+        canvas,
+        canUndo: canUndo && allowed('graphit_undo_graph') && allowed('graphit_undo_graph', projectId),
+        canRedo: canRedo && allowed('graphit_redo_graph') && allowed('graphit_redo_graph', projectId),
+      }
+    })
 
   tool('graphit_create_canvas', 'write', 'Create a canvas in a project, optionally choosing model settings.',
     { projectId: id, modelSettings: modelSettings.optional() },
@@ -405,7 +427,7 @@ export function createExternalMcpServer(
     { ...canvasIds, title: z.string() },
     async ({ projectId, canvasId, title }, includeProject) => {
       select(projectId, includeProject).canvas(canvasId)
-      await application.renameCanvas(canvasId, title)
+      await application.renameCanvas(canvasId, title, connectionId)
       return { canvas: select(projectId, includeProject).canvas(canvasId) }
     })
 
@@ -426,6 +448,12 @@ export function createExternalMcpServer(
     if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
     return result
   }
+
+  tool('graphit_plan_run', 'read',
+    'Check Run and Resume availability, execution order, blocked paths and checkpoint changes without launching. ' +
+    'Supply nodeId to also preview Retry for that task.',
+    { ...canvasIds, nodeId: id.optional() },
+    (target, scope) => observe(target, scope, () => application.planRun(target)))
 
   tool('graphit_start_run', 'write', 'Start a fresh run of the saved canvas. ' + launchHelp, launchIds,
     (input, scope) => launch(input, 'run', scope))
@@ -493,8 +521,8 @@ export function createExternalMcpServer(
 
   tool('graphit_get_result', 'read',
     'Read output, rendered text, notes, evidence, sources and previews. Supply projectId with canvasId and nodeId or with chatId and one-based turn. ' +
-    'An optional attemptId must match the latest attempt.',
-    resultIds, (ids, scope) => externalResult(application, ids, scope).view())
+    'An optional attemptId must match the latest attempt. Supply a passage to list sources for that selection.',
+    { ...resultIds, passage: passage.optional() }, ({ passage, ...ids }, scope) => externalResult(application, ids, scope).view(passage))
 
   tool('graphit_save_result_notes', 'write',
     'Replace all notes or clear with []. Quote UTF-16 ranges from output for plain passages or rendered with exclusive end for formatted ones. ' +
@@ -504,18 +532,22 @@ export function createExternalMcpServer(
 
   tool('graphit_propose_follow_up', 'write',
     'Propose a separate pending canvas from full output, a UTF-16 passage, a saved passage annotation or a failedChecks id. ' +
+    'Use kind activity and a failed tool id from graphit_get_activity for a node’s historical log. ' +
     'Use rendered and exclusive end for formatted quotes. Instructions stay separate. ' + resultHelp,
     { ...exactResult, instruction: nonblank, selection: evidenceSelection },
     async ({ instruction, selection, ...ids }, scope) => {
+      if (selection.kind === 'activity' && (!allowed('graphit_get_activity') || !allowed('graphit_get_activity', ids.projectId))) {
+        throw new ExternalTargetError(targetUnavailable)
+      }
       const evidence = externalResult(application, ids, scope).evidence(selection)
       const doc = await application.proposeResultFollowUp(ids.projectId, instruction, evidence, scope)
       return { canvas: select(ids.projectId, scope).canvas(doc.id) }
     })
 
   tool('graphit_open_result_source', 'write',
-    'Choose a target from sources. Read a project text file or open a web link in the browser only after confirm: true. ' + resultHelp,
-    { ...exactResult, target: nonblank, confirm: z.boolean().optional() },
-    ({ target, confirm, ...ids }, scope) => externalResult(application, ids, scope).open(target, confirm))
+    'Choose a target from sources and repeat any selected passage. Read a project text file or open a web link in the browser only after confirm: true. ' + resultHelp,
+    { ...exactResult, target: nonblank, confirm: z.boolean().optional(), passage: passage.optional() },
+    ({ target, confirm, passage, ...ids }, scope) => externalResult(application, ids, scope).open(target, confirm, passage))
 
   tool('graphit_get_result_preview', 'read',
     'Read a source from previews as untrusted HTML or a static image with its snapshot revision. ' + resultHelp,
@@ -706,7 +738,7 @@ export function createExternalMcpServer(
   async function nodeInputs(projectId: string, canvasId: string, nodeId: string, includeProject: IncludeProject, patch?: NodeInputPatch) {
     select(projectId, includeProject).canvas(canvasId)
     const result = patch === undefined ? await application.getNodeInputs(canvasId, nodeId)
-      : await application.setNodeInputs(canvasId, nodeId, patch)
+      : await application.setNodeInputs(canvasId, nodeId, patch, connectionId)
     if (result.projectId !== projectId || !includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
     return result
   }
@@ -724,8 +756,34 @@ export function createExternalMcpServer(
 
   async function edit(projectId: string, canvasId: string, includeProject: IncludeProject, change: GraphEdit) {
     select(projectId, includeProject).canvas(canvasId)
-    const created = await application.editGraph(canvasId, change)
-    return { ...created, canvas: select(projectId, includeProject).canvas(canvasId) }
+    try {
+      const created = await application.editGraph(canvasId, change, connectionId)
+      return { ...created, canvas: select(projectId, includeProject).canvas(canvasId) }
+    } catch (error) {
+      if (error instanceof RequiredProducerError && includeProject(projectId)) {
+        throw new ExternalTargetError('Node ' + JSON.stringify(error.childId) + ' requires this producer. ' +
+          'Check graphit_get_node_inputs and update its needs before removing the producer or its connection.')
+      }
+      throw error
+    }
+  }
+
+  tool('graphit_clean_graph', 'write', 'Arrange multiple nodes using the desktop layout without changing connections.',
+    canvasIds, ({ projectId, canvasId }, scope) => edit(projectId, canvasId, scope, { kind: 'clean' }))
+
+  tool('graphit_restore_example', 'write',
+    'Replace the graph with the bundled example, preserving the canvas model. Confirm with true. Undo cannot restore discarded results.',
+    { ...canvasIds, confirm: z.literal(true) },
+    ({ projectId, canvasId, confirm }, scope) => edit(projectId, canvasId, scope, { kind: 'restore', confirm }))
+
+  for (const direction of ['undo', 'redo'] as const) {
+    tool('graphit_' + direction + '_graph', 'write',
+      (direction === 'undo' ? 'Undo' : 'Redo') + ' a saved graph edit from this connection. Check graphit_get_canvas for availability.',
+      canvasIds, async ({ projectId, canvasId }, scope) => {
+        select(projectId, scope).canvas(canvasId)
+        await application.travelGraph(canvasId, connectionId, direction)
+        return { canvas: select(projectId, scope).canvas(canvasId) }
+      })
   }
 
   tool('graphit_add_node', 'write',

@@ -2,7 +2,7 @@ import { ChartColumn } from 'lucide-react'
 import { Status } from './canvas'
 import { InspectorPopover } from './inspector-popover'
 import type { CanvasDoc, UsageAttempt } from './shared'
-import { nodeUsage, summarizeUsage, uniqueAttempts } from './usage'
+import { chatUsage, nodeUsage, summarizeUsage } from './usage'
 import './usage-inspector.css'
 
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 9 })
@@ -72,10 +72,9 @@ function NodeUsage({ doc, nodeId }: NodeProps) {
 }
 
 function ChatUsage({ turns }: ChatProps) {
-  const groups = turns.map(turn => uniqueAttempts(turn.usageAttempts ?? []))
-  const complete = groups.every(attempts => attempts.length > 0)
+  const { groups, total } = chatUsage(turns)
   return <>
-    <UsageGroup label="Chat total" attempts={complete ? groups.flat() : []} />
+    <UsageGroup label="Chat total" attempts={total} />
     {groups.map((attempts, index) => <AttemptList key={index} turn={index + 1} attempts={attempts} />)}
   </>
 }

@@ -49,8 +49,9 @@ async function fixture(t) {
     assert.equal(result.isError, true, name)
     assert.equal(result.structuredContent, undefined)
     assert.deepEqual(desktop.snapshot(), before)
+    return result.content[0].text
   }
-  return { host, desktop, projectId, call, denied }
+  return { host, desktop, projectId, url, token, call, denied }
 }
 
 test('HTTP graph tools author and reverse edits on the selected closed canvas', async t => {
@@ -105,6 +106,105 @@ test('HTTP graph tools author and reverse edits on the selected closed canvas', 
   assert.deepEqual(session.canvases.find(c => c.id === original.id), original)
   host.restart()
   assert.deepEqual(host.desktop.snapshot().canvases.find(c => c.id === canvasId).graph, removed.graph)
+})
+
+test('HTTP Clean graph and confirmed Restore example undo as single edits on a closed canvas', async t => {
+  const { host, desktop, call, denied } = await fixture(t)
+  const { canvases: [example] } = desktop.snapshot()
+  const modelSettings = { model: 'canvas-choice' }
+  const { canvas: { canvasId, graph: { startId } } } = await call('graphit_create_canvas', { modelSettings })
+  await desktop.setTabs([example.id], example.id)
+  const target = { canvasId }
+  const edit = async (name, args) => (await call(name, { ...target, ...args })).canvas
+  const empty = await call('graphit_get_canvas', target)
+  assert.equal(empty.canUndo, false)
+  assert.equal(empty.canRedo, false)
+  await denied('graphit_clean_graph', target)
+  await denied('graphit_undo_graph', target)
+  await denied('graphit_restore_example', target)
+  await denied('graphit_restore_example', { canvasId, confirm: false })
+  const { nodeId, canvas: before } = await call('graphit_add_node', {
+    canvasId, x: 0, y: 800, port: { id: startId, outgoing: false },
+  })
+  assert.deepEqual(before.graph.edges, [{ source: nodeId, target: startId }])
+  const cleaned = await edit('graphit_clean_graph')
+  assert.deepEqual(cleaned.graph.edges, before.graph.edges)
+  assert.ok(cleaned.graph.nodes[1].x < cleaned.graph.nodes[0].x)
+  await edit('graphit_clean_graph')
+  assert.deepEqual((await edit('graphit_undo_graph')).graph, before.graph)
+  assert.deepEqual((await edit('graphit_redo_graph')).graph, cleaned.graph)
+
+  const { groupId } = await call('graphit_group_nodes', { canvasId, nodeIds: [startId, nodeId] })
+  const grouped = await edit('graphit_set_group_collapsed', { groupId, collapsed: true })
+  const restored = await edit('graphit_restore_example', { confirm: true })
+  assert.deepEqual(restored.graph, { ...example.graph, modelSettings })
+  assert.deepEqual(restored.groups, [])
+  const undone = await edit('graphit_undo_graph')
+  assert.deepEqual(undone.graph, cleaned.graph)
+  assert.deepEqual(undone.groups, grouped.groups)
+  await edit('graphit_set_group_collapsed', { groupId, collapsed: false })
+  assert.deepEqual((await edit('graphit_redo_graph')).graph, restored.graph)
+  const back = await edit('graphit_undo_graph')
+  assert.deepEqual(back.groups, [{ ...grouped.groups[0], collapsed: false }])
+  await edit('graphit_remove_nodes', { nodeIds: [nodeId] })
+  await denied('graphit_redo_graph', target)
+  const recovered = await edit('graphit_undo_graph')
+  assert.deepEqual(recovered.graph, back.graph)
+  assert.deepEqual(recovered.groups, back.groups)
+  assert.deepEqual(desktop.snapshot().tabs, [example.id])
+  host.restart()
+  const saved = host.desktop.snapshot().canvases.find(doc => doc.id === canvasId)
+  assert.deepEqual(saved.graph, back.graph)
+  assert.deepEqual(saved.groups, back.groups)
+})
+
+test('history follows the authenticated key and canvas and cannot overwrite newer edits', async t => {
+  const { desktop, projectId, token, url, call, denied } = await fixture(t)
+  const { canvases: [{ id: canvasId, graph }] } = desktop.snapshot()
+  const target = { canvasId }
+  const nodeId = graph.nodes[0].id
+  const read = () => call('graphit_get_canvas', target)
+  const { canvas: renamed } = await call('graphit_rename_canvas', { canvasId, title: 'Notes' })
+  await call('graphit_set_node_inputs', { canvasId, nodeId, instruction: 'Read notes.' })
+  const configured = (await read()).canvas.graph
+  await call('graphit_set_model_settings', { canvasId, nodeId, modelSettings: { model: 'custom' } })
+  assert.equal((await read()).canUndo, true)
+  assert.deepEqual((await call('graphit_undo_graph', target)).canvas.graph, configured)
+  assert.deepEqual((await call('graphit_undo_graph', target)).canvas.graph, renamed.graph)
+  assert.deepEqual((await call('graphit_undo_graph', target)).canvas.graph, graph)
+  assert.equal((await read()).canUndo, false)
+  assert.equal((await read()).canRedo, true)
+  const { canvas: other } = await call('graphit_create_canvas', {})
+  await denied('graphit_redo_graph', { canvasId: other.canvasId })
+  await denied('graphit_redo_graph', { canvasId, connectionId: 'another-key' })
+
+  async function connect(bearer) {
+    const client = new Client({ name: 'reader', version: 'test' })
+    t.after(() => client.close())
+    await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+      requestInit: { headers: { Authorization: 'Bearer ' + bearer } },
+    }))
+    return (name, args) => client.callTool({ name, arguments: { projectId, canvasId, ...args } })
+  }
+  const reconnected = await connect(token)
+  assert.deepEqual((await reconnected('graphit_redo_graph')).structuredContent.canvas.graph, renamed.graph)
+  const second = await connect((await desktop.createMcpKey([projectId])).token)
+  const fresh = (await second('graphit_get_canvas')).structuredContent
+  assert.equal(fresh.canUndo, false)
+  assert.equal(fresh.canRedo, false)
+  assert.equal((await second('graphit_undo_graph')).isError, true)
+  assert.ok(!(await second('graphit_edit_node', { nodeId, title: 'Other author' })).isError)
+  await denied('graphit_undo_graph', target)
+  await denied('graphit_redo_graph', target)
+  assert.deepEqual((await second('graphit_undo_graph')).structuredContent.canvas.graph, renamed.graph)
+  await denied('graphit_redo_graph', target)
+  await call('graphit_edit_node', { canvasId, nodeId, title: 'Latest' })
+  const current = desktop.snapshot().canvases.find(canvas => canvas.id === canvasId)
+  current.graph.title = 'Desktop'
+  await desktop.save(current.graph, canvasId)
+  assert.equal((await read()).canUndo, false)
+  await denied('graphit_undo_graph', target)
+  assert.deepEqual((await read()).canvas.graph, current.graph)
 })
 
 const proposal = {
@@ -170,6 +270,36 @@ test('HTTP proposals remain pending until explicit node or canvas review and pre
   }
 })
 
+test('desktop and HTTP reviews survive graph history and blocked removal identifies the dependent task', async t => {
+  const { desktop, call, denied } = await fixture(t)
+  const { canvas: { canvasId, graph } } = await call('graphit_propose_canvas', proposal)
+  const [draft, check, format] = graph.nodes
+  const target = { canvasId }
+  await denied('graphit_clean_graph', target)
+  await denied('graphit_restore_example', { canvasId, confirm: true })
+  await desktop.reviewCanvas(canvasId, 'accept', draft.id)
+  await call('graphit_edit_node', { canvasId, nodeId: draft.id, title: 'Revised' })
+  await call('graphit_review_canvas', { canvasId, decision: 'reject', nodeId: format.id })
+  const { canvas: partial } = await call('graphit_undo_graph', target)
+  assert.equal(partial.graph.nodes[0].title, draft.title)
+  assert.ok(partial.graph.nodes[2].rejected)
+  await desktop.reviewCanvas(canvasId, 'accept')
+  await desktop.reviewCanvas(canvasId, 'accept', format.id)
+  const { canvas: accepted } = await call('graphit_redo_graph', target)
+  assert.equal(accepted.graph.nodes[0].title, 'Revised')
+  assert.ok(accepted.graph.nodes.every(n => !n.pending && !n.rejected))
+  for (const error of [
+    await denied('graphit_disconnect_nodes', { canvasId, source: draft.id, target: check.id }),
+    await denied('graphit_remove_nodes', { canvasId, nodeIds: [draft.id] }),
+  ]) {
+    assert.ok(error.includes(check.id))
+    assert.match(error, /needs/)
+  }
+  const { canvas: undone } = await call('graphit_undo_graph', target)
+  assert.ok(undone.graph.nodes.every(n => !n.pending && !n.rejected))
+  await denied('graphit_undo_graph', target)
+})
+
 test('HTTP graph and review commands reject malformed graphs, mismatched targets and foreign projects', async t => {
   const { host, desktop, denied } = await fixture(t)
   const { canvases: [{ id: canvasId, graph }] } = desktop.snapshot()
@@ -180,6 +310,11 @@ test('HTTP graph and review commands reject malformed graphs, mismatched targets
   await desktop.proposeFollowUp(project.id, 'Review this', { source: 'Result', quote: 'Draft' })
   const pending = desktop.snapshot().canvases.at(-1)
   for (const scope of [{}, { projectId: project.id }]) {
+    const foreign = { ...scope, canvasId: canvas.id }
+    await denied('graphit_clean_graph', foreign)
+    await denied('graphit_restore_example', { ...foreign, confirm: true })
+    await denied('graphit_undo_graph', foreign)
+    await denied('graphit_redo_graph', foreign)
     const selected = { ...scope, canvasId: canvas.id, nodeId: canvas.graph.startId }
     await denied('graphit_get_node', selected)
     await denied('graphit_edit_node', { ...selected, title: 'Changed' })

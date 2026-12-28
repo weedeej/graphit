@@ -788,7 +788,9 @@ export class LibraryStore {
     return this.launches.get(id)?.find(item => item.key === key)
   }
 
-  dispatch(id: string, mode: RunMode, requestKey?: string) {
+  // Planning and dispatch recheck the same transitive inputs. Only dispatch
+  // publishes the resulting checkpoint changes, even on linked canvases.
+  runInputs(id: string) {
     const canvas = this.canvas(id)
     const folder = this.projectFolder(canvas.projectId)
     // A linked canvas can itself rely on a changed input. Recheck just this
@@ -806,8 +808,13 @@ export class LibraryStore {
       }
     }
     const [prior, ...sources] = this.recover([...linked.values()])
+    return { canvas, folder, prior, sources }
+  }
+
+  dispatch(id: string, mode: RunMode, requestKey?: string) {
+    const { canvas, folder, prior, sources } = this.runInputs(id)
     for (const doc of sources) {
-      const previous = linked.get(doc.id)!
+      const previous = this.canvas(doc.id)
       if (!isDeepStrictEqual(doc, previous)) this.writeRecovered(doc, previous)
     }
     const { modelPreferences } = this.project(canvas.projectId)

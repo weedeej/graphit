@@ -155,6 +155,25 @@ test('project and canvas commands reject missing, malformed and mismatched targe
   assert.deepEqual(desktop.snapshot(), before)
 })
 
+test('canvas history availability respects discovery and project permissions for each direction', async t => {
+  const { desktop, connect } = fixture(t)
+  const { canvases: [{ id: canvasId, projectId }] } = desktop.snapshot()
+  const target = { projectId, canvasId }
+  let allowUndo = false
+  const client = await connect('editor', request => {
+    if (request.tool === 'graphit_undo_graph' && request.projectId === projectId) return allowUndo
+    return request.tool !== 'graphit_redo_graph'
+  })
+  await read(client, 'graphit_rename_canvas', { ...target, title: 'New title' })
+  assert.equal((await read(client, 'graphit_get_canvas', target)).canUndo, false)
+  await denied(client, target, 'graphit_undo_graph')
+  allowUndo = true
+  assert.equal((await read(client, 'graphit_get_canvas', target)).canUndo, true)
+  await read(client, 'graphit_undo_graph', target)
+  assert.equal((await read(client, 'graphit_get_canvas', target)).canRedo, false)
+  await assert.rejects(client.callTool({ name: 'graphit_redo_graph', arguments: target }), ProtocolError)
+})
+
 test('pending canvas titles follow desktop review restrictions and can be cleared after review', async t => {
   const { desktop, connect } = fixture(t)
   const { projects: [{ id: projectId }] } = desktop.snapshot()

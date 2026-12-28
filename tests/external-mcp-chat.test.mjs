@@ -25,12 +25,17 @@ function appServer() {
     const { id, method, params, result } = JSON.parse(line)
     if (id === undefined) return
     if (method === 'thread/start') {
-      return write({ id, result: { thread: { id: threadId }, modelProvider: params.modelProvider, cwd: process.cwd() } })
+      return write({ id, result: { thread: { id: threadId }, modelProvider: params.modelProvider ?? 'openai',
+        model: params.model ?? 'gpt-5.4-mini', cwd: process.cwd() } })
     }
     if (id === 'question') return finish('Page ' + result.answers.page.answers[0])
     if (method !== 'turn/start') return write({ id, result: {} })
     write({ id, result: { turn: { id: String(++turn), status: 'inProgress' } } })
     const input = params.input.map(item => item.text)
+    if (input[0] === 'Measured') {
+      const total = { inputTokens: 12 * turn, cachedInputTokens: 2 * turn, outputTokens: 4 * turn }
+      event('thread/tokenUsage/updated', { tokenUsage: { total } })
+    }
     if (params.outputSchema) return finish(JSON.stringify({ status: 'completed', output: 'Palette reference', additions: [] }))
     if (input[0] === 'Hold') {
       event('item/completed', { item: { ...reply, id: 'note', phase: 'commentary', text: 'Checking' } })
@@ -178,6 +183,27 @@ test('the desktop and HTTP clients share active messages, partial replies, quest
   assert.deepEqual(JSON.parse(history.split('\n').at(-1)).map(item => item.reply), ['Page Contact', 'Page Home'])
   assert.deepEqual(await reader.call(close, target), { ...target, closed: true })
   assert.deepEqual(desktop.snapshot().live.chats, [])
+})
+
+test('Quick Chat usage follows desktop and client turns without treating unknown costs as zero', async t => {
+  const { projectId, desktop, call, settled } = await fixture(t)
+  const initial = await call(open, { projectId })
+  const target = { projectId, chatId: initial.chatId }
+  assert.deepEqual(initial.usage, {})
+  await desktop.sendChat(target.chatId, projectId, 'Measured')
+  const first = await call(get, target)
+  assert.equal(first.usage.totalTokens, 16)
+  assert.equal(first.usage.cachedInputTokens, 2)
+  assert.ok(first.usage.estimatedUsd > 0)
+  assert.equal(first.attempts[0].turn, 1)
+  assert.equal(first.attempts[0].attemptId, desktop.snapshot().live.chats[0].turns[0].usageAttempts[0].attemptId)
+  const second = await settled(await call(send, { ...target, message: 'Measured' }))
+  assert.deepEqual(second.attempts.map(item => item.turn), [1, 2])
+  assert.equal(second.usage.totalTokens, 2 * first.usage.totalTokens)
+  assert.equal(second.usage.estimatedUsd, 2 * first.usage.estimatedUsd)
+  const unknown = await settled(await call(send, { ...target, message: 'Unmeasured' }))
+  assert.equal(unknown.usage.estimatedUsd, undefined)
+  assert.equal(unknown.attempts[0].estimatedUsd, first.usage.estimatedUsd)
 })
 
 test('HTTP sends use desktop model choices, mention ranges, linked references and project pin exclusions', async t => {

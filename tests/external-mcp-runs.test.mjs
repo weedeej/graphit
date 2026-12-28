@@ -7,6 +7,7 @@ import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@model
 import { isolatedHost } from './external-mcp-host.mjs'
 
 const start = 'graphit_start_run', resume = 'graphit_resume_run'
+const preview = 'graphit_plan_run'
 const retry = 'graphit_retry_node', stop = 'graphit_stop_run'
 const get = 'graphit_get_run', activity = 'graphit_get_activity'
 const wait = 'graphit_wait_run', follow = 'graphit_follow_run'
@@ -119,6 +120,7 @@ test('project keys discover strict run tools and cannot override a target, graph
   const { project, canvas } = await host.desktop.openProject(folder)
   const ids = { runId: 'run', dispatchId: 'dispatch' }
   for (const [name, extra, readOnly = false] of [
+    [preview, {}, true],
     [start, { requestId: 'start' }], [resume, { requestId: 'resume' }],
     [retry, { requestId: 'retry', nodeId: 'check' }], [stop, ids],
     [get, {}, true], [activity, {}, true], [wait, ids, true], [follow, { ...ids, afterRevision: 0 }, true],
@@ -133,6 +135,8 @@ test('project keys discover strict run tools and cannot override a target, graph
   }
   await denied(start, { ...target, requestId: '  ' })
   await denied(start, { ...target, requestId: 'draft', graph })
+  await denied(preview, { ...target, nodeId: 'missing' })
+  await denied(preview, { ...target, graph })
   await denied(retry, { ...target, requestId: 'retry' })
   await denied(stop, { ...target, runId: 'run' })
   await denied(get, target)
@@ -141,18 +145,50 @@ test('project keys discover strict run tools and cannot override a target, graph
   await denied(follow, { ...target, ...ids, afterRevision: 0.5 })
 })
 
+test('planning shows the saved Start, missing producers and blocked descendants before any work', async t => {
+  const { host: { desktop }, target, call } = await fixture(t)
+  const plan = structuredClone(graph)
+  plan.startId = 'check'
+  plan.nodes[1].needs = [{ kind: 'source', producerIds: ['draft'], reason: 'Review the draft' }]
+  await desktop.save(plan, target.canvasId, undefined, { graph })
+  const before = desktop.snapshot()
+  const view = await call(preview, target)
+  assert.equal(view.startId, 'check')
+  assert.deepEqual(view.order, [])
+  assert.deepEqual(view.blocked, [
+    { nodeId: 'check', reason: 'missing-producer', blockedBy: ['draft'] },
+    { nodeId: 'publish', reason: 'dependency', blockedBy: ['check'] },
+  ])
+  assert.equal(view.run.available, false)
+  assert.match(view.run.reason, /producers/i)
+  assert.deepEqual(desktop.snapshot(), before)
+  await assert.rejects(desktop.run(plan, target.canvasId, 'run'), /producers/i)
+})
+
 test('HTTP and desktop check readiness and require review before launching saved work', async t => {
   const { host: { desktop }, target, call, denied } = await fixture(t)
   const { projectId } = target
+  const before = desktop.snapshot()
+  const view = await call(preview, { ...target, nodeId: 'check' })
+  assert.equal(view.startId, graph.startId)
+  assert.deepEqual(view.order, graph.nodes.map(node => node.id))
+  assert.deepEqual(view.run, { available: true, scheduled: view.order, retained: [], cleared: [] })
+  assert.equal(view.resume.available, false)
+  assert.equal(view.retry.available, false)
+  assert.deepEqual(desktop.snapshot(), before)
   await denied(resume, { ...target, requestId: 'resume' }, /nothing to resume/i)
   await denied(retry, { ...target, requestId: 'retry', nodeId: 'check' }, /previous attempt/i)
   const blank = await desktop.newCanvas(projectId)
+  const empty = await call(preview, { projectId, canvasId: blank.id })
+  assert.deepEqual(empty.missingInstructions, [blank.graph.startId])
+  assert.equal(empty.run.available, false)
   await denied(start, { projectId, canvasId: blank.id, requestId: 'blank' }, /instructions/i)
   await assert.rejects(desktop.run(blank.graph, blank.id, 'run'), /instructions/i)
   const { canvas } = await call('graphit_propose_canvas', {
     projectId, title: 'Draft', nodes: [{ id: 'draft', title: 'Draft', instruction: 'Write.' }], edges: [],
   })
   const pending = { projectId, canvasId: canvas.canvasId, requestId: 'after-review' }
+  assert.match((await call(preview, { projectId, canvasId: canvas.canvasId })).run.reason, /pending/i)
   await denied(start, pending, /pending/i)
   await assert.rejects(desktop.run(canvas.graph, canvas.canvasId, 'run'), /pending/i)
   await call('graphit_review_canvas', { projectId, canvasId: canvas.canvasId, decision: 'accept' })
@@ -236,6 +272,10 @@ test('failed work blocks children, Retry runs one node, then Resume matches a co
   await denied(retry, { ...target, nodeId: 'missing', requestId: 'unknown' })
 
   const selected = { ...target, nodeId: 'check', requestId: 'fix' }
+  const repair = await call(preview, { ...target, nodeId: 'check' })
+  assert.deepEqual(repair.retry, {
+    nodeId: 'check', available: true, scheduled: ['check'], retained: ['draft'], cleared: ['check'],
+  })
   const retried = await call(retry, selected)
   assert.deepEqual(retried.mode, { retry: selected.nodeId })
   assert.equal(retried.runId, launched.runId)
@@ -258,11 +298,16 @@ test('failed work blocks children, Retry runs one node, then Resume matches a co
   await denied(retry, { ...selected, nodeId: 'draft' }, /requestId/i)
 
   const continuation = { ...target, requestId: 'publish' }
+  const next = await call(preview, target)
+  assert.deepEqual(next.resume, { available: true, scheduled: ['publish'], retained: ['draft', 'check'], cleared: [] })
   const resumed = await call(resume, continuation)
   assert.equal(resumed.mode, 'resume')
   assert.equal(resumed.runId, launched.runId)
   assert.notEqual(resumed.dispatchId, retried.dispatchId)
   const complete = await settled('completed')
+  const beforeRetry = await call(preview, { ...target, nodeId: 'check' })
+  assert.deepEqual(beforeRetry.retry.cleared, ['check', 'publish'])
+  assert.equal(beforeRetry.resume.available, false)
   assert.deepEqual(complete.run.nodes[1].attemptIds, repaired.run.nodes[1].attemptIds)
   assert.deepEqual(complete.progress.map(p => p.nodeId), ['draft', 'check', 'publish'])
   assert.deepEqual(await call(resume, continuation), { ...resumed, replayed: true })
@@ -295,6 +340,11 @@ test('a reconnected HTTP client sees desktop progress, pending input, logs and c
   const { id: runId, dispatchId } = canvas().run
   const ids = { ...target, runId, dispatchId }
   const live = await call(get, target)
+  const busy = await call(preview, { ...target, nodeId: 'draft' })
+  for (const action of [busy.run, busy.resume, busy.retry]) {
+    assert.equal(action.available, false)
+    assert.match(action.reason, /already running/i)
+  }
   assert.deepEqual(dispatch(live), ids)
   assert.deepEqual(await call(get, ids), live)
   assert.equal(live.terminal, false)

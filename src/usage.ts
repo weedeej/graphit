@@ -45,6 +45,12 @@ export function summarizeUsage(attempts: UsageAttempt[]): UsageSummary {
   }
 }
 
+export function chatUsage(turns: { usageAttempts?: UsageAttempt[] }[]) {
+  const groups = turns.map(turn => uniqueAttempts(turn.usageAttempts ?? []))
+  const complete = groups.every(attempts => attempts.length > 0)
+  return { groups, total: complete ? groups.flat() : [] }
+}
+
 export function nodeUsage(doc: CanvasDoc, nodeId: string) {
   const records = uniqueAttempts(doc.usageAttempts ?? [])
   const recorded = new Set(records.map(a => a.nodeId))

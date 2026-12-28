@@ -255,6 +255,14 @@ export class RunReadinessError extends Error {
   constructor(message: string, readonly publicMessage = message) { super(message) }
 }
 
+// Match the editor's Resume choice before rechecking linked inputs. Those
+// checks can subsequently discard checkpoints that are no longer reusable.
+export function checkResume(graph: Graph, progress: Progress[]) {
+  if (!hasPending(graph) && !canResume(runOrder(graph), new Map(progress.map(event => [event.nodeId, event])))) {
+    throw new RunReadinessError('Nothing to resume. Start a new run instead.')
+  }
+}
+
 export function prepareRun(graph: Graph, progress: Progress[], mode: RunMode, priorRun?: CanvasDoc['run']) {
   if (hasPending(graph)) throw new RunReadinessError('Review all pending nodes before running this canvas.')
   const plan = reachable(graph)

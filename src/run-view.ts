@@ -1,10 +1,10 @@
 import { agentBuildDecisions } from './agent-build-decisions'
 import { completedEdits } from './experiment'
 import { ExternalTargetError, targetUnavailable } from './external-targets'
-import { runPath } from './plan'
+import { checkResume, prepareRun, runPath, RunReadinessError, startNodeId } from './plan'
 import type { PendingDecision, RunState } from './run-state'
-import type { Activity, CanvasDoc, Step, UsageAttempt, WorkHandoff } from './shared'
-import { nodeUsage, summarizeUsage, uniqueAttempts } from './usage'
+import type { Activity, CanvasDoc, RunMode, Step, UsageAttempt, WorkHandoff } from './shared'
+import { chatUsage, nodeUsage, summarizeUsage, uniqueAttempts } from './usage'
 
 function logView(entries: Activity[]) {
   const paths = new Set<string>()
@@ -24,6 +24,14 @@ function attemptView(attempt: UsageAttempt) {
     nodeId, attemptId, status, stepIndex, provider, model,
     ...(Array.isArray(modelUsage) && { models: modelUsage.map(part => part?.model) }),
     ...summarizeUsage([attempt]),
+  }
+}
+
+export function chatUsageView(turns: Parameters<typeof chatUsage>[0]) {
+  const { groups, total } = chatUsage(turns)
+  return {
+    attempts: groups.flatMap((attempts, index) => attempts.map(item => ({ ...attemptView(item), turn: index + 1 }))),
+    usage: summarizeUsage(total),
   }
 }
 
@@ -56,13 +64,13 @@ type Blockage = {
   blockedBy: string[]
 }
 
-function blockedWork(run: RunState, tasks: Map<string, Step>) {
+function blockedWork(path: ReturnType<typeof runPath>, tasks: Map<string, Step>, run?: RunState) {
   // The scheduler omits rejected paths and missing producers from run.nodes,
   // but retains their edges in topological order, including blocked joins.
-  const { parents, blocked, unavailableProducer } = runPath(run.graph)
-  const blockedBuilds = new Set(run.buildDecisions?.filter(decision => decision.state === 'failed' ||
+  const { parents, blocked, unavailableProducer } = path
+  const blockedBuilds = new Set(run?.buildDecisions?.filter(decision => decision.state === 'failed' ||
     (decision.state === 'confirmed' && run.status !== 'running')).map(decision => decision.childId))
-  const unavailable = new Set(run.nodes.filter(node => node.status === 'failed').map(node => node.nodeId))
+  const unavailable = new Set(run?.nodes.filter(node => node.status === 'failed').map(node => node.nodeId))
   const result: Blockage[] = []
   for (const [nodeId, inputs] of parents) {
     const task = tasks.get(nodeId)!
@@ -81,6 +89,35 @@ function blockedWork(run: RunState, tasks: Map<string, Step>) {
     unavailable.add(nodeId)
   }
   return result
+}
+
+export function runPlanView(canvas: CanvasDoc, inputs: CanvasDoc | string, nodeId?: string) {
+  const { projectId, id: canvasId, graph, progress } = canvas
+  const tasks = new Map(graph.nodes.map(node => [node.id, node]))
+  if (nodeId !== undefined && !tasks.has(nodeId)) throw new ExternalTargetError(targetUnavailable)
+  const path = runPath(graph)
+  function preview(mode: RunMode) {
+    if (typeof inputs === 'string') return { available: false, reason: inputs }
+    try {
+      if (mode === 'resume') checkResume(graph, progress)
+      const plan = prepareRun(graph, inputs.progress, mode, inputs.run)
+      const retained = new Set(plan.retained.map(event => event.nodeId))
+      return {
+        available: true, scheduled: plan.pending.map(task => task.id), retained: [...retained],
+        cleared: progress.filter(event => !retained.has(event.nodeId)).map(event => event.nodeId),
+      }
+    } catch (error) {
+      if (error instanceof RunReadinessError) return { available: false, reason: error.publicMessage }
+      throw error
+    }
+  }
+  return {
+    projectId, canvasId, startId: startNodeId(graph) ?? null, order: path.order.map(task => task.id),
+    blocked: blockedWork(path, tasks),
+    missingInstructions: path.order.filter(task => !task.instruction.trim()).map(task => task.id),
+    run: preview('run'), resume: preview('resume'),
+    ...(nodeId !== undefined && { retry: { nodeId, ...preview({ retry: nodeId }) } }),
+  }
 }
 
 function handoffView(handoff: WorkHandoff) {
@@ -130,7 +167,7 @@ export function runView(canvas: CanvasDoc, live: { stopping: boolean; prompts: P
     projectId, canvasId, runId, dispatchId, mode: typeof mode === 'object' ? { retry: mode.retry } : mode,
     status, stopping: !terminal && live.stopping, terminal,
     progress: { completed: nodes.filter(node => node.status === 'completed').length, total: nodes.length },
-    nodes, activeSteps, blocked: blockedWork(run, tasks), failed, requests,
+    nodes, activeSteps, blocked: blockedWork(runPath(run.graph), tasks, run), failed, requests,
     buildDecisions: agentBuildDecisions(run.buildDecisions ?? []),
     ...logView(canvas.activity.filter(item => item.id.startsWith(dispatchId + ':'))),
     attempts: attempts.map(attemptView), usage: totalUsage(attempts, canvas),

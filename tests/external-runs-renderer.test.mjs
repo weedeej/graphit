@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
 import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 import { installCanvas } from './canvas-bridge.mjs'
@@ -54,6 +55,51 @@ async function editor(t, initial) {
   await button(initial?.canvases[0].graph.nodes.some(node => node.pending) ? 'Accept canvas' : 'Run').waitFor()
   return { page, button, title: page.getByLabel('Canvas title', { exact: true }) }
 }
+
+test('desktop and MCP arrange, replace, undo and redo the same graph', async t => {
+  const host = isolatedHost()
+  const client = new Client({ name: 'editor', version: 'test' })
+  t.after(async () => {
+    await client.close()
+    await host.close()
+  })
+  const { desktop } = host
+  const { canvases: [{ id: canvasId, projectId, graph }] } = desktop.snapshot()
+  graph.title = 'Review'
+  graph.modelSettings = { model: 'selected' }
+  graph.nodes[0].x = 700
+  await desktop.save(graph, canvasId)
+  const { page, button } = await editor(t, host.attachDesktop())
+  async function click(name) {
+    await page.evaluate(() => { window.saved = null })
+    await button(name).click()
+    return (await page.waitForFunction(() => window.saved)).jsonValue()
+  }
+  const arranged = await click('Clean graph')
+  await button('Canvas menu').click()
+  page.once('dialog', dialog => dialog.accept())
+  const replaced = await click('Restore example')
+  assert.deepEqual(replaced.modelSettings, graph.modelSettings)
+  assert.deepEqual(await click('Undo'), arranged)
+  assert.deepEqual(await click('Undo'), graph)
+  assert.deepEqual(await click('Redo'), arranged)
+
+  const server = host.server({ connectionId: 'editor', authorize: () => true })
+  const [local, remote] = InMemoryTransport.createLinkedPair()
+  await server.connect(local)
+  await client.connect(remote)
+  async function check(name, expected, args) {
+    const reply = await client.callTool({ name, arguments: { projectId, canvasId, ...args } })
+    assert.ok(!reply.isError, JSON.stringify(reply.content))
+    assert.deepEqual(reply.structuredContent.canvas.graph, expected)
+    assert.deepEqual(desktop.snapshot().canvases[0].graph, expected)
+  }
+  await check('graphit_clean_graph', arranged)
+  await check('graphit_restore_example', replaced, { confirm: true })
+  await check('graphit_undo_graph', arranged)
+  await check('graphit_undo_graph', graph)
+  await check('graphit_redo_graph', arranged)
+})
 
 test('a stale window recovers the saved graph and can keep typing, undo and redo', async t => {
   const host = isolatedHost()

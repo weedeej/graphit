@@ -11,7 +11,7 @@ const open = 'graphit_open_result_source', preview = 'graphit_get_result_preview
 const list = 'graphit_list_pins', create = 'graphit_create_pin', edit = 'graphit_edit_pin', retire = 'graphit_retire_pin'
 const output = '**Review** the footer.\n\n[wrong.html](review.ts#L2) [Guide](https://example.org/guide)\n\n' +
   '[label.html][reference]\n\n[reference]: report.ts\n\n' +
-  'page.html tile.png fake.webp ../outside.txt\n\n~~~html\n<button>OK</button>\n~~~\n\npassword: example-value'
+  'page.html tile.png fake.webp ../outside.txt\n\n~~~html\n<button>OK</button>\n~~~\n\nRead README\nbefore editing.\n\npassword: example-value'
 const plain = { quote: 'footer', start: output.indexOf('footer'), plain: true, note: 'Check spacing' }
 const rendered = { quote: 'Review', start: 0, end: 6, plain: false, note: 'Revisit this' }
 const instruction = 'Explain the layout.'
@@ -105,6 +105,7 @@ async function fixture(t) {
 test('project keys discover result and pin tools and cannot cross grants or mix target IDs', async t => {
   const { host, desktop, projectId, client, connect, call, denied, target, exact } = await fixture(t)
   const { tools } = await client.listTools()
+  for (const name of [get, open]) assert.ok(tools.find(tool => tool.name === name).inputSchema.properties.passage)
   const folder = join(host.root, 'other')
   mkdirSync(folder)
   const { project } = await desktop.openProject(folder)
@@ -129,6 +130,45 @@ test('project keys discover result and pin tools and cannot cross grants or mix 
   }
   await other.denied(get, { ...target, projectId: project.id })
   assert.deepEqual(desktop.snapshot(), before)
+})
+
+test('selected sources use exact passages and link destinations, with visible breaks preserved in notes and follow-ups', async t => {
+  const { call, denied, desktop, projectId, target, exact, folder, canvas, launches } = await fixture(t)
+  writeFileSync(join(folder, 'README'), 'Overview')
+  writeFileSync(join(folder, 'review.ts'), 'Old\nNew')
+  writeFileSync(join(folder, 'wrong.html'), 'Label')
+  const view = await call(get, target)
+  assert.ok(!view.sources.includes('README'))
+  const formatted = (quote, text = quote) => {
+    const start = view.rendered.indexOf(text)
+    return { quote, start, end: start + text.length, plain: false }
+  }
+  const read = (passage) => call(get, { ...target, passage })
+  const openSelected = (target, passage) => call(open, { ...exact, target, passage })
+  for (const passage of [formatted('README'), { plain: true, quote: 'README', start: output.indexOf('README') }]) {
+    assert.deepEqual((await read(passage)).sources, ['README'])
+    const file = await desktop.openResultSource(projectId, 'README')
+    assert.deepEqual((await openSelected('README', passage)).source, JSON.parse(JSON.stringify(file)))
+    await denied(open, { ...exact, passage, target: 'https://example.org/guide', confirm: true })
+    await denied(open, { ...exact, passage: { ...passage, quote: 'SECRET' }, target: 'SECRET' })
+  }
+  const label = formatted('wrong.html')
+  assert.deepEqual((await read(label)).sources, ['review.ts#L2'])
+  assert.deepEqual((await read(formatted('wrong.html (review.ts#L2) Guide'))).sources, ['review.ts#L2', 'https://example.org/guide'])
+  assert.deepEqual((await openSelected('review.ts#L2', label)).source, await desktop.openResultSource(projectId, 'review.ts#L2'))
+  await denied(open, { ...exact, target: 'wrong.html', passage: label })
+  await denied(open, { ...exact, target: 'README' })
+  assert.deepEqual(launches, [])
+  const across = formatted('Review the footer.\n\nwrong.html', 'Review the footer.wrong.html')
+  const line = formatted('README\nbefore editing.', 'READMEbefore editing.')
+  assert.deepEqual((await read(formatted('READMEbefore'))).sources, [])
+  const notes = [across, line].map(passage => ({ ...passage, note: 'Check spacing' }))
+  await call(save, { ...exact, notes })
+  assert.deepEqual(canvas().progress[0].resultNotes, notes)
+  const follow = await call(propose, { ...exact, instruction, selection: { kind: 'passage', ...across } })
+  assert.deepEqual(follow.canvas.graph.nodes[0].resultEvidence, { source: view.source, quote: across.quote })
+  await denied(get, { ...target, passage: { ...across, quote: 'Review the foot\n\ner.wrong.html' } })
+  await denied(propose, { ...exact, instruction, selection: { kind: 'passage', ...line, quote: 'README\nother' } })
 })
 
 test('result evidence and saved annotations belong to one node attempt even after retrying identical output', async t => {
@@ -175,6 +215,16 @@ test('result evidence and saved annotations belong to one node attempt even afte
   await denied(propose, { ...exact, attemptId: current.attemptId, instruction, selection: { kind: 'check', id: failure.id } })
   assert.deepEqual(await call(get, target), current)
 
+  const { activity } = await call('graphit_get_activity', target)
+  const historical = activity.find(item => item.id === failure.id)
+  const selection = { kind: 'activity', id: historical.id }
+  const latest = { ...exact, attemptId: current.attemptId, instruction }
+  await denied(propose, { ...exact, instruction, selection })
+  await denied(propose, { ...latest, selection: { kind: 'activity', id: 'invented' } })
+  await denied(propose, { ...latest, selection: { kind: 'activity', id: activity.find(item => item.status === 'completed').id } })
+  const proposal = await call(propose, { ...latest, selection })
+  assert.deepEqual(proposal.canvas.graph.nodes[0].resultEvidence, { source: current.source, quote: historical.text, failed: true })
+
   await call('graphit_edit_node', { ...target, instruction: 'Review the footer again.' })
   const cleared = await call(get, target)
   assert.equal(cleared.status, null)
@@ -214,6 +264,7 @@ test('Quick Chat feedback stays with the selected turn and cannot create a resul
   await desktop.saveChatResultNotes(chat.chatId, 1, output, [rendered])
   assert.deepEqual((await call(get, second)).notes, [rendered])
   const args = { ...exact, instruction, selection: { kind: 'annotation', annotation: plain } }
+  await denied(propose, { ...args, selection: { kind: 'activity', id: view.failedChecks[0].id } })
   const { canvas } = await call(propose, args)
   assert.deepEqual(canvas.graph.nodes[0].resultEvidence, { source: view.source, quote: plain.quote, note: plain.note })
   assert.equal(canvas.pending, true)

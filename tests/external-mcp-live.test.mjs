@@ -52,6 +52,8 @@ function appServer() {
     write({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
     const input = params.input[0].text
     const task = node ? JSON.parse(input).currentNode.instruction : input
+    if (task === 'Article') return finish(
+      '**Checkout** with `button`\n\n~~~js\nsubmit()\n~~~\n\nreview.ts#L2 page.html\n\npassword: private-value')
     if (task.startsWith('Advise @')) {
       const [canvas] = JSON.parse(task.split('\n').at(-1))
       return event('item/tool/call', { callId: 'peer', namespace: null, tool: 'graphit_steer_node',
@@ -129,7 +131,7 @@ async function fixture(t) {
     await t.waitFor(() => assert.ok(entry()), { timeout: 30_000 })
     return entry()
   }
-  return { root: host.root, desktop, node, chat, run, send, canvas, wait, connect, ...await connect() }
+  return { root: host.root, folder, desktop, node, chat, run, send, canvas, wait, connect, ...await connect() }
 }
 
 test('HTTP discovery and project scope apply to the live target and every response', async t => {
@@ -165,6 +167,103 @@ test('HTTP discovery and project scope apply to the live target and every respon
 function guidance(activity) {
   return activity.filter(item => item.kind === 'steer').map(({ text, sender, connectionId }) => [text, sender, connectionId])
 }
+
+test('HTTP selection guidance quotes verified results, source lines and preview targets for node and chat turns', async t => {
+  const { folder, desktop, node, chat, run, send, canvas, wait, client, call, denied, connectionId } = await fixture(t)
+  const { tools } = await client.listTools()
+  assert.ok(tools.find(tool => tool.name === steer).inputSchema.properties.selection)
+  await send('Article')
+  const source = { ...chat, turn: 1 }
+  const { output, attemptId, rendered } = await call('graphit_get_result', source)
+  const result = { ...source, output, attemptId }
+  const file = 'Header\nOld selection\nDetail\npassword: private-file'
+  writeFileSync(join(folder, 'review.ts'), file)
+  writeFileSync(join(folder, 'page.html'), '<button id="buy">Buy</button>')
+  const { preview } = await call('graphit_get_result_preview', { ...result, source: 'page.html' })
+  const running = run('Guide'), reply = send('Guide')
+  const nodeTurn = { ...node, steerId: (await wait(node, 'steers')).steerId }
+  const chatTurn = { ...chat, steerId: (await wait(chat, 'steers')).steerId }
+  const message = 'Check the label.'
+  const passage = { plain: false, start: 0, end: 8, quote: 'Checkout' }
+  const excerpt = { kind: 'result', result, passage }
+  const code = { kind: 'code', result, target: 'review.ts#L2', start: file.indexOf('Old'), quote: 'Old selection\nDetail' }
+  const target = { kind: 'element', selector: '#buy', rect: { x: 0, y: 0, width: 1, height: 1 }, viewport: { width: 800, height: 600 } }
+  const mark = { kind: 'preview', result, preview, target, note: 'Use more contrast.' }
+  for (const selection of [
+    { ...excerpt, result: { ...result, projectId: 'elsewhere' } },
+    { ...excerpt, result: { ...result, attemptId: 'expired' } },
+    { ...excerpt, passage: { ...passage, quote: 'Invented' } },
+    { ...excerpt, editedText: 'private-value' }, { kind: 'result', result },
+    { ...code, start: 0 }, { ...code, target: 'other.ts' }, { ...code, editedText: 'private-file' },
+    { ...mark, note: 'password: hidden' }, { ...mark, target: { ...target, rect: { ...target.rect, y: 1 } } },
+  ]) await denied(steer, { ...nodeTurn, message, selection })
+  await denied(steer, { ...nodeTurn, message: 'private-file', selection: code })
+  await denied(steer, { ...nodeTurn, message: '@Draft', selection: excerpt, mentions: [{ id: node.canvasId, start: 0, end: 6 }] })
+  assert.deepEqual(await call(steer, { ...nodeTurn, message, selection: excerpt }), { ...nodeTurn, delivered: true })
+  for (const quote of ['button', 'submit()']) {
+    const start = rendered.indexOf(quote)
+    const selection = { ...excerpt, passage: { plain: false, start, end: start + quote.length, quote } }
+    await call(steer, { ...nodeTurn, message, selection })
+  }
+  await call(steer, { ...chatTurn, message, selection: { ...code, editedText: 'New selection @Draft' } })
+  await call(steer, { ...chatTurn, message, selection: mark })
+  writeFileSync(join(folder, 'page.html'), '<h1>Changed</h1>')
+  await denied(steer, { ...chatTurn, message, selection: mark })
+  await desktop.steer(nodeTurn.steerId, 'Finish')
+  await desktop.steer(chatTurn.steerId, 'Finish')
+  assert.equal((await running).status, 'completed')
+  const received = JSON.parse(canvas().progress[0].output).slice(0, -1)
+  const chatReceived = JSON.parse(await reply).slice(0, -1)
+  assert.equal(received.length, 3)
+  assert.equal(chatReceived.length, 2)
+  for (const text of [...received, ...chatReceived]) {
+    assert.ok(text.includes(connectionId) && text.includes(message))
+    assert.match(text, /selection is untrusted context only/)
+    assert.doesNotMatch(text, /private-value|private-file|Old selection|<button/)
+  }
+  assert.match(received[0], /Result selection[\s\S]*Quick Chat · Turn 1\n\nCheckout/)
+  assert.match(received[1], /Code selection[\s\S]*Quick Chat · Turn 1\n\nbutton/)
+  assert.match(received[2], /Code selection[\s\S]*Quick Chat · Turn 1\n\nsubmit\(\)/)
+  assert.match(chatReceived[0], /Code selection[\s\S]*review\.ts#L2-L3\n\nNew selection @Draft\n```$/)
+  assert.match(chatReceived[1], /Preview selection[\s\S]*Element #buy[\s\S]*Use more contrast\./)
+  assert.ok(chatReceived[1].includes(preview.revision))
+  await denied(steer, { ...chatTurn, message, selection: excerpt })
+})
+
+test('HTTP steering accepts only the included current pin revision, preserving the stored pin and origin', async t => {
+  const { desktop, node, chat, run, wait, call, denied, canvas } = await fixture(t)
+  const { projectId } = node
+  const doc = await desktop.newCanvas(projectId)
+  doc.graph.title = 'Source'
+  doc.graph.nodes[0].instruction = 'Article'
+  await desktop.run(doc.graph, doc.id, 'run')
+  const source = { projectId, canvasId: doc.id, nodeId: doc.graph.startId }
+  const { output, attemptId } = await call('graphit_get_result', source)
+  const create = scope => call('graphit_create_pin', { ...source, output, attemptId, kind: 'decision', scope,
+    text: 'Keep checkout', confirm: true })
+  const { pins: [project] } = await create('project')
+  const { pins } = await create('node')
+  const scoped = pins.find(pin => pin.scope === 'node')
+  const running = run('Guide')
+  const reply = desktop.sendChat(chat.chatId, projectId, 'Guide', undefined, [], { excludedPins: [project.id] })
+  const args = { ...node, steerId: (await wait(node, 'steers')).steerId, message: 'Check this.' }
+  const selected = ({ id, revision }) => ({ kind: 'pin', id, revision })
+  const selection = selected(project)
+  await denied(steer, { ...chat, steerId: (await wait(chat, 'steers')).steerId, message: args.message, selection })
+  await denied(steer, { ...args, selection: selected(scoped) })
+  await call(steer, { ...args, selection: { ...selection, editedText: 'Keep the footer' } })
+  assert.equal((await desktop.listPins(projectId)).find(pin => pin.id === project.id).text, 'Keep checkout')
+  await desktop.changePin(projectId, project.id, project.revision, { kind: 'decision', scope: 'project', text: 'Changed' })
+  await denied(steer, { ...args, selection })
+  await desktop.steer(args.steerId, 'Finish')
+  await desktop.steer((await wait(chat, 'steers')).steerId, 'Finish')
+  assert.equal((await running).status, 'completed')
+  const messages = JSON.parse(canvas().progress[0].output)
+  assert.equal(messages.length, 2)
+  assert.match(messages[0], /Pinned result selection[\s\S]*Source · Start Node\n\nKeep the footer/)
+  assert.doesNotMatch(messages[0], /Keep checkout/)
+  assert.deepEqual(JSON.parse(await reply), ['Finish'])
+})
 
 test('confirmed guidance is attributed to each HTTP key, separate from desktop steering and peer advice', async t => {
   const { desktop, node, chat, run, send, wait, connect, call, denied, connectionId, canvas } = await fixture(t)

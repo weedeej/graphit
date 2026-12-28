@@ -215,6 +215,12 @@ test('an attached desktop sees linked results withdrawn even when the downstream
   await complete(source)
   await complete(linked)
   await call('graphit_edit_node', { ...source, instruction: 'Choose a different page.' })
+  const before = desktop.snapshot()
+  const inspection = await call('graphit_plan_run', { canvasId: downstream.canvasId })
+  assert.equal(inspection.run.available, false)
+  assert.equal((await call('graphit_plan_run', linked)).retry.available, false)
+  assert.deepEqual(desktop.snapshot(), before)
+  assert.deepEqual(changes, [])
   await call('graphit_start_run', { canvasId: downstream.canvasId, requestId: 'blank' }, /instructions/i)
   await checkWithdrawn()
 

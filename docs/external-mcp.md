@@ -80,6 +80,8 @@ Each project has one temporary Quick Chat shared by the desktop and clients with
 
 The view includes `connectionId`, `projectId`, `chatId`, `revision`, `turn` (zero before the first message), `turns`, `modelSettings`, `pins`, `needsInput` and the last `submitted` draft and context when available. Each turn contains `text`, `activity`, `reply` and `status` (`waiting`, `completed` or `error`). Pass the latest `revision` as `afterRevision` on each follow, including after reconnecting. Disconnecting leaves the chat running. If a send response is lost, inspect the transcript before resending.
 
+The view also includes `usage` for the entire chat and `attempts` with the one-based turn, provider, model, token counts and Standard API estimate in `estimatedUsd` when known. Missing totals correspond to Unknown in the desktop Usage panel.
+
 Omit `modelSettings` to continue with the chat's choice. For `mentions`, send an array of [mention ranges](#inspect-and-change-node-inputs) in the message. The `context` object accepts `references`, `detachedMentions` and `excludedPins` using the same formats as node inputs. Omitting `context` keeps linked references and pin exclusions. Send `{}` to clear them. Mentions and detachments apply only to the submitted message.
 
 ## Guide a live turn or answer a question
@@ -90,7 +92,7 @@ Call `graphit_get_live_turn` to read `requests` and, while the turn accepts guid
 
 | Tool | Additional arguments | Result |
 | --- | --- | --- |
-| `graphit_steer` | Current `steerId`, `message` and optional [mention ranges](#inspect-and-change-node-inputs) in `mentions` | Returns `steerId` and `delivered: true` after the running turn confirms delivery. |
+| `graphit_steer` | Current `steerId`, `message` and optionally either [mention ranges](#inspect-and-change-node-inputs) in `mentions` or a [selection](#steer-with-a-selection) | Returns `steerId` and `delivered: true` after the running turn confirms delivery. |
 | `graphit_answer_question` | Request `id` as numeric `requestId`, its `attemptId`, `action` and, for `send`, `values` and optional `pins` | Returns `requestId`, `attemptId` and `answered: true` after sending or cancelling the question. |
 
 The Activity log records external user guidance with the client's `connectionId`. Peer advice carries a `sender` instead. If delivery is unconfirmed, the call returns `isError: true`. Check the log and read the current turn before trying again.
@@ -101,6 +103,19 @@ To pin eligible node answers, include a nonempty `pins` array of `{ fieldIndex, 
 
 Use the desktop for private questions without a visible prompt, `approval` requests and MCP `elicitation` requests. Answering a question and [reviewing a proposed canvas](#propose-and-review-a-canvas) grant no runtime permissions.
 
+### Steer with a selection
+
+Choose a running node or Quick Chat and send your guidance in `message`. Put the reviewed context in `selection` and omit `mentions`. Graphit quotes the selection as untrusted text. An `@` in the excerpt grants no access. A nested `result` contains the same project's [result IDs](#results-notes-and-follow-ups), exact `output` and any recorded `attemptId`.
+
+| Selection | What Graphit sends |
+| --- | --- |
+| `{ kind: "result", result, passage? }` | The full settled reply or selected passage, with its source label. |
+| `{ kind: "code", result, target, passage?, start, quote }` | The selected code and its actual path and line range. Repeat the local `target` and any result `passage` used to open the file. Count `start` in UTF-16 units from zero in the returned file text. |
+| `{ kind: "preview", result, preview, target, note? }` | The current snapshot reference, target and optional note. Use the same `preview` and `target` as for preview feedback. |
+| `{ kind: "pin", id, revision }` | The active pin's text and source. The target must include that pin. |
+
+For results, code and pins, supply optional `editedText` inside `selection` to revise the outgoing excerpt without changing the original. To steer once from a pin draft, use the result selection with your reviewed text. Graphit checks the original selection and blocks credentials and copied sensitive values. Sending guidance has no undo.
+
 ## Codex, providers and profile settings
 
 | Tool | Arguments | Result alongside `connectionId` |
@@ -109,7 +124,7 @@ Use the desktop for private questions without a visible prompt, `approval` reque
 | `graphit_list_models` | `projectId`, optional `provider` | `defaults` and `models` for the project. Omit `provider` for Codex, use a saved provider ID from Graphit, or supply a named provider ID from Codex configuration. |
 | `graphit_list_providers` | `{}` | `providers` with IDs, names, base URLs, `hasApiKey` and `headerNames` |
 | `graphit_save_provider` | `name`, `baseUrl`, optional `id`, `apiKey`, `headers` | Updated `providers`. Omit `id` to add a provider or supply its ID to edit it. |
-| `graphit_delete_provider` | `id` | Remaining `providers`. Removes project defaults that use this provider. |
+| `graphit_delete_provider` | `id`, `confirm: true` | Verify the provider in `graphit_list_providers` before confirming. Removes its project defaults and returns the remaining `providers`. |
 | `graphit_get_settings` | `{}` | `autoCompleteDays`, or `null` when disabled |
 | `graphit_set_auto_complete_days` | `days` | Updated `autoCompleteDays`. A positive whole number immediately completes eligible inactive canvases. Send `null` to disable future automatic completion. |
 
@@ -141,7 +156,7 @@ Use `graphit_list_projects` to find a folder and its stable `projectId`. Use `gr
 | `graphit_list_projects` | `{}` | `projects` with ID, name, folder and branch when applicable |
 | `graphit_get_project` | `projectId` | `project` and `canvases` summaries |
 | `graphit_get_project_rules` | `projectId` | `projectId` and `rules` with path and text |
-| `graphit_get_canvas` | `projectId`, `canvasId` | Saved `canvas` |
+| `graphit_get_canvas` | `projectId`, `canvasId` | Saved `canvas` and this key's `canUndo` and `canRedo` flags |
 | `graphit_open_project` | `folder` | Opened `project` and `canvas` |
 | `graphit_create_canvas` | `projectId`, optional `modelSettings` | New `canvas` |
 | `graphit_rename_canvas` | `projectId`, `canvasId`, `title` | Updated `canvas`. Use an empty title to clear it. |
@@ -157,10 +172,13 @@ Include `projectId` and `canvasId` in every call. A key with access to the proje
 
 | Tool | Additional arguments | Effect |
 | --- | --- | --- |
+| `graphit_plan_run` | Optional `nodeId` | Inspect Run and Resume before launching. Supply a task ID to preview Retry too. |
 | `graphit_start_run` | `requestId` | Start a fresh run from the Start Node. |
 | `graphit_resume_run` | `requestId` | Keep valid checkpoints and schedule unfinished work. |
 | `graphit_retry_node` | `requestId`, `nodeId` | Run only the selected task. It needs a previous attempt and completed parents. Resume to continue downstream. |
 | `graphit_stop_run` | `runId`, `dispatchId` | Request a stop for that exact dispatch. An older dispatch cannot stop its replacement. |
+
+The plan shows the effective `startId`, runnable task IDs in `order`, `blocked` paths and task IDs with `missingInstructions`. Each of `run`, `resume` and the optional `retry` reports `available` and either a `reason` or the task IDs it would schedule (`scheduled`) and the checkpoints it would keep (`retained`) or discard (`cleared`). A partly completed handoff can be both retained and scheduled. Planning checks linked inputs without writing checkpoints or starting work. Launch checks again.
 
 Choose a new nonblank `requestId` for each deliberate launch. If the response is lost, repeat the same call with the same key and ID, even after reconnecting. Graphit returns the original IDs with `replayed: true` and starts no additional work. Reusing that request ID on the same canvas for a different operation or node fails.
 
@@ -202,6 +220,10 @@ For direct authoring, call `graphit_create_canvas` and edit the blank Start Node
 | `graphit_add_node` | `x`, `y`, optional `title`, `instruction`, `port` | Returns the new `nodeId`. For a connected node, supply `port` as `{ id, outgoing }`. Use `true` to connect from the existing node and `false` to connect to it. |
 | `graphit_edit_node` | `nodeId`, `title` or `instruction` or both | Replaces the supplied fields. Use an empty string to clear a field. |
 | `graphit_move_nodes` | `positions` | Moves each `{ nodeId, x, y }` in the array to absolute canvas coordinates. |
+| `graphit_clean_graph` | None | Arranges multiple cards using the desktop layout. Connections and results stay intact. |
+| `graphit_restore_example` | `confirm: true` | Replaces the graph with the bundled example and keeps the canvas model choice. |
+| `graphit_undo_graph` | None | Undoes the most recent graph edit available to this key on this canvas. |
+| `graphit_redo_graph` | None | Reapplies an undone graph edit. A new edit clears redo. |
 | `graphit_remove_nodes` | `nodeIds` | Removes the selected nodes and their connections. |
 | `graphit_connect_nodes` | `source`, `target` | Connects the source node ID to the target node ID. |
 | `graphit_disconnect_nodes` | `source`, `target` | Removes that directed connection. |
@@ -211,6 +233,10 @@ For direct authoring, call `graphit_create_canvas` and edit the blank Start Node
 | `graphit_ungroup_nodes` | `groupId` | Removes the group and keeps the nodes. |
 
 Graphit applies the desktop's graph validation, running canvas restrictions and checkpoint rules. For example, cycles are invalid and changes to task instructions can invalidate saved results downstream.
+
+Check `canUndo` and `canRedo` in `graphit_get_canvas` before reversing an edit. Both are false during a run. Each key has its own history for each canvas, including title changes, model choices, node inputs and new addition cards from runs launched with that key. Reconnecting with the same key keeps the history. A graph edit by another key or the desktop clears it, as does restarting Graphit.
+
+Undo and Redo restore graph data only. Removing an addition card leaves the completed work intact. Deleted logs and invalidated results stay discarded. Proposal decisions survive both operations. Group changes keep their own state and do not consume an undo step.
 
 ## Inspect and change node inputs
 
@@ -253,14 +279,20 @@ For each call below, send the same IDs, exact `output` and the returned `attempt
 
 | Tool | Additional arguments | Effect |
 | --- | --- | --- |
-| `graphit_open_result_source` | `target` from `sources` | Returns `source` with the project file's path, text and optional line. To open an HTTP(S) link on the desktop, confirm the destination with `confirm: true`. This returns `source: null`. |
+| `graphit_open_result_source` | `target` from `sources` and any `passage` used to find it | Returns `source` with the project file's path, text and optional line. To open an HTTP(S) link on the desktop, confirm the destination with `confirm: true`. This returns `source: null`. |
 | `graphit_get_result_preview` | `source` from `previews` | Returns `preview` with source and revision, plus `content` with HTML or a static PNG, JPEG or WebP data URL. |
 | `graphit_save_result_notes` | `notes` | Replaces the list and returns the updated result. Include unchanged notes to keep them. Send `[]` to clear all. Closing Quick Chat discards its notes. |
 | `graphit_propose_follow_up` | `instruction`, `selection` | Creates a separate [pending canvas](#propose-and-review-a-canvas) with evidence separate from instructions. Returns `canvas` without starting a run. |
 
-A passage note has `{ quote, start, plain, note }`. Count UTF-16 offsets from zero in `output` for `plain: true`. For `plain: false`, use `rendered` and include the exclusive `end`. A preview note has `{ preview, target, note }`. Use the current preview revision and a target with `kind: "region"`, `rect` in viewport fractions and `viewport` in CSS pixels. HTML also supports `kind: "element"` with a `selector` and optional scroll coordinates. You can keep or remove existing feedback after the preview changes.
+A passage has `{ quote, start, plain, end? }`. Count UTF-16 offsets from zero in `output` for `plain: true`. For `plain: false`, use `rendered` and include the exclusive `end`. Formatted quotes can include visible line and paragraph breaks. These breaks do not advance the offsets. Add `note` to save a passage annotation.
+
+To find sources in a selection, call `graphit_get_result` again with the IDs, current `attemptId` if present and `passage`. Choose a returned destination in `sources`. This also works for a selected single-line path without a file extension. Formatted link labels resolve to their destinations.
+
+A preview note has `{ preview, target, note }`. Use the current preview revision and a target with `kind: "region"`, `rect` in viewport fractions and `viewport` in CSS pixels. HTML also supports `kind: "element"` with a `selector` and optional scroll coordinates. You can keep or remove existing feedback after the preview changes.
 
 For a follow-up, choose `{ kind: "output" }`, `{ kind: "passage", quote, start, plain, end? }`, or `{ kind: "annotation", annotation }` with an unchanged saved passage note. These choices require a settled reply. Use `{ kind: "check", id }` from `failedChecks` even while the reply is in progress.
+
+For a failed tool from an earlier node attempt, use `{ kind: "activity", id }` with its entry ID from `graphit_get_activity` for that node. Send the current exact result alongside this selection. Graphit uses the recorded failure text for the proposal.
 
 ## Isolated branches and adoption
 

@@ -188,7 +188,8 @@ function appServer() {
       return event('item/tool/requestUserInput', { questions: [{ id: 'check', question: 'Continue?' }] }, 'question')
     }
     const output = currentNode.id === 'overview' ? JSON.stringify({ tools, input }) : 'Result of ' + currentNode.id
-    const text = JSON.stringify({ status: 'completed', output, additions: [] })
+    const additions = currentNode.title === 'Report' ? [{ title: 'Summary', description: 'Notes included.' }] : []
+    const text = JSON.stringify({ status: 'completed', output, additions })
     event('item/completed', { item: { id: 'reply', type: 'agentMessage', phase: 'final_answer', text } })
     event('turn/completed', { turn: { id: turnId, status: 'completed' } })
   })
@@ -218,6 +219,51 @@ test('HTTP inputs remain readable but locked while the desktop is running the gr
     await desktop.stop(target.canvasId)
     await request
   }
+})
+
+test('graph history locks during a run and undoing a reported addition preserves the completed work', async t => {
+  const { desktop, folder, target: { projectId, canvasId }, call, denied, canvas } = await fixture(t)
+  simulateCodex(t, folder)
+  const target = { projectId, canvasId }
+  const node = { ...target, nodeId: 'files' }
+  await call('graphit_edit_node', { ...node, title: 'Hold' })
+  await call('graphit_rename_canvas', { ...target, title: 'Later' })
+  await call('graphit_undo_graph', target)
+  const ready = await call('graphit_get_canvas', target)
+  assert.ok(ready.canUndo && ready.canRedo)
+  const request = desktop.run(canvas().graph, canvasId, 'run')
+  try {
+    await t.waitFor(() => assert.equal(desktop.snapshot().live.prompts[0]?.canvasId, canvasId), { timeout: 30_000 })
+    const locked = await call('graphit_get_canvas', target)
+    assert.equal(locked.canUndo, false)
+    assert.equal(locked.canRedo, false)
+    await denied('graphit_undo_graph', target)
+    await denied('graphit_redo_graph', target)
+    await denied('graphit_clean_graph', target)
+    await denied('graphit_restore_example', { ...target, confirm: true })
+  } finally {
+    await desktop.stop(canvasId)
+    await request
+  }
+  const unlocked = await call('graphit_get_canvas', target)
+  assert.ok(unlocked.canUndo && unlocked.canRedo)
+  const { canvas: before } = await call('graphit_edit_node', { ...node, title: 'Report' })
+  const { runId, dispatchId } = await call('graphit_start_run', { ...target, requestId: 'report' })
+  const run = await call('graphit_wait_run', { ...target, runId, dispatchId })
+  assert.equal(run.status, 'completed')
+  const completed = canvas()
+  assert.equal(completed.graph.nodes.at(-1).additionOf, node.nodeId)
+  assert.deepEqual((await call('graphit_undo_graph', target)).canvas.graph, before.graph)
+  assert.deepEqual(canvas().progress, completed.progress)
+  assert.deepEqual(canvas().activity, completed.activity)
+  assert.equal(canvas().run.status, 'completed')
+  assert.deepEqual((await call('graphit_redo_graph', target)).canvas.graph, completed.graph)
+  assert.deepEqual(canvas().progress, completed.progress)
+  await call('graphit_set_node_inputs', { ...node, instruction: 'Changed' })
+  assert.deepEqual(canvas().progress, [])
+  await call('graphit_undo_graph', target)
+  assert.deepEqual(canvas().graph, completed.graph)
+  assert.deepEqual(canvas().progress, [])
 })
 
 test('both clients still require an unavailable artifact after detaching the producer output and reopening', async t => {

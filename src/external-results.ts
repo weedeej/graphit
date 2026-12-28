@@ -1,19 +1,27 @@
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
-import type { ExternalApplication } from './application'
+import type { ExternalApplication, LiveTarget } from './application'
 import type { DesktopSession } from './background'
 import { completedEdits, nodeResultActivity, nodeResultLabel } from './experiment'
 import { ExternalTargetError, resolveExternalTarget, targetUnavailable } from './external-targets'
 import { previewChoices } from './preview-choices'
 import { pinKinds, pinScopes } from './project-pins'
 import { parseReply, renderedReply } from './reply-markdown'
-import { validResultNotes, type PassageNote, type ResultEvidence, type ResultNote } from './result-evidence'
+import { validPreviewTarget, validResultNotes, type PassageNote, type ResultEvidence, type ResultNote } from './result-evidence'
 import type { ResultOrigin } from './shared'
-import { sourceTargets } from './source-targets'
+import { selectedSources, sourceTargets } from './source-targets'
+import { canSteerPin, codeSelection, reviewSelection, selectionSensitivity, sourceName, type SteeringSelection } from './steering-selection'
 
 const nonblank = z.string().regex(/\S/)
-const passage = { quote: nonblank, start: z.int().nonnegative(), end: z.int().positive().optional(), plain: z.boolean() }
-const annotation = z.strictObject({ ...passage, note: nonblank })
+export const resultIds = {
+  projectId: nonblank, canvasId: nonblank.optional(), nodeId: nonblank.optional(), chatId: nonblank.optional(),
+  turn: z.int().positive().optional(), attemptId: nonblank.optional(),
+}
+export const exactResult = { ...resultIds, output: z.string() }
+export const passage = z.strictObject({
+  quote: nonblank, start: z.int().nonnegative(), end: z.int().positive().optional(), plain: z.boolean(),
+})
+const annotation = passage.extend({ note: nonblank })
 const point = { x: z.number(), y: z.number() }
 const target = {
   rect: z.strictObject({ ...point, width: z.number().positive(), height: z.number().positive() }),
@@ -30,19 +38,27 @@ const feedback = z.strictObject({
 export const resultNotes = z.array(z.union([annotation, feedback]))
 export const evidenceSelection = z.union([
   z.strictObject({ kind: z.literal('output') }),
-  z.strictObject({ kind: z.literal('passage'), ...passage }),
+  passage.extend({ kind: z.literal('passage') }),
   z.strictObject({ kind: z.literal('annotation'), annotation }),
   z.strictObject({ kind: z.literal('check'), id: nonblank }),
+  z.strictObject({ kind: z.literal('activity'), id: nonblank }),
 ])
 export const pinFields = { kind: z.enum(pinKinds), scope: z.enum(pinScopes), text: nonblank.trim() }
+const result = z.strictObject(exactResult)
+const excerpt = { result, passage: passage.optional(), editedText: nonblank.optional() }
+export const steeringSelection = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('result'), ...excerpt }),
+  z.strictObject({ kind: z.literal('code'), ...excerpt, target: nonblank, start: z.int().nonnegative(), quote: nonblank }),
+  z.strictObject({ kind: z.literal('preview'), result, preview: feedback.shape.preview, target: feedback.shape.target,
+    note: nonblank.optional() }),
+  z.strictObject({ kind: z.literal('pin'), id: nonblank, revision: z.int().positive(), editedText: nonblank.optional() }),
+])
+type Selection = z.infer<typeof steeringSelection>
 
-type ResultInput = {
-  projectId: string; canvasId?: string; nodeId?: string; chatId?: string; turn?: number
-  attemptId?: string; output?: string
-}
+type ResultInput = Omit<z.infer<typeof result>, 'output'> & { output?: string }
 type Passage = Omit<PassageNote, 'note'>
 type ResultApplication = Pick<ExternalApplication, 'snapshot' | 'saveResultNotes' | 'saveChatResultNotes' |
-  'resultPreview' | 'openResultSource'>
+  'resultPreview' | 'openResultSource' | 'getActivity'>
 
 function lookup(session: DesktopSession, { turn, attemptId, output, ...ids }: ResultInput) {
   resolveExternalTarget(session, ids)
@@ -63,9 +79,9 @@ function lookup(session: DesktopSession, { turn, attemptId, output, ...ids }: Re
   const node = canvas.graph.nodes.find(item => item.id === nodeId)!
   const event = canvas.progress.find(item => item.nodeId === nodeId)
   const activity = nodeResultActivity(canvas, nodeId)
-  // Editing the node can clear output while its failed tools remain in Activity.
+  // Editing or retrying can clear the last result while older failures remain in Activity.
   if (node.additionOf !== undefined || (!event && !node.resultEvidence &&
-      !activity.some(item => item.kind === 'tool' && item.status === 'failed' && item.text.trim()))) {
+      !canvas.activity.some(item => item.nodeId === nodeId && item.kind === 'tool' && item.status === 'failed' && item.text.trim()))) {
     throw new ExternalTargetError(targetUnavailable)
   }
   return {
@@ -100,11 +116,19 @@ export function externalResult(application: ResultApplication, input: ResultInpu
   const parsed = settled ? parseReply(output) : []
   const choices = settled ? previewChoices(output, parsed) : []
   const sources = sourceTargets(output, undefined, parsed)
-  const rendered = renderedReply(parsed)
+  const layout = renderedReply(parsed)
+  const rendered = layout.text
 
-  function view() {
+  function sourceChoices(passage?: Passage) {
+    if (!passage) return sources
+    requireOutput()
+    checkPassage(passage)
+    return selectedSources(output, passage, layout)
+  }
+
+  function view(passage?: Passage) {
     return {
-      ...ids, ...result, ...(latest && { attemptId: latest.attemptId }), rendered, sources,
+      ...ids, ...result, ...(latest && { attemptId: latest.attemptId }), rendered, sources: sourceChoices(passage),
       previews: choices.map(choice => choice.source), checks, failedChecks, editedPaths: [...new Set(activity.flatMap(completedEdits))],
     }
   }
@@ -122,12 +146,20 @@ export function externalResult(application: ResultApplication, input: ResultInpu
   function checkPassage({ quote, plain, start, end }: Passage) {
     const text = plain ? output : rendered
     const stop = end ?? start + quote.length
-    if ((!plain && end === undefined) || stop > text.length || text.slice(start, stop) !== quote) {
+    if ((!plain && end === undefined) || stop <= start || stop > text.length ||
+        (text.slice(start, stop) !== quote && (plain || layout.visible(start, stop) !== quote))) {
       throw new ExternalTargetError('Choose a passage from output or rendered with matching UTF-16 offsets.')
     }
   }
 
   function evidence(selection: z.infer<typeof evidenceSelection>): ResultEvidence {
+    if (selection.kind === 'activity') {
+      if (ids.chatId !== undefined) throw new ExternalTargetError('Choose a node activity entry.')
+      const matches = application.getActivity(ids).activity.filter(item =>
+        item.id === selection.id && item.kind === 'tool' && item.status === 'failed' && item.text.trim())
+      if (matches.length !== 1) throw new ExternalTargetError('Choose a failed tool from graphit_get_activity for this node.')
+      return { source, quote: matches[0].text, failed: true }
+    }
     if (selection.kind === 'check') {
       const matches = failedChecks.filter(item => item.id === selection.id)
       if (matches.length !== 1) throw new ExternalTargetError('Choose a failed check from graphit_get_result.')
@@ -145,8 +177,8 @@ export function externalResult(application: ResultApplication, input: ResultInpu
     return { ...origin, quote: selection.quote }
   }
 
-  async function open(target: string, confirm?: boolean) {
-    if (!sources.includes(target)) throw new ExternalTargetError('Choose a source from graphit_get_result.')
+  async function open(target: string, confirm?: boolean, passage?: Passage) {
+    if (!sourceChoices(passage).includes(target)) throw new ExternalTargetError('Choose a source from graphit_get_result.')
     if (/^https?:\/\//i.test(target) && !confirm) throw new ExternalTargetError('Confirm the web destination before opening it.')
     const source = await application.openResultSource(projectId, target)
     authorize()
@@ -159,6 +191,35 @@ export function externalResult(application: ResultApplication, input: ResultInpu
     const snapshot = await application.resultPreview(projectId, choice.source, choice.html)
     authorize()
     return snapshot
+  }
+
+  async function steering(selection: Exclude<Selection, { kind: 'pin' }>): Promise<SteeringSelection> {
+    requireOutput()
+    if (selection.kind === 'preview') {
+      const { preview: selected, target, note } = selection
+      const snapshot = await preview(selected.source)
+      if (!validPreviewTarget(target) || snapshot.preview.revision !== selected.revision ||
+          (snapshot.content.kind === 'image' && (target.kind !== 'region' || target.scroll))) {
+        throw new ExternalTargetError('Choose a target on the current preview.')
+      }
+      return { kind: 'preview', source: read().source, preview: selected, target, note: note?.trim() }
+    }
+    const { passage } = selection
+    if (selection.kind === 'code') {
+      // Never launch a web link while attaching code. Open resolves only a
+      // verified destination and reuses the desktop project-file checks.
+      const { source: file } = await open(selection.target, false, passage)
+      read()
+      if (!file || !file.text.startsWith(selection.quote, selection.start)) {
+        throw new ExternalTargetError('Select code from the current file.')
+      }
+      return codeSelection(file, selection.start, selection.quote)
+    }
+    if (passage) checkPassage(passage)
+    const quote = passage?.quote ?? output
+    const code = passage && !passage.plain && layout.code.some(range =>
+      range.start <= passage.start && passage.end! <= range.end)
+    return { kind: code ? 'code' : 'result', source, quote, ...selectionSensitivity(output, quote) }
   }
 
   async function save(next: ResultNote[]) {
@@ -199,5 +260,31 @@ export function externalResult(application: ResultApplication, input: ResultInpu
     return externalResult(application, input, scope).view()
   }
 
-  return { view, evidence, open, preview, save, requireOutput, origin }
+  return { view, evidence, open, preview, save, requireOutput, origin, steering }
+}
+
+function pinnedSelection(session: DesktopSession, target: LiveTarget, input: Extract<Selection, { kind: 'pin' }>): SteeringSelection {
+  resolveExternalTarget(session, target)
+  const project = session.projects.find(project => project.id === target.projectId)!
+  const pin = project.pins?.find(pin => pin.id === input.id && pin.revision === input.revision)
+  const node = 'nodeId' in target ? target : undefined
+  const context = 'chatId' in target
+    ? session.live?.chats.find(chat => chat.id === target.chatId)?.submitted?.context
+    : session.canvases.find(canvas => canvas.id === target.canvasId)?.graph.nodes.find(n => n.id === target.nodeId)?.context
+  if (!pin || !canSteerPin(pin, context, node?.canvasId, node?.nodeId)) {
+    throw new ExternalTargetError('Choose a current pin included by this target.')
+  }
+  return { kind: 'pin', source: sourceName(pin.source, session.canvases), quote: pin.text, pin }
+}
+
+export async function selectionGuidance(application: ResultApplication, target: LiveTarget, input: Selection,
+  guidance: string, scope: (projectId: string) => boolean) {
+  if (!scope(target.projectId) || ('result' in input && input.result.projectId !== target.projectId)) {
+    throw new ExternalTargetError(targetUnavailable)
+  }
+  const selection = input.kind === 'pin' ? pinnedSelection(application.snapshot(), target, input)
+    : await externalResult(application, input.result, scope).steering(input)
+  const review = reviewSelection(selection, guidance, input.kind === 'preview' ? undefined : input.editedText)
+  if (!review.ready) throw new ExternalTargetError('Remove credentials and secrets before sending.')
+  return review.outgoing
 }

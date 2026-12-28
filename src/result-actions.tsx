@@ -6,8 +6,9 @@ import type { PassageNote, ResultEvidence, ResultNote } from './result-evidence'
 import { ResultPreview, type PreviewChoice } from './result-preview'
 import type { ResultSource } from './result-source'
 import { ResultThumbnail } from './result-thumbnail'
-import { selectionSensitivity, useSelectionSteering } from './selection-steering'
-import { sourceTargets } from './source-targets'
+import { useSelectionSteering } from './selection-steering'
+import { selectedSources, sourceTargets } from './source-targets'
+import { codeSelection, selectionSensitivity } from './steering-selection'
 import { message } from './workspace'
 import './result-actions.css'
 
@@ -172,27 +173,6 @@ export function FailedCheckAction(props: ResultProps) {
   )
 }
 
-function selectedSources(text: string, selected?: Passage) {
-  let input = (selected?.quote ?? text).trim()
-  const targets = new Set<string>()
-  if (selected && !selected.plain) {
-    const range = window.getSelection()!.getRangeAt(0)
-    const reference = rangeElement(range)?.closest<HTMLElement>('.reply-reference')?.dataset.source
-    if (reference) return [reference]
-    // A selection may span several links and surrounding text. Scan only the
-    // destinations, never a filename or URL used as a display label.
-    const fragment = range.cloneContents()
-    const links = fragment.querySelectorAll<HTMLElement>('.reply-reference[data-source]')
-    for (const link of links) {
-      targets.add(link.dataset.source!)
-      link.replaceWith(' ')
-    }
-    if (links.length) input = fragment.textContent!.trim()
-  }
-  const choices = sourceTargets(input, targets)
-  return selected && !choices.length && !input.includes('\n') ? [input] : choices
-}
-
 function SourcePreview({ projectId, file, close }: { projectId: string; file: ResultSource; close: () => void }) {
   const { path, text, line } = file
   const review = useSelectionSteering(projectId)
@@ -213,12 +193,7 @@ function SourcePreview({ projectId, file, close }: { projectId: string; file: Re
   function attach() {
     const passage = selectedPassage(code.current!, true)
     if (!passage) return
-    const { start, quote } = passage
-    // Use the selected occurrence, even when the same text appears on the linked line.
-    const first = text.slice(0, start).split('\n').length
-    const last = first + quote.replace(/\n$/, '').split('\n').length - 1
-    const source = first === last ? `${path}:${first}` : `${path}#L${first}-L${last}`
-    review({ kind: 'code', source, quote, ...selectionSensitivity(text, quote) })
+    review(codeSelection(file, passage.start, passage.quote))
   }
   let content: ReactNode = text
   if (line) {
@@ -309,8 +284,7 @@ function ResultBody(props: OutputProps) {
     setTargets([])
     setError('')
     const selected = selectedPassage(output.current!, plain)
-    const whole = selected?.start === 0 && (selected.end ?? selected.quote.length) === output.current!.textContent.length
-    const choices = selectedSources(text, whole ? undefined : selected)
+    const choices = selected ? selectedSources(text, selected) : sourceTargets(text)
     if (!choices.length) setError('Select a file path or URL in the output.')
     // Always show the destination before opening a browser, even for a single link.
     if (choices.length === 1 && !/^https?:\/\//i.test(choices[0])) return open(choices[0])

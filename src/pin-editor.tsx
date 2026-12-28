@@ -2,10 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { createPortal } from 'react-dom'
 import { Crosshair, Pencil, Pin, PinOff, X } from 'lucide-react'
 import { PinOptions } from './pin-options'
-import { startNodeId } from './plan'
 import { copiesSensitiveValue, type PinDraft, type PinOrigin, type PinSource, type ProjectPin } from './project-pins'
-import { selectionSensitivity, useSelectionSteering } from './selection-steering'
-import { canvasName, type CanvasDoc } from './shared'
+import { useSelectionSteering } from './selection-steering'
+import type { CanvasDoc } from './shared'
+import { selectionSensitivity, sourceName } from './steering-selection'
 import { message } from './workspace'
 import './pin-editor.css'
 
@@ -122,14 +122,7 @@ export function PinResultButton({ passage, disabled, ...result }: Result & { pas
   )
 }
 
-export function sourceName(source: PinSource, canvases: CanvasDoc[]) {
-  if ('chatId' in source) return 'Quick Chat · Turn ' + source.turn
-  const doc = canvases.find(canvas => canvas.id === source.canvasId)
-  const node = doc?.graph.nodes.find(node => node.id === source.nodeId)
-  const name = !node || !doc ? source.nodeId : node.title.trim() ||
-    (node.id === startNodeId(doc.graph) ? 'Start Node' : 'Untitled node')
-  return (doc ? canvasName(doc, canvases) : source.canvasId) + ' · ' + name
-}
+export { sourceName }
 
 function capitalize(value: string) {
   return value.charAt(0).toUpperCase() + value.slice(1)

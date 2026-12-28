@@ -1,10 +1,9 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { selectedPins, type ContextLinks } from './node-context'
+import type { ContextLinks } from './node-context'
 import { startNodeId } from './plan'
-import { copiesSensitiveValue, looksSensitive, pinsFor } from './project-pins'
 import { canvasName } from './shared'
-import { selectionMessage, type SteeringSelection } from './steering-selection'
+import { canSteerPin, reviewSelection, type SteeringSelection } from './steering-selection'
 import { message, type Workspace } from './workspace'
 import './selection-steering.css'
 
@@ -29,14 +28,10 @@ export function useChatSteeringTarget(projectId: string, chatId: string, steerId
   }, [register, projectId, chatId, steerId, context])
 }
 
-export function selectionSensitivity(output: string, quote: string) {
-  return { sensitive: copiesSensitiveValue(output, quote), sensitiveSource: looksSensitive(output) ? output : undefined }
-}
-
 function targetsFor({ projectId, selection }: Review, { documents, prompts }: Workspace, chats: ChatTarget[]) {
   const pin = selection.kind === 'pin' && selection.pin
   const eligible = (context?: ContextLinks, canvasId?: string, nodeId?: string) =>
-    !pin || selectedPins(pinsFor({ pins: [pin] }, canvasId, nodeId), context).length > 0
+    !pin || canSteerPin(pin, context, canvasId, nodeId)
   const targets: Target[] = []
   for (const doc of documents) {
     if (doc.projectId !== projectId || !doc.busy || doc.stopping) continue
@@ -88,11 +83,7 @@ type DialogProps = {
 
 function ReviewDialog({ selection, targets, close }: DialogProps) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const original = selection.kind === 'preview' ? selection.note : selection.quote
-  const redacted = selection.sensitive || looksSensitive(original ?? '')
-  const source = (selection.kind !== 'preview' && selection.sensitiveSource) || (redacted ? original : undefined)
-  const hidden = selection.sensitive && original?.trim()
-  const [quote, setQuote] = useState(redacted ? '' : original ?? '')
+  const [edit, setEdit] = useState<string>()
   const [guidance, setGuidance] = useState('')
   const [steerId, setSteerId] = useState('')
   const [sending, setSending] = useState(false)
@@ -106,12 +97,8 @@ function ReviewDialog({ selection, targets, close }: DialogProps) {
 
   // A new turn can have exactly the same node and title as an expired one.
   const target = targets.find(t => t.steerId === steerId)
-  const edited = selection.kind === 'preview' ? { ...selection, note: quote } : { ...selection, quote }
-  const outgoing = selectionMessage(edited, guidance)
-  const sensitive = looksSensitive(outgoing) || (redacted && !quote.trim()) ||
-    (!!hidden && (quote.includes(hidden) || guidance.includes(hidden))) ||
-    (!!source && (copiesSensitiveValue(source, quote) || copiesSensitiveValue(source, guidance)))
-  const disabled = sending || !target || sensitive || !guidance.trim() || (selection.kind !== 'preview' && !quote.trim())
+  const { quote, outgoing, sensitive, ready, editable } = reviewSelection(selection, guidance, edit)
+  const disabled = sending || !target || !ready
   const warning = sensitive ? 'Remove credentials and secrets before sending.'
     : steerId && !target && !sending ? 'That turn is unavailable. Choose a target again.' : error
 
@@ -142,9 +129,9 @@ function ReviewDialog({ selection, targets, close }: DialogProps) {
               {targets.map(t => <option key={t.steerId} value={t.steerId}>{t.label}</option>)}
             </select>
           </label>
-          {original !== undefined && <label>Selection
+          {editable && <label>Selection
             <textarea value={quote} disabled={sending} autoComplete="off" spellCheck={false}
-              onChange={event => { setQuote(event.target.value); setError('') }} />
+              onChange={event => { setEdit(event.target.value); setError('') }} />
           </label>}
           <label>Guidance
             <textarea value={guidance} disabled={sending} autoComplete="off"

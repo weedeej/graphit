@@ -23,7 +23,7 @@ import { dependencyTrace } from './dependency-trace'
 import './dependency-trace.css'
 import { cardGap, editGraph, sameEdge, stackSpacing, type GraphEdit } from './graph-edits'
 import { runPath, startNodeId } from './plan'
-import { arrangeGraph, width, height, rowSpacing } from './layout'
+import { width, height, rowSpacing } from './layout'
 import { NodeResultPreview, nodeResultPreviewText } from './node-result-preview'
 import { RevealQuestions } from './question-overview'
 
@@ -427,7 +427,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
   }
 
   function cleanGraph() {
-    const next = arrangeGraph(graph)
+    const next = editGraph(graph, groupState, { kind: 'clean' }).graph
     if (next !== graph) edit(next)
     setFitCount(n => n + 1)
   }

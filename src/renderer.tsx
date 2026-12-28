@@ -20,7 +20,7 @@ import { ActivityPanel, Inspector } from './panels'
 import { canResume, retryAfterModelChange, runOrder, startNodeId } from './plan'
 import { SelectionSteering } from './selection-steering'
 import {
-  canvasName, example, hasPending, projectName, type Graph, type Progress, type Project, type RunMode, type Step,
+  canvasName, hasPending, projectName, type Graph, type Progress, type Project, type RunMode, type Step,
 } from './shared'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
 
@@ -181,7 +181,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
     setMenu(false)
     if (!window.confirm('Replace “' + title + '” with the example?')) return
     select(null)
-    edit(graph.modelSettings ? { ...example, modelSettings: graph.modelSettings } : example)
+    edit(editGraph(graph, doc.groups, { kind: 'restore', confirm: true }).graph)
     fit()
   }
 

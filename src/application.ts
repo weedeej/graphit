@@ -907,7 +907,8 @@ export function createApplication({
 
   // Both surfaces admit the turn synchronously. The desktop awaits the reply
   // while an external sender can read or follow the accepted turn immediately.
-  function startChat(origin: symbol, ...[chatId, projectId, message, settings, mentions = [], context]: Parameters<Graphit['sendChat']>) {
+  function startChat(origin: symbol, ...[chatId, projectId, message, ...options]: Parameters<Graphit['sendChat']>) {
+    let [settings, mentions = [], context] = options
     checkChatId(chatId)
     checkProjectId(projectId)
     if (typeof message !== 'string' || !message.trim()) throw new ExternalTargetError('Enter a chat message.')
@@ -925,9 +926,10 @@ export function createApplication({
       // Only the current user message can grant live access via mentions.
       context ??= contextForMentions(transcript.submitted?.context, [])
     }
-    // A send without an override continues the open chat, even if its provider
-    // was removed. Only an explicit choice or Reset can change the route.
-    transcript.settings = settings ?? transcript.settings
+    // The desktop passes undefined to select Codex defaults. MCP uses {} for
+    // that choice. Omitting the choice keeps even a removed provider selected.
+    const hasSelection = external ? settings !== undefined : options.length > 0
+    if (hasSelection) transcript.settings = settings
     // Keep the original ranges and detached mentions for the reconnecting editor.
     transcript.submitted = { draft: { text: message, mentions }, context }
     transcript.turns.push({ text: message.trim(), activity: [], reply: '', status: 'waiting' })

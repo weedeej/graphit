@@ -96,6 +96,39 @@ for (const sandbox of [
   })
 }
 
+for (const hosted of [false, true]) {
+  test(`native input works ${hosted ? 'with' : 'without'} the desktop input fallback`, async t => {
+    const { send, finish, inputs, responses } = appServer(t, { type: 'readOnly' }, null)
+    const answer = { answers: { question_0: { answers: ['Home'] } } }
+    const prompts: unknown[] = []
+    const task = runTask({
+      node: graph.nodes[0], workspace, prompt: 'Review the page.', signal: t.signal,
+      live: hosted ? { call: async () => assert.fail('Unexpected canvas call') } : undefined,
+      respond: async (_method, params) => {
+        prompts.push(params.itemId)
+        return answer
+      },
+    })
+    await drain()
+    const turnId = 'review'
+    send({ method: 'turn/started', params: { threadId, turn: { id: turnId } } })
+    send({ id: 'native', method: 'item/tool/requestUserInput', params: {
+      threadId, turnId, itemId: 'native', questions: [{ id: 'question_0', question: 'Which page?' }],
+    } })
+    const tool = 'graphit_request_user_input'
+    send({ id: 'fallback', method: 'item/tool/call', params: {
+      threadId, turnId, callId: 'fallback', tool, arguments: { questions: [{ title: 'Which page?' }] },
+    } })
+    await drain()
+    finish()
+    assert.equal((await task).status, 'completed')
+    assert.deepEqual(responses.native, answer)
+    assert.deepEqual(prompts.sort(), hosted ? ['fallback', 'native'] : ['native'])
+    assert.equal((responses.fallback as { success: boolean }).success, hosted)
+    assert.equal(inputs[0].input.some(item => item.text.includes(tool)), hosted)
+  })
+}
+
 test('returns user decisions for both worker and root requests without granting file access silently', async t => {
   const permissions = { fileSystem: { read: null, write: [workspace] }, network: { enabled: true } }
   const { responses } = appServer(t, { type: 'readOnly' }, [

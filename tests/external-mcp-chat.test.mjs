@@ -206,6 +206,30 @@ test('Quick Chat usage follows desktop and client turns without treating unknown
   assert.equal(unknown.attempts[0].estimatedUsd, first.usage.estimatedUsd)
 })
 
+test('Quick Chat keeps an omitted provider choice until the desktop or HTTP explicitly selects Codex defaults', async t => {
+  const { projectId, desktop, call, settled } = await fixture(t)
+  const [provider] = await desktop.saveProvider({ name: 'Managed', baseUrl: 'https://example.org' })
+  const selected = { provider: provider.id, model: 'managed' }
+  await desktop.setModelPreference(projectId, 'quickChat', selected)
+  const { chatId } = await call(open, { projectId })
+  const target = { projectId, chatId }
+  assert.equal(JSON.parse(await desktop.sendChat(chatId, projectId, 'Continue')).model, selected.model)
+  const reset = await settled(await call(send, { ...target, message: 'Use Codex', modelSettings: {} }))
+  assert.deepEqual(reset.modelSettings, {})
+  assert.equal(JSON.parse(reset.turns.at(-1).reply).model, undefined)
+
+  await desktop.setChatModelSettings(chatId, projectId, selected)
+  await desktop.deleteProvider(provider.id)
+  await assert.rejects(desktop.sendChat(chatId, projectId, 'Stay on Managed'), /unavailable/i)
+  const blocked = await settled(await call(send, { ...target, message: 'Keep this provider' }))
+  assert.deepEqual(blocked.modelSettings, selected)
+  assert.equal(blocked.turns.at(-1).status, 'error')
+  assert.match(blocked.turns.at(-1).reply, /unavailable/i)
+  const reply = await desktop.sendChat(chatId, projectId, 'Return to Codex', undefined)
+  assert.equal(JSON.parse(reply).model, undefined)
+  assert.equal((await call(get, target)).modelSettings, null)
+})
+
 test('HTTP sends use desktop model choices, mention ranges, linked references and project pin exclusions', async t => {
   const { projectId, desktop, call, next, settled, canvas } = await fixture(t)
   const memo = await desktop.newCanvas(projectId)

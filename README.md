@@ -90,7 +90,7 @@ Each attempt starts a fresh temporary Codex CLI thread in the canvas's project f
 
 Quick Chat uses the same Codex permissions and approvals. Peer assignments, progress and messages provide context only. They cannot authorize new work, grant permissions or share access to another canvas.
 
-The node's task and applicable `AGENTS.md` instructions can direct Codex to another folder if your permissions allow it. For example, a node starting in the optional `graphit-workspace` planning repository makes desktop changes in `graphit/apps/desktop` under the local monorepo instructions. When a node or Quick Chat starts in the Graphit monorepo root or `apps/desktop`, Graphit also loads the sibling workspace’s `AGENTS.md` if present.
+The node's task and applicable `AGENTS.md` instructions can direct Codex to another folder if your permissions allow it. A standalone Graphit checkout needs no shared instructions. For nodes and Quick Chat started in the monorepo root or `apps/desktop`, Graphit also reads the sibling workspace’s `graphit-workspace/AGENTS.md` if present. In that case, Codex must also load a local `AGENTS.md` at the monorepo root.
 
 Open **Git changes** in a node or Quick Chat. Graphit finds Git worktrees by looking up the project folder and the paths Codex reported editing. Each worktree shows its root, current branch and changes, including work by others. A pencil means Codex reported editing that file in this node or chat. It doesn't identify which lines Codex changed. Click a file to open its diff, then click a line number to comment. Choose **History** to see the file's commits.
 

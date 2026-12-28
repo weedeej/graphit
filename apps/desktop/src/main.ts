@@ -6,7 +6,6 @@ import { createApplication, errorMessage } from './application'
 import { BrowserPreviews, previewScheme } from './browser-preview'
 import { installPreviewInspection } from './preview-inspection'
 
-// Keep the previous workspace for profiles that have never chosen a folder.
 declare const GRAPHIT_SOURCE_ROOT: string
 const page = join(__dirname, 'index.html')
 const profile = app.commandLine.getSwitchValue('user-data-dir') || join(app.getPath('appData'), 'graphit-prototype')

@@ -184,7 +184,8 @@ async function fixture(t) {
     await invoke('connected')
     return session
   }
-  const { activeId: id, projects: [{ id: project }] } = await connect()
+  const { projects: [{ id: project }] } = await connect()
+  const { id } = await invoke('new-canvas', project)
   const answer = ({ id, attemptId }) =>
     invoke('answer-prompt', id, attemptId, { action: 'send', values: { field: 'Private answer' } })
   const chat = (message, legacyFlag) => invoke('send-chat', 'turn', 'chat', project, message,

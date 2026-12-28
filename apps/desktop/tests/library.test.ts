@@ -6,17 +6,65 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
 import { chooseCanvasModel, chooseModel, resolveModelSettings } from '../src/model-preferences'
-import { example } from '../src/shared'
+import { example, seedExample } from './example.mjs'
 
-function setup(t: TestContext) {
+function emptyProfile(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-checkpoints-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
+  return { profile, open: () => new LibraryStore(profile) }
+}
+
+function setup(t: TestContext) {
+  const { profile, open } = emptyProfile(t)
   const a = join(profile, 'first')
   const b = join(profile, 'second')
   mkdirSync(a)
   mkdirSync(b)
-  return { profile, a, b, open: () => new LibraryStore(profile, a) }
+  seedExample(profile, a)
+  return { profile, a, b, open }
 }
+
+test('a new library stays empty on restart and can save preferences before adding a project', t => {
+  const profile = join(emptyProfile(t).profile, 'new')
+  const empty = { projects: [], canvases: [], tabs: [], activeId: '' }
+  assert.deepEqual(new LibraryStore(profile).data, empty)
+  assert.deepEqual(readdirSync(profile), ['library.json'])
+  assert.deepEqual(JSON.parse(readFileSync(join(profile, 'library.json'), 'utf8')), empty)
+  const restarted = new LibraryStore(profile)
+  assert.deepEqual(restarted.data, empty)
+  restarted.setAutoCompleteDays(1)
+  assert.deepEqual(new LibraryStore(profile).data, { ...empty, autoCompleteDays: 1 })
+})
+
+test('a legacy workspace without a saved graph reopens without a canvas or tab', t => {
+  const { profile, open } = emptyProfile(t)
+  const workspace = join(profile, 'project')
+  mkdirSync(workspace)
+  const path = join(profile, 'workspace.json')
+  const original = JSON.stringify({ workspace })
+  writeFileSync(path, original)
+  const { data } = open()
+  assert.deepEqual(data.projects.map(p => p.folder), [workspace])
+  assert.deepEqual(data, { projects: data.projects, canvases: [], tabs: [], activeId: '' })
+  assert.deepEqual(open().data, data)
+  assert.equal(readFileSync(path, 'utf8'), original)
+})
+
+test('a legacy graph without a saved workspace reopens in its own empty project folder', t => {
+  const { profile, open } = emptyProfile(t)
+  const graph = { ...example, title: 'Saved before choosing a project' }
+  const path = join(profile, 'graph.json')
+  writeFileSync(path, JSON.stringify(graph))
+  const store = open()
+  const { activeId } = store.data
+  const folder = store.workspace(activeId)
+  assert.notEqual(folder, profile)
+  assert.deepEqual(readdirSync(folder), [])
+  assert.deepEqual(store.data.tabs, [activeId])
+  assert.deepEqual(store.canvas(activeId).graph, graph)
+  assert.deepEqual(open().data, store.data)
+  assert.equal(readFileSync(path, 'utf8'), JSON.stringify(graph))
+})
 
 test('model preferences persist by project and scope, including explicit Default and Reset', t => {
   const { b, open } = setup(t)
@@ -91,7 +139,9 @@ test('removing a provider clears matching model preferences across projects and 
 })
 
 test('migration leaves legacy files and snapshots intact and versions each canvas separately', t => {
-  const { profile, b, open } = setup(t)
+  const { profile, open } = emptyProfile(t)
+  const b = join(profile, 'second')
+  mkdirSync(b)
   const legacy = { ...example, title: 'Previously saved' }
   writeFileSync(join(profile, 'graph.json'), JSON.stringify(legacy))
   writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace: b }))
@@ -119,7 +169,7 @@ test('migration leaves legacy files and snapshots intact and versions each canva
 })
 
 test('legacy write scopes are discarded on import and resume without losing settings or completed work', t => {
-  const { profile, open } = setup(t)
+  const { profile, open } = emptyProfile(t)
   const graph = structuredClone(example)
   graph.nodes[0].modelSettings = { model: 'selected' }
   graph.nodes[1].context = { excludeEvidence: true }

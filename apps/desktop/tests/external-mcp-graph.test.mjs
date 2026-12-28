@@ -108,7 +108,7 @@ test('HTTP graph tools author and reverse edits on the selected closed canvas', 
   assert.deepEqual(host.desktop.snapshot().canvases.find(c => c.id === canvasId).graph, removed.graph)
 })
 
-test('HTTP Clean graph and confirmed Restore example undo as single edits on a closed canvas', async t => {
+test('HTTP Clean graph and removing grouped nodes undo as single edits on a closed canvas', async t => {
   const { host, desktop, call, denied } = await fixture(t)
   const { canvases: [example] } = desktop.snapshot()
   const modelSettings = { model: 'canvas-choice' }
@@ -121,8 +121,6 @@ test('HTTP Clean graph and confirmed Restore example undo as single edits on a c
   assert.equal(empty.canRedo, false)
   await denied('graphit_clean_graph', target)
   await denied('graphit_undo_graph', target)
-  await denied('graphit_restore_example', target)
-  await denied('graphit_restore_example', { canvasId, confirm: false })
   const { nodeId, canvas: before } = await call('graphit_add_node', {
     canvasId, x: 0, y: 800, port: { id: startId, outgoing: false },
   })
@@ -136,14 +134,14 @@ test('HTTP Clean graph and confirmed Restore example undo as single edits on a c
 
   const { groupId } = await call('graphit_group_nodes', { canvasId, nodeIds: [startId, nodeId] })
   const grouped = await edit('graphit_set_group_collapsed', { groupId, collapsed: true })
-  const restored = await edit('graphit_restore_example', { confirm: true })
-  assert.deepEqual(restored.graph, { ...example.graph, modelSettings })
-  assert.deepEqual(restored.groups, [])
+  const removed = await edit('graphit_remove_nodes', { nodeIds: [startId, nodeId] })
+  assert.deepEqual(removed.graph, { title: '', nodes: [], edges: [], modelSettings })
+  assert.deepEqual(removed.groups, [])
   const undone = await edit('graphit_undo_graph')
   assert.deepEqual(undone.graph, cleaned.graph)
   assert.deepEqual(undone.groups, grouped.groups)
   await edit('graphit_set_group_collapsed', { groupId, collapsed: false })
-  assert.deepEqual((await edit('graphit_redo_graph')).graph, restored.graph)
+  assert.deepEqual((await edit('graphit_redo_graph')).graph, removed.graph)
   const back = await edit('graphit_undo_graph')
   assert.deepEqual(back.groups, [{ ...grouped.groups[0], collapsed: false }])
   await edit('graphit_remove_nodes', { nodeIds: [nodeId] })
@@ -276,7 +274,6 @@ test('desktop and HTTP reviews survive graph history and blocked removal identif
   const [draft, check, format] = graph.nodes
   const target = { canvasId }
   await denied('graphit_clean_graph', target)
-  await denied('graphit_restore_example', { canvasId, confirm: true })
   await desktop.reviewCanvas(canvasId, 'accept', draft.id)
   await call('graphit_edit_node', { canvasId, nodeId: draft.id, title: 'Revised' })
   await call('graphit_review_canvas', { canvasId, decision: 'reject', nodeId: format.id })
@@ -312,7 +309,6 @@ test('HTTP graph and review commands reject malformed graphs, mismatched targets
   for (const scope of [{}, { projectId: project.id }]) {
     const foreign = { ...scope, canvasId: canvas.id }
     await denied('graphit_clean_graph', foreign)
-    await denied('graphit_restore_example', { ...foreign, confirm: true })
     await denied('graphit_undo_graph', foreign)
     await denied('graphit_redo_graph', foreign)
     const selected = { ...scope, canvasId: canvas.id, nodeId: canvas.graph.startId }

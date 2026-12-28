@@ -69,12 +69,12 @@ function setup(t: TestContext, plan = graph(), held: string[] = []) {
     rmSync(folder, { recursive: true, force: true })
   })
   const original = originalRuntime(t, folder, held)
-  const store = new LibraryStore(folder, folder)
-  const id = store.data.activeId
+  const store = new LibraryStore(folder)
+  const { id } = store.openProject(folder).canvas
   store.edit(id, plan)
   const canvas = store.canvas(id)
   const saved = (): CanvasDoc => JSON.parse(readFileSync(join(folder, 'canvases', id, 'canvas.json'), 'utf8'))
-  const reopen = () => new LibraryStore(folder, folder).canvas(id)
+  const reopen = () => new LibraryStore(folder).canvas(id)
   const turns: { nodeId: string; decisions: BuildDecision[]; focus?: string }[] = []
   const close = t.mock.fn()
   const runtime: NodeRuntime = {
@@ -237,7 +237,7 @@ test('reopening during restart preserves checkpoints but cannot authorize execut
   }
   store.publishBuildDecisions(id, dispatchId, [starting])
   assert.deepEqual(buildDecisionsFor(saved(), 'check'), [starting])
-  const restored = new LibraryStore(folder, folder)
+  const restored = new LibraryStore(folder)
   const canvas = restored.canvas(id)
   assert.equal(canvas.run?.status, 'interrupted')
   assert.equal(canvas.run?.nodes.find(n => n.nodeId === 'check')?.status, 'waiting')

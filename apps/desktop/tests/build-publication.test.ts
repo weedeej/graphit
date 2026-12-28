@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import type { BuildDecision } from '../src/build-needs'
 import { LibraryStore } from '../src/library'
-import { buildDecisionsFor, example } from '../src/shared'
+import { buildDecisionsFor } from '../src/shared'
+import { example } from './example.mjs'
 
 const runtime = { kind: 'runtime' as const, target: 'preview', producerIds: ['files'], reason: 'Exercise the preview.' }
 const artifact = { kind: 'artifact' as const, target: 'guide', producerIds: ['files'], reason: 'Review the guide.' }
@@ -17,9 +18,9 @@ const satisfied: BuildDecision = { childId: 'structure', need: artifact, state: 
 function setup(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-build-publication-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const open = () => new LibraryStore(profile, profile)
+  const open = () => new LibraryStore(profile)
   const store = open()
-  const id = store.data.activeId
+  const { id } = store.openProject(profile).canvas
   const canvas = store.canvas(id)
   const graph = structuredClone(example)
   graph.nodes.find(n => n.id === 'docs')!.needs = [runtime]

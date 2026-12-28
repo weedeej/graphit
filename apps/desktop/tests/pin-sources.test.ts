@@ -8,11 +8,13 @@ import { LibraryStore } from '../src/library'
 import { pinChoices, pinResult } from '../src/pin-sources'
 import { PromptRegistry } from '../src/prompt-registry'
 import type { PromptRequest } from '../src/shared'
+import { seedExample } from './example.mjs'
 
 function setup(t: TestContext) {
   const profile = mkdtempSync(join(tmpdir(), 'graphit-pins-'))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const store = new LibraryStore(profile, process.cwd())
+  seedExample(profile, mkdtempSync(join(profile, 'project-')))
+  const store = new LibraryStore(profile)
   const { id: canvasId, projectId } = store.data.canvases[0]
   const other = store.openProject(profile).project.id
   const pins = () => store.project(projectId).pins ?? []

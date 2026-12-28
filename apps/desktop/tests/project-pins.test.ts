@@ -6,11 +6,13 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
 import { canPinField, copiesSensitiveValue, looksSensitive, pinsFor } from '../src/project-pins'
+import { seedExample } from './example.mjs'
 
 function setup(t: TestContext) {
   const profile = mkdtempSync(join(tmpdir(), 'graphit-pins-'))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const open = () => new LibraryStore(profile, profile)
+  seedExample(profile, profile)
+  const open = () => new LibraryStore(profile)
   const store = open()
   const { id: canvasId, projectId } = store.canvas(store.data.activeId)
   const other = join(profile, 'other')

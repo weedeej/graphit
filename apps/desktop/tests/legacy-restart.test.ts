@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
 import { prepareRun } from '../src/plan'
-import { example, type Progress, type WorkHandoff } from '../src/shared'
+import type { Progress, WorkHandoff } from '../src/shared'
+import { example } from './example.mjs'
 
 const files: Progress = { nodeId: 'files', status: 'completed', output: 'Mapped.' }
 const review: Progress = {
@@ -25,9 +26,9 @@ const handoff: WorkHandoff = {
 function setup(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-legacy-run-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const open = () => new LibraryStore(profile, profile)
+  const open = () => new LibraryStore(profile)
   const store = open()
-  const { id, projectId } = store.canvas(store.data.activeId)
+  const { id, projectId } = store.openProject(profile).canvas
   const path = join(profile, 'canvases', id, 'canvas.json')
   const read = () => JSON.parse(readFileSync(path, 'utf8'))
   const graph = structuredClone(example)

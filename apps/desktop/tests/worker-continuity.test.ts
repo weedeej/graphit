@@ -34,9 +34,9 @@ type Turn = {
 function harness(t: TestContext, task: LegacyTask | Graph, buildBackend?: BuildBackend) {
   const graph = 'nodes' in task ? task : { title: 'Review', nodes: [node('review', task)], edges: [] }
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-worker-continuity-')))
-  const open = () => new LibraryStore(profile, profile)
+  const open = () => new LibraryStore(profile)
   const store = open()
-  const id = store.data.activeId
+  const { id } = store.openProject(profile).canvas
   store.edit(id, graph)
   const previous = process.env.GRAPHIT_CODEX
   process.env.GRAPHIT_CODEX = process.execPath

@@ -240,7 +240,6 @@ test('graph history locks during a run and undoing a reported addition preserves
     await denied('graphit_undo_graph', target)
     await denied('graphit_redo_graph', target)
     await denied('graphit_clean_graph', target)
-    await denied('graphit_restore_example', { ...target, confirm: true })
   } finally {
     await desktop.stop(canvasId)
     await request
@@ -286,7 +285,7 @@ test('both clients still require an unavailable artifact after detaching the pro
 })
 
 test('desktop and external runs deliver identical worker inputs for desktop and HTTP selections', async t => {
-  const { host, desktop, folder, graph, target, get, set, call, denied, canvas } = await fixture(t)
+  const { host, desktop, folder, graph: configured, target, get, set, call, denied, canvas } = await fixture(t)
   const { projectId, canvasId, nodeId } = target
   simulateCodex(t, folder)
   const memo = await desktop.newCanvas(projectId)
@@ -316,9 +315,10 @@ test('desktop and external runs deliver identical worker inputs for desktop and 
     },
     needs: [source, runtime],
   }
-  graph.nodes.find(node => node.id === nodeId).resultEvidence = evidence
-  const configured = structuredClone(graph)
-  Object.assign(configured.nodes.find(node => node.id === nodeId), patch)
+  const node = configured.nodes.find(node => node.id === nodeId)
+  node.resultEvidence = evidence
+  const beforePatch = structuredClone(configured)
+  Object.assign(node, patch)
   async function run(caller, input) {
     const result = await caller.run(input, canvasId, 'run')
     assert.equal(result.status, 'completed')
@@ -327,7 +327,7 @@ test('desktop and external runs deliver identical worker inputs for desktop and 
   const expected = await run(desktop, configured)
   const desktopSelection = await get()
   // Deliberately reset the configured graph to compare the HTTP selections.
-  await desktop.save(graph, canvasId, undefined, { graph: configured })
+  await desktop.save(beforePatch, canvasId, undefined, { graph: configured })
   const selected = await set(patch)
   assert.deepEqual(selected, desktopSelection)
   assert.deepEqual(selected.pins, [{ ...keep, included: true }, { ...hide, included: false }])

@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { _electron } from 'playwright-core'
+import { seedExample } from './example.mjs'
 
 // Echo the actual worker input without invoking any tools.
 async function appServer() {
@@ -44,7 +45,7 @@ async function desktop(t, check) {
   t.after(() => rmSync(profile, { recursive: true, force: true, maxRetries: 10 }))
   const workspace = join(profile, 'Project')
   mkdirSync(workspace)
-  writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace }))
+  seedExample(profile, workspace)
   writeFileSync(join(workspace, 'app-server'), '(' + appServer.toString() + ')()')
   const env = { ...process.env, GRAPHIT_CODEX: process.execPath }
   delete env.ELECTRON_RUN_AS_NODE

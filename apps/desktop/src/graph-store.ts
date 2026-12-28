@@ -6,7 +6,7 @@ import { checkChildNeeds } from './child-needs'
 import { validContext } from './node-context'
 import { graphOrder } from './plan'
 import { validResultEvidence } from './result-evidence'
-import { example, validModelPreferences, validModelSettings, type Graph } from './shared'
+import { validModelPreferences, validModelSettings, type Graph } from './shared'
 
 export { validModelSettings }
 
@@ -106,10 +106,15 @@ export function saveJson(path: string, value: unknown) {
 
 export function saveGraph(profile: string, graph: unknown) {
   checkGraph(graph)
-  const previous = loadGraph(profile) ?? example
+  const previous = loadGraph(profile)
   if (isDeepStrictEqual(previous, graph)) return
 
-  withSnapshot(profile, previous, () => saveJson(join(profile, 'graph.json'), graph))
+  const write = () => saveJson(join(profile, 'graph.json'), graph)
+  if (previous) withSnapshot(profile, previous, write)
+  else {
+    mkdirSync(profile, { recursive: true })
+    write()
+  }
 }
 
 export function withSnapshot(profile: string, previous: Graph, write: () => void) {

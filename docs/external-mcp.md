@@ -221,7 +221,6 @@ For direct authoring, call `graphit_create_canvas` and edit the blank Start Node
 | `graphit_edit_node` | `nodeId`, `title` or `instruction` or both | Replaces the supplied fields. Use an empty string to clear a field. |
 | `graphit_move_nodes` | `positions` | Moves each `{ nodeId, x, y }` in the array to absolute canvas coordinates. |
 | `graphit_clean_graph` | None | Arranges multiple cards using the desktop layout. Connections and results stay intact. |
-| `graphit_restore_example` | `confirm: true` | Replaces the graph with the bundled example and keeps the canvas model choice. |
 | `graphit_undo_graph` | None | Undoes the most recent graph edit available to this key on this canvas. |
 | `graphit_redo_graph` | None | Reapplies an undone graph edit. A new edit clears redo. |
 | `graphit_remove_nodes` | `nodeIds` | Removes the selected nodes and their connections. |

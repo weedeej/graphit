@@ -8,6 +8,7 @@ import test, { type TestContext } from 'node:test'
 import type { LiveChat } from '../src/background'
 import { resultBranch } from '../src/experiment'
 import { LibraryStore } from '../src/library'
+import { seedExample } from './example.mjs'
 
 const output = 'Try wider columns.'
 const instruction = 'Widen the columns.'
@@ -29,7 +30,9 @@ function setup(t: TestContext) {
   const root = repo('site')
   git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.test', 'commit', '--allow-empty', '-m', 'Start')
   const head = git(root, 'rev-parse', 'HEAD')
-  const store = new LibraryStore(join(dir, 'profile'), root)
+  const profile = join(dir, 'profile')
+  seedExample(profile, root)
+  const store = new LibraryStore(profile)
   const canvas = store.canvas(store.data.activeId)
   const parent = join(dir, 'worktrees')
   const chats = new Map<string, { transcript: LiveChat }>()

@@ -6,14 +6,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
-import { example } from '../src/shared'
+import { example } from './example.mjs'
 
 function setup(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-references-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const open = () => new LibraryStore(profile, profile)
+  const open = () => new LibraryStore(profile)
   const store = open()
-  const { id, projectId } = store.canvas(store.data.activeId)
+  const { id, projectId } = store.openProject(profile).canvas
   const source = store.newCanvas(projectId)
   store.edit(source.id, structuredClone(example))
   return { store, open, id, source, profile }

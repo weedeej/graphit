@@ -1,6 +1,6 @@
 // node_modules/.bin/esbuild tests/child-needs.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -8,7 +8,8 @@ import { reviewedChildNeeds, type ChildNeed } from '../src/child-needs'
 import { checkGraph } from '../src/graph-store'
 import { LibraryStore } from '../src/library'
 import { prepareRun, progressAfterEdit, runPath } from '../src/plan'
-import { example, type Graph } from '../src/shared'
+import type { Graph } from '../src/shared'
+import { example, seedExample } from './example.mjs'
 
 const source = { kind: 'source', producerIds: ['docs'], reason: 'Check the examples against the guide.' } satisfies ChildNeed
 const artifact = {
@@ -21,8 +22,8 @@ const runtime = {
 function setup(t: TestContext, legacy?: Graph) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-needs-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  if (legacy) writeFileSync(join(profile, 'graph.json'), JSON.stringify(legacy))
-  const open = () => new LibraryStore(profile, profile)
+  seedExample(profile, profile, legacy)
+  const open = () => new LibraryStore(profile)
   const store = open()
   return { store, open, id: store.data.activeId }
 }

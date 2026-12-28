@@ -771,11 +771,6 @@ export function createExternalMcpServer(
   tool('graphit_clean_graph', 'write', 'Arrange multiple nodes using the desktop layout without changing connections.',
     canvasIds, ({ projectId, canvasId }, scope) => edit(projectId, canvasId, scope, { kind: 'clean' }))
 
-  tool('graphit_restore_example', 'write',
-    'Replace the graph with the bundled example, preserving the canvas model. Confirm with true. Undo cannot restore discarded results.',
-    { ...canvasIds, confirm: z.literal(true) },
-    ({ projectId, canvasId, confirm }, scope) => edit(projectId, canvasId, scope, { kind: 'restore', confirm }))
-
   for (const direction of ['undo', 'redo'] as const) {
     tool('graphit_' + direction + '_graph', 'write',
       (direction === 'undo' ? 'Undo' : 'Redo') + ' a saved graph edit from this connection. Check graphit_get_canvas for availability.',

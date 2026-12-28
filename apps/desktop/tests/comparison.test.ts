@@ -25,8 +25,8 @@ function workspace(t: TestContext) {
   git('config', 'user.name', 'Test')
   git('config', 'user.email', 'test@example.test')
   git('commit', '--allow-empty', '-m', 'Start')
-  const store = new LibraryStore(join(dir, 'profile'), root)
-  const source = store.data.projects[0].id
+  const store = new LibraryStore(join(dir, 'profile'))
+  const source = store.openProject(root).project.id
   async function branch(name: string, projectId = source, from = root) {
     const [repo] = await gitChanges(from, [])
     const { folder, checkout } = await createWorktree(join(dir, 'worktrees'), repo, repo.head!, name)

@@ -7,12 +7,14 @@ import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
 import { chooseCanvasModel, resolveModelSettings } from '../src/model-preferences'
 import { prepareRun } from '../src/plan'
-import { example, type CanvasDoc, type ModelSettings, type Progress } from '../src/shared'
+import type { CanvasDoc, ModelSettings, Progress } from '../src/shared'
+import { example, seedExample } from './example.mjs'
 
 function setup(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-recovery-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const open = () => new LibraryStore(profile, profile)
+  seedExample(profile, profile)
+  const open = () => new LibraryStore(profile)
   const store = open()
   const id = store.data.activeId
   const save = (doc: CanvasDoc) => writeFileSync(join(profile, 'canvases', id, 'canvas.json'), JSON.stringify(doc))

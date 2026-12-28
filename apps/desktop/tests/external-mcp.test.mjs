@@ -115,7 +115,7 @@ test('resolution rejects ambiguous, mismatched and stale IDs even with an active
   }
   assert.deepEqual(desktop.snapshot(), before)
   await desktop.closeChat(chatId)
-  await desktop.save({ ...graph, nodes: graph.nodes.slice(1), edges: [] }, canvasId)
+  await desktop.save({ ...graph, nodes: graph.nodes.slice(1), edges: [] }, canvasId, undefined, { graph })
   const after = desktop.snapshot()
   await denied(client, { projectId, chatId })
   await denied(client, { projectId, canvasId, nodeId })

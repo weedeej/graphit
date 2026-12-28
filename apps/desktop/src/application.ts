@@ -296,7 +296,7 @@ export function createApplication({
   function library() {
     if (closed) throw new Error('Graphit has shut down.')
     if (!store) {
-      store = new LibraryStore(userData, sourceRoot, canvasModelAvailable,
+      store = new LibraryStore(userData, canvasModelAvailable,
         canvas => send('canvas-edited', canvas, 'checkpoints'))
       completionTimer = setInterval(completeInactiveCanvases, minute)
       completionTimer.unref()
@@ -1496,7 +1496,7 @@ export function createApplication({
     editGraph: command((id, edit, connectionId) => {
       const canvas = store.canvas(id)
       const { graph, groups } = canvas
-      if (runs.has(id) && (edit.kind === 'clean' || edit.kind === 'restore')) {
+      if (runs.has(id) && edit.kind === 'clean') {
         throw new Error('Wait for this canvas to finish running before editing it.')
       }
       const { graph: next, groups: frames, ...result } = editGraph(graph, groups ?? [], edit)

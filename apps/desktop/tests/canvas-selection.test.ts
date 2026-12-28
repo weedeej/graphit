@@ -6,18 +6,19 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
 import { chooseCanvasModel, chooseModel } from '../src/model-preferences'
-import { example } from '../src/shared'
+import { example, seedExample } from './example.mjs'
 
 const choice = { provider: 'local', model: 'canvas', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'standard' } as const
 
-function setup(t: TestContext) {
+function setup(t: TestContext, graph = example) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-canvas-selection-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
   const a = join(profile, 'first')
   const b = join(profile, 'second')
   mkdirSync(a)
   mkdirSync(b)
-  const open = (available?: ConstructorParameters<typeof LibraryStore>[2]) => new LibraryStore(profile, a, available)
+  seedExample(profile, a, graph)
+  const open = (available?: ConstructorParameters<typeof LibraryStore>[1]) => new LibraryStore(profile, available)
   return { profile, a, b, open }
 }
 
@@ -44,11 +45,10 @@ test('creation snapshots the complete canvas choice independently from Start, no
 })
 
 test('a different selection on a second canvas leaves the entire imported canvas intact after reopen', t => {
-  const { profile, open } = setup(t)
   const legacy = structuredClone(example)
   legacy.nodes[0].modelSettings = { provider: 'original', model: 'pinned' }
   legacy.nodes[1].modelSettings = legacy.nodes[1].inheritedModelSettings = { model: 'legacy copy' }
-  writeFileSync(join(profile, 'graph.json'), JSON.stringify(legacy))
+  const { open } = setup(t, legacy)
   const store = open()
   const first = structuredClone(store.canvas(store.data.activeId))
   assert.deepEqual(first.graph, legacy)

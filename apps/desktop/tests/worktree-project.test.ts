@@ -9,6 +9,7 @@ import { gitChanges } from '../src/git-changes'
 import { createWorktree } from '../src/git-worktree'
 import { LibraryStore } from '../src/library'
 import type { ResultOrigin } from '../src/shared'
+import { seedExample } from './example.mjs'
 
 const instruction = 'Try a different layout.'
 const evidence = { source: 'Map the workspace', quote: 'The layout is in layout.txt.' }
@@ -32,7 +33,9 @@ async function setup(t: TestContext) {
   git(root, 'add', 'layout.txt')
   writeFileSync(join(root, 'layout.txt'), 'original local edit')
   const [repo] = await gitChanges(root, [])
-  const open = () => new LibraryStore(join(base, 'profile'), root)
+  const profile = join(base, 'profile')
+  seedExample(profile, root)
+  const open = () => new LibraryStore(profile)
   const store = open()
   const source = store.canvas(store.data.activeId)
   const nodeId = source.graph.nodes[0].id

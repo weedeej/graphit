@@ -8,16 +8,17 @@ import { build } from 'esbuild'
 import { chromium } from 'playwright-core'
 import { LibraryStore } from '../src/library'
 import { chooseCanvasModel, chooseModel, inheritedSelection, resolveModelSettings } from '../src/model-preferences'
-import { example, type Graph, type Graphit, type ModelSettings } from '../src/shared'
+import type { Graph, Graphit, ModelSettings } from '../src/shared'
+import { example } from './example.mjs'
 
 const choice = { model: 'advanced', effort: 'high', serviceTier: 'priority', cyberAccessProgram: 'standard' } as const
 
 function setup(t: TestContext, legacyChoice?: ModelSettings) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-workspace-model-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const open = () => new LibraryStore(profile, profile)
+  const open = () => new LibraryStore(profile)
   const store = open()
-  const id = store.data.activeId
+  const { id } = store.openProject(profile).canvas
   const graph = structuredClone(example)
   Object.assign(graph.nodes[0], inheritedSelection(legacyChoice ?? { model: 'legacy' }))
   graph.nodes[1].modelSettings = {}

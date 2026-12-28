@@ -4,7 +4,8 @@ import test from 'node:test'
 import { editGraph } from '../src/graph-edits'
 import { checkGraph } from '../src/graph-store'
 import { runOrder } from '../src/plan'
-import { example, type Graph } from '../src/shared'
+import type { Graph } from '../src/shared'
+import { example } from './example.mjs'
 
 test('adding or connecting an upstream task preserves the implicit Start Node of a legacy graph', () => {
   const [first, other] = example.nodes

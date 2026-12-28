@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { _electron } from 'playwright-core'
+import { seedExample } from './example.mjs'
 
 async function appServer() {
   const input = require('node:readline').createInterface({ input: process.stdin })[Symbol.asyncIterator]()
@@ -60,7 +61,7 @@ test('Quick Chat waits for decisions across window closes and retains the detach
   t.after(() => rmSync(profile, { recursive: true, force: true, maxRetries: 10 }))
   const workspace = join(profile, 'Website')
   mkdirSync(workspace)
-  writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace }))
+  seedExample(profile, workspace)
   writeFileSync(join(workspace, 'app-server'), '(' + appServer.toString() + ')()')
   const events = () => readFileSync(join(workspace, 'events'), 'utf8').trim().split('\n')
   const env = { ...process.env, GRAPHIT_CODEX: process.execPath }

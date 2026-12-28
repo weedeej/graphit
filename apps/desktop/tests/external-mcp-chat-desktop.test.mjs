@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { _electron } from 'playwright-core'
+import { seedExample } from './example.mjs'
 
 // A temporary Codex thread in the test project. Replies identify the model and
 // turn on that thread so a desktop follow-up can verify both were preserved.
@@ -55,7 +56,7 @@ async function desktop(t, check) {
   t.after(() => rmSync(profile, { recursive: true, force: true, maxRetries: 10 }))
   const workspace = join(profile, 'Website')
   mkdirSync(workspace)
-  writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace }))
+  seedExample(profile, workspace)
   writeFileSync(join(workspace, 'app-server'), '(' + appServer.toString() + ')()')
   const env = { ...process.env, GRAPHIT_CODEX: process.execPath }
   delete env.ELECTRON_RUN_AS_NODE

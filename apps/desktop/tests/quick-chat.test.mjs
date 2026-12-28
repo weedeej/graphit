@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { _electron } from 'playwright-core'
+import { seedExample } from './example.mjs'
 
 // GRAPHIT_CODEX points at Node, so "app-server --stdio" runs this fixture in the actual project.
 function appServer() {
@@ -80,7 +81,7 @@ test('Quick Chat opens above the canvas, keeps the clicked project chat when hid
   const website = join(root, 'Website')
   const reports = join(root, 'Reports')
   for (const folder of [profile, website, reports]) mkdirSync(folder)
-  writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace: website }))
+  seedExample(profile, website)
   for (const folder of [website, reports]) {
     writeFileSync(join(folder, 'app-server'), '(' + appServer.toString() + ')()')
   }

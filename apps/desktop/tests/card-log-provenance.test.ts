@@ -6,11 +6,13 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { cardActivity } from '../src/card-activity'
 import { LibraryStore } from '../src/library'
+import { seedExample } from './example.mjs'
 
 function setup(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-card-log-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const open = () => new LibraryStore(profile, profile)
+  seedExample(profile, profile)
+  const open = () => new LibraryStore(profile)
   const store = open()
   const id = store.data.activeId
   store.begin(id, 'run')

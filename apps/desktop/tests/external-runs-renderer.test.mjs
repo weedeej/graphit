@@ -56,7 +56,7 @@ async function editor(t, initial) {
   return { page, button, title: page.getByLabel('Canvas title', { exact: true }) }
 }
 
-test('desktop and MCP arrange, replace, undo and redo the same graph', async t => {
+test('desktop and MCP arrange, rename, undo and redo the same graph without an example action', async t => {
   const host = isolatedHost()
   const client = new Client({ name: 'editor', version: 'test' })
   t.after(async () => {
@@ -69,7 +69,7 @@ test('desktop and MCP arrange, replace, undo and redo the same graph', async t =
   graph.modelSettings = { model: 'selected' }
   graph.nodes[0].x = 700
   await desktop.save(graph, canvasId)
-  const { page, button } = await editor(t, host.attachDesktop())
+  const { page, button, title } = await editor(t, host.attachDesktop())
   async function click(name) {
     await page.evaluate(() => { window.saved = null })
     await button(name).click()
@@ -77,17 +77,24 @@ test('desktop and MCP arrange, replace, undo and redo the same graph', async t =
   }
   const arranged = await click('Clean graph')
   await button('Canvas menu').click()
-  page.once('dialog', dialog => dialog.accept())
-  const replaced = await click('Restore example')
-  assert.deepEqual(replaced.modelSettings, graph.modelSettings)
+  await button('Mark as done').waitFor()
+  assert.equal(await button('Restore example').count(), 0)
+  await button('Canvas menu').click()
+  await title.fill('Revised')
+  await page.waitForFunction(() => window.saved?.title === 'Revised')
+  const renamed = await page.evaluate(() => window.saved)
+  assert.deepEqual(renamed, { ...arranged, title: 'Revised' })
+  assert.deepEqual(renamed.modelSettings, graph.modelSettings)
   assert.deepEqual(await click('Undo'), arranged)
   assert.deepEqual(await click('Undo'), graph)
   assert.deepEqual(await click('Redo'), arranged)
+  assert.deepEqual(await click('Redo'), renamed)
 
   const server = host.server({ connectionId: 'editor', authorize: () => true })
   const [local, remote] = InMemoryTransport.createLinkedPair()
   await server.connect(local)
   await client.connect(remote)
+  assert.ok(!(await client.listTools()).tools.some(tool => tool.name === 'graphit_restore_example'))
   async function check(name, expected, args) {
     const reply = await client.callTool({ name, arguments: { projectId, canvasId, ...args } })
     assert.ok(!reply.isError, JSON.stringify(reply.content))
@@ -95,10 +102,11 @@ test('desktop and MCP arrange, replace, undo and redo the same graph', async t =
     assert.deepEqual(desktop.snapshot().canvases[0].graph, expected)
   }
   await check('graphit_clean_graph', arranged)
-  await check('graphit_restore_example', replaced, { confirm: true })
+  await check('graphit_rename_canvas', renamed, { title: renamed.title })
   await check('graphit_undo_graph', arranged)
   await check('graphit_undo_graph', graph)
   await check('graphit_redo_graph', arranged)
+  await check('graphit_redo_graph', renamed)
 })
 
 test('a stale window recovers the saved graph and can keep typing, undo and redo', async t => {

@@ -7,7 +7,7 @@ import test from 'node:test'
 import type { BuildDecision } from '../src/build-needs'
 import { LibraryStore } from '../src/library'
 import { LiveCanvases } from '../src/live-canvases'
-import { example } from '../src/shared'
+import { example } from './example.mjs'
 
 const runtime = {
   kind: 'runtime' as const, target: 'preview', producerIds: ['docs', 'structure'], reason: 'Exercise the preview.',
@@ -24,8 +24,8 @@ for (const source of [undefined, { canvasId: 'editor', nodeId: 'plan' }]) {
   test(caller + ' can refresh build decisions only with a whole-canvas mention in the same project', async t => {
     const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-canvas-progress-')))
     t.after(() => rmSync(profile, { recursive: true, force: true }))
-    const store = new LibraryStore(profile, profile)
-    const canvas = store.canvas(store.data.activeId)
+    const store = new LibraryStore(profile)
+    const canvas = store.openProject(profile).canvas
     const { id, projectId } = canvas
     const graph = structuredClone(example)
     const overview = graph.nodes.find(node => node.id === 'overview')!

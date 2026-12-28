@@ -10,11 +10,13 @@ import { LibraryStore } from '../src/library'
 import { LiveCanvases } from '../src/live-canvases'
 import { resolveModelSettings } from '../src/model-preferences'
 import type { PreviewNote, ResultNote } from '../src/result-evidence'
+import { seedExample } from './example.mjs'
 
 function setup(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-results-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const open = () => new LibraryStore(profile, profile)
+  seedExample(profile, profile)
+  const open = () => new LibraryStore(profile)
   const store = open()
   const source = store.canvas(store.data.activeId)
   return { profile, open, store, source, nodeId: source.graph.nodes[0].id }

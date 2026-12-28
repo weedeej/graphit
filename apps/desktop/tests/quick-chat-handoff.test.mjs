@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { _electron } from 'playwright-core'
+import { seedExample } from './example.mjs'
 
 const tasks = [
   { focus: 'Review the landing page.', note: 'Checking page links.', output: 'The links work.' },
@@ -83,7 +84,7 @@ test('Quick Chat ends the handing-off thread and keeps the independent reviews i
   t.after(() => rmSync(profile, { recursive: true, force: true, maxRetries: 10 }))
   const workspace = join(profile, 'Website')
   mkdirSync(workspace)
-  writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace }))
+  seedExample(profile, workspace)
   const config = JSON.stringify([tasks, summary, followUp])
   writeFileSync(join(workspace, 'app-server'), '(' + appServer.toString() + ')(...' + config + ')')
   const threads = () => readdirSync(workspace).filter(name => name.startsWith('thread-'))

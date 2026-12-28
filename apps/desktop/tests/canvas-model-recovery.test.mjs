@@ -49,8 +49,8 @@ const release = {
 test('saved canvas model edits and node Reset agree with Resume through history and reopen', async t => {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-model-recovery-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  let store = new LibraryStore(profile, profile)
-  const id = store.data.activeId
+  let store = new LibraryStore(profile)
+  const { id } = store.openProject(profile).canvas
   const doc = () => store.canvas(id)
   store.edit(id, release)
   store.begin(id, 'run')
@@ -85,7 +85,7 @@ test('saved canvas model edits and node Reset agree with Resume through history 
   })
   await page.route('https://graphit.test/', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
   async function reopen() {
-    store = new LibraryStore(profile, profile)
+    store = new LibraryStore(profile)
     await page.goto('https://graphit.test/')
     await page.evaluate(() => {
       window.graphit.connect = window.graphit.load = window.loadLibrary

@@ -2,7 +2,7 @@ import { editDraft, validRanges, type Draft } from './canvas-mentions'
 import { arrangeGraph, height, width } from './layout'
 import { contextForMentions } from './node-context'
 import { executionOrder, startNodeId } from './plan'
-import { example, hasPending, type CanvasGroupState, type Edge, type Graph, type Step } from './shared'
+import { hasPending, type CanvasGroupState, type Edge, type Graph, type Step } from './shared'
 
 type GroupEdit =
   | { kind: 'group'; nodeIds: string[] }
@@ -11,7 +11,6 @@ type GroupEdit =
 
 export type GraphEdit = GroupEdit
   | { kind: 'clean' }
-  | { kind: 'restore'; confirm: true }
   | { kind: 'add'; x: number; y: number; title?: string; instruction?: string; port?: { id: string; outgoing: boolean } }
   | { kind: 'edit'; nodeId: string; title?: string; instruction?: string }
   | { kind: 'move'; positions: { nodeId: string; x: number; y: number }[] }
@@ -141,9 +140,6 @@ export function editGraph(graph: Graph, groups: CanvasGroupState[], edit: GraphE
     case 'clean':
       if (graph.nodes.length < 2) throw new Error('Choose a graph with multiple nodes.')
       return { graph: arrangeGraph(graph) }
-    case 'restore':
-      if (edit.confirm !== true) throw new Error('Confirm replacement with the example.')
-      return { graph: graph.modelSettings ? { ...example, modelSettings: graph.modelSettings } : example }
     case 'add': {
       checkPosition(edit)
       const { x, port, title = '', instruction = '' } = edit

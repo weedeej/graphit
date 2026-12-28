@@ -5,7 +5,8 @@ import test from 'node:test'
 import { chatPrompt, editDraft, insertMention } from '../src/canvas-mentions'
 import { loadGraph, saveGraph } from '../src/graph-store'
 import { progressAfterEdit } from '../src/plan'
-import { example, type CanvasDoc, type Progress } from '../src/shared'
+import type { CanvasDoc, Progress } from '../src/shared'
+import { example } from './example.mjs'
 
 test('edits preserve the selected node when two mentions have the same label', () => {
   const first = insertMention({ text: '@ @', mentions: [] }, 0, 1, 'notes', 'Review', 'draft')

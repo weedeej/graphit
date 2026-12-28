@@ -5,7 +5,7 @@ import {
   BuildError, BuildNeeds, type BuildBackend, type BuildDecision, type BuildTarget, type VerifiedBuild,
 } from '../src/build-needs'
 import type { ChildNeed } from '../src/child-needs'
-import { example } from '../src/shared'
+import { example } from './example.mjs'
 
 const source = { kind: 'source', producerIds: ['docs'], reason: 'Check the text.' } satisfies ChildNeed
 const artifact = { ...source, kind: 'artifact', target: 'preview', reason: 'Test preview.' } satisfies ChildNeed

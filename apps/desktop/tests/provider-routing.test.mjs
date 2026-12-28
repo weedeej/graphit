@@ -139,8 +139,9 @@ for (const native of [true, false]) {
       '[model_providers.project]', 'name = "Project"', 'wire_api = "responses"', 'base_url = "' + baseUrl + '"',
     ].join('\n'))
     const invoke = await desktop(t, root, home)
-    const { activeId } = await invoke('connect')
+    const { projects: [{ id: project }] } = await invoke('connect')
     await invoke('connected')
+    const { id: activeId } = await invoke('new-canvas', project)
     const node = { id: 'page', title: 'Page', instruction: 'Edit the landing page.', x: 0, y: 0 }
     if (!native) {
       const [managed] = await invoke('save-provider', { name: 'Managed', baseUrl, apiKey: 'example-key' })
@@ -200,8 +201,9 @@ async function fixture(t) {
   ].join('\n'))
   configure(first + '/default')
   const invoke = await desktop(t, root, home)
-  const { projects: [{ id: project }], activeId } = await invoke('connect')
+  const { projects: [{ id: project }] } = await invoke('connect')
   await invoke('connected')
+  const { id: activeId } = await invoke('new-canvas', project)
   await invoke('open-chat', 'chat', project)
   const send = (message, settings) => invoke('send-chat', message, 'chat', project, message, settings, [])
   let count = 0

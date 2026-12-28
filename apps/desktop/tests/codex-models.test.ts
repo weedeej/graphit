@@ -383,8 +383,8 @@ test('nodes and their subagents use canvas Ultra, manual overrides and the agent
 test('approved agent tasks dispatch the saved default or canvas fallback while subagents follow each parent', async t => {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-dispatch-')))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const store = new LibraryStore(profile, profile)
-  const { id, projectId } = store.canvas(store.data.activeId)
+  const store = new LibraryStore(profile)
+  const { id, projectId } = store.openProject(profile).canvas
   const canvas = { model: 'canvas', effort: 'medium' }
   const agent = { model: 'agent', effort: 'high', serviceTier: 'priority' }
   const override = { provider: 'graphit_local', model: 'override', effort: 'low' }

@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { checkGraph, loadGraph, saveGraph } from '../src/graph-store'
 import { checkProposalEdit, proposedGraph } from '../src/proposals'
-import { example, validModelPreferences } from '../src/shared'
+import { validModelPreferences } from '../src/shared'
+import { example } from './example.mjs'
 
 test('context persists as selections and rejects extra content or permission fields', t => {
   const profile = mkdtempSync('.graphit-test-')
@@ -56,8 +57,9 @@ test('follow-up evidence accepts plain quotes and rejects malformed or privilege
 })
 
 test('each change saves the previous canvas and keeps the latest canvas current', (t) => {
-  const profile = mkdtempSync('.graphit-test-')
-  t.after(() => rmSync(profile, { recursive: true, force: true }))
+  const root = mkdtempSync('.graphit-test-')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const profile = join(root, 'new')
   const versions = join(profile, 'versions')
   const snapshots = () => readdirSync(versions).sort().map((name) =>
     JSON.parse(readFileSync(join(versions, name), 'utf8'))
@@ -65,18 +67,18 @@ test('each change saves the previous canvas and keeps the latest canvas current'
 
   const renamed = { ...example, title: 'My canvas' }
   saveGraph(profile, renamed)
-  assert.deepEqual(snapshots(), [example])
+  assert.deepEqual(readdirSync(profile), ['graph.json'])
   assert.deepEqual(loadGraph(profile), renamed)
 
   saveGraph(profile, structuredClone(renamed))
-  assert.deepEqual(snapshots(), [example])
+  assert.deepEqual(readdirSync(profile), ['graph.json'])
 
   const moved = structuredClone(renamed)
   moved.nodes[0].x += 1
   saveGraph(profile, moved)
   const cleared = { title: '', nodes: [], edges: [] }
   saveGraph(profile, cleared)
-  assert.deepEqual(snapshots(), [example, renamed, moved])
+  assert.deepEqual(snapshots(), [renamed, moved])
   assert.deepEqual(loadGraph(profile), cleared)
 })
 

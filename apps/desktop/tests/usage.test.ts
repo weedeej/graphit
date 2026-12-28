@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { LibraryStore } from '../src/library'
-import { example, type CanvasDoc, type UsageAttempt } from '../src/shared'
+import type { CanvasDoc, UsageAttempt } from '../src/shared'
 import { nodeUsage, summarizeUsage, uniqueAttempts } from '../src/usage'
 import { estimateUsd } from '../src/usage-pricing'
+import { example, seedExample } from './example.mjs'
 
 function attempt(nodeId: string, inputTokens: number, attemptId = nodeId): UsageAttempt {
   return {
@@ -108,7 +109,8 @@ test('a legacy checkpoint without usage makes only its branches incomplete', () 
 test('a rerouted attempt survives interruption as one saved attempt with both models', t => {
   const profile = mkdtempSync(join(tmpdir(), 'graphit-usage-'))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const store = new LibraryStore(profile, profile)
+  seedExample(profile, profile)
+  const store = new LibraryStore(profile)
   const id = store.data.activeId
   const first = { ...attempt('files', 100), status: 'running' as const }
   const modelUsage = [
@@ -118,7 +120,7 @@ test('a rerouted attempt survives interruption as one saved attempt with both mo
   store.begin(id, 'run')
   store.usage(id, first)
   store.usage(id, { ...first, model: 'gpt-5.4-mini', inputTokens: 140, modelUsage })
-  const doc = new LibraryStore(profile, profile).canvas(id)
+  const doc = new LibraryStore(profile).canvas(id)
   const { attempts } = nodeUsage(doc, 'files')
   assert.equal(attempts.length, 1)
   assert.equal(attempts[0].status, 'stopped')
@@ -131,7 +133,8 @@ test('a rerouted attempt survives interruption as one saved attempt with both mo
 test('retry, interruption and resume retain earlier costs without rebilling completed branches', t => {
   const profile = mkdtempSync(join(tmpdir(), 'graphit-usage-'))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const open = () => new LibraryStore(profile, profile)
+  seedExample(profile, profile)
+  const open = () => new LibraryStore(profile)
   let store = open()
   const id = store.data.activeId
   function save(record: UsageAttempt) {

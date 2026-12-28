@@ -8,16 +8,17 @@ import { ExternalTargetError } from '../src/external-targets'
 import { LibraryStore } from '../src/library'
 import { beginRun } from '../src/run-state'
 import { activityView, runView } from '../src/run-view'
-import { example, type CanvasDoc, type Graph, type UsageAttempt } from '../src/shared'
+import type { CanvasDoc, Graph, UsageAttempt } from '../src/shared'
+import { example } from './example.mjs'
 
 const idle = { stopping: false, prompts: [] }
 
 function setup(t: TestContext, graph = example) {
   const folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-run-view-')))
   t.after(() => rmSync(folder, { recursive: true, force: true }))
-  const open = () => new LibraryStore(folder, folder)
+  const open = () => new LibraryStore(folder)
   const store = open()
-  const id = store.data.activeId
+  const { id } = store.openProject(folder).canvas
   store.edit(id, graph)
   store.begin(id, 'run')
   const canvas = store.canvas(id)

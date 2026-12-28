@@ -8,6 +8,7 @@ import { join, relative } from 'node:path'
 import { finished } from 'node:stream/promises'
 import { compileFunction } from 'node:vm'
 import { build } from 'esbuild'
+import { seedExample } from './example.mjs'
 
 const { outputFiles } = await build({
   stdin: {
@@ -35,7 +36,7 @@ export const expectedTools = [
   'graphit_plan_run', 'graphit_start_run', 'graphit_resume_run', 'graphit_retry_node', 'graphit_stop_run',
   'graphit_get_run', 'graphit_get_activity', 'graphit_wait_run', 'graphit_follow_run',
   'graphit_get_node', 'graphit_add_node', 'graphit_edit_node', 'graphit_move_nodes', 'graphit_remove_nodes',
-  'graphit_clean_graph', 'graphit_restore_example', 'graphit_undo_graph', 'graphit_redo_graph',
+  'graphit_clean_graph', 'graphit_undo_graph', 'graphit_redo_graph',
   'graphit_get_node_inputs', 'graphit_set_node_inputs',
   'graphit_get_result', 'graphit_save_result_notes', 'graphit_propose_follow_up',
   'graphit_open_result_source', 'graphit_get_result_preview',
@@ -53,8 +54,8 @@ export const expectedTools = [
 export function isolatedHost(safeStorage = { isEncryptionAvailable: () => false }, openWeb) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-mcp-')))
   const userData = join(root, 'profile'), sourceRoot = join(root, 'project')
-  mkdirSync(userData)
   mkdirSync(sourceRoot)
+  seedExample(userData, sourceRoot)
   const open = () => createApplication({ userData, sourceRoot, safeStorage, openWeb })
   let application = open()
   return {

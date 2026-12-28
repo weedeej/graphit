@@ -13,7 +13,8 @@ import { LiveCanvases } from '../src/live-canvases'
 import { progressAfterEdit } from '../src/plan'
 import { pinsFor, type ProjectPin } from '../src/project-pins'
 import { runGraph } from '../src/runner'
-import { example, type CanvasDoc, type Graph, type Progress, type Step } from '../src/shared'
+import type { CanvasDoc, Graph, Progress, Step } from '../src/shared'
+import { example } from './example.mjs'
 
 function node(id: string, instruction = 'Check ' + id): Step {
   return { id, title: id, instruction, x: 0, y: 0 }
@@ -111,9 +112,9 @@ function harness(t: TestContext, docs: CanvasDoc[] = [], pins: ProjectPin[] = []
 test('renaming tasks during an interrupted retry resumes only unfinished steps with saved upstream output', async t => {
   const profile = mkdtempSync(join(tmpdir(), 'graphit-rename-'))
   t.after(() => rmSync(profile, { recursive: true, force: true }))
-  const open = () => new LibraryStore(profile, process.cwd())
+  const open = () => new LibraryStore(profile)
   const store = open()
-  const id = store.data.activeId
+  const { id } = store.openProject(profile).canvas
   const graph = structuredClone(example)
   const [files, docs, structure, overview] = graph.nodes
   structure.instruction = 'Check modules. Check dependencies.'

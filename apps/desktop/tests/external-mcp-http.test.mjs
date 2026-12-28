@@ -63,6 +63,9 @@ test('HTTP discovery on a locked profile scopes each client and reflects desktop
     assert.deepEqual((await read(client)).chats, [])
   }
   await assert.rejects(full.callTool({ name: 'graphit_request_user_input', arguments: {} }), /Tool unavailable/)
+  await assert.rejects(full.callTool({
+    name: 'graphit_restore_example', arguments: { projectId, canvasId, confirm: true },
+  }), /Tool unavailable/)
   const ids = { projectId, canvasId, nodeId: graph.nodes[0].id }
   const node = await limited.callTool({ name: resolve, arguments: ids })
   assert.deepEqual(node.structuredContent, { connectionId: selected.key.id, target: { ...ids, name: graph.nodes[0].title } })

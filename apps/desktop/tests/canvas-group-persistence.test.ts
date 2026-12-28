@@ -7,7 +7,8 @@ import test, { type TestContext } from 'node:test'
 import { build, type OutputFile } from 'esbuild'
 import { chromium, type Browser } from 'playwright-core'
 import { LibraryStore } from '../src/library'
-import { example, type Graphit } from '../src/shared'
+import type { Graphit } from '../src/shared'
+import { example, seedExample } from './example.mjs'
 
 const [start, docs, structure, brief] = example.nodes
 const pair = [docs, structure]
@@ -26,7 +27,7 @@ async function setup(t: TestContext) {
 
 // Open a fresh renderer and store each time. Only the canvas files survive a reopen.
 async function open(browser: Browser, profile: string, files: OutputFile[]) {
-  const store = new LibraryStore(profile, profile)
+  const store = new LibraryStore(profile)
   const page = await browser.newPage({ viewport: { width: 1440, height: 920 } })
   await page.route('https://graphit.test/', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
   await page.goto('https://graphit.test/')
@@ -69,7 +70,8 @@ async function open(browser: Browser, profile: string, files: OutputFile[]) {
 
 test('expanding a saved collapsed group after reopening fits all revealed tasks on the canvas', async t => {
   const { profile, reopen } = await setup(t)
-  const store = new LibraryStore(profile, profile)
+  seedExample(profile, profile)
+  const store = new LibraryStore(profile)
   store.setCanvasGroups(store.data.activeId, [{ id: 'all', ids: example.nodes.map(node => node.id), collapsed: true }])
   const { page, button } = await reopen()
   await button('Expand group').click()
@@ -95,7 +97,7 @@ test('older canvases with identical tasks keep independent groups, edits and run
       id, projectId: project.id, graph: { ...example, title: id }, progress: [], activity: [],
     }))
   }
-  const initial = new LibraryStore(profile, profile)
+  const initial = new LibraryStore(profile)
   initial.begin('First', 'run')
   initial.checkpoint('First', { nodeId: start.id, status: 'completed', output: 'Found files.' })
   initial.checkpoint('First', { nodeId: docs.id, status: 'completed', output: 'Read the guide.' })
@@ -142,11 +144,11 @@ test('older canvases with identical tasks keep independent groups, edits and run
   await app.button(docs.title).click()
   await app.page.keyboard.press('Delete')
   await app.button('Ungroup').waitFor({ state: 'hidden' })
-  assert.deepEqual(new LibraryStore(profile, profile).canvas('Second').groups ?? [], [])
+  assert.deepEqual(new LibraryStore(profile).canvas('Second').groups ?? [], [])
   await app.button('Undo').click()
   await app.frame(pair).getByRole('button', { name: 'Collapse group' }).waitFor()
   await app.button(docs.title).waitFor()
-  const undone = new LibraryStore(profile, profile).canvas('Second')
+  const undone = new LibraryStore(profile).canvas('Second')
   assert.deepEqual(undone.graph, beforeDeletion.graph)
   assert.deepEqual(undone.groups, beforeDeletion.groups)
   await app.button('Redo').click()
@@ -155,7 +157,7 @@ test('older canvases with identical tasks keep independent groups, edits and run
   await app.tab('First').click()
   await app.button(brief.title).waitFor()
   assert.equal(await app.button('Ungroup').count(), 0)
-  const saved = new LibraryStore(profile, profile)
+  const saved = new LibraryStore(profile)
   assert.deepEqual(saved.canvas('Second').groups ?? [], [])
   assert.deepEqual(saved.canvas('Second').graph, {
     title: 'Second', nodes: [start, structure], edges: [{ source: start.id, target: structure.id }],

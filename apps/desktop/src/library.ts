@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
@@ -23,7 +23,7 @@ import {
   type PendingDecision,
 } from './run-state'
 import {
-  example, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, validModelPreferenceScope,
+  interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, validModelPreferenceScope,
   validModelSettings, validResultOrigin, type Activity, type CanvasDoc, type Experiment, type Graph, type Library,
   type ModelPreferences, type ModelPreferenceScope, type ModelSettings, type Progress, type Project, type RunMode,
   type Step, type UsageAttempt,
@@ -255,22 +255,33 @@ export class LibraryStore {
   private readonly launches = new Map<string, LaunchReceipt[]>()
 
   constructor(
-    private readonly profile: string, initialFolder: string, private readonly checkSelection?: CheckCanvasSelection,
+    private readonly profile: string, private readonly checkSelection?: CheckCanvasSelection,
     private readonly onCheckpointsChanged?: (canvas: CanvasDoc) => void,
   ) {
     this.index = join(profile, 'library.json')
     const manifest = readOptional(this.index)
     if (manifest === undefined) {
+      this.data = { projects: [], canvases: [], tabs: [], activeId: '' }
       const legacy = readOptional(join(profile, 'workspace.json')) as { workspace: string } | undefined
-      const folder = legacy === undefined ? initialFolder : legacy?.workspace
-      if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('Invalid saved workspace folder.')
-      const project = { id: randomUUID(), folder }
+      if (legacy !== undefined && (typeof legacy?.workspace !== 'string' || !isAbsolute(legacy.workspace))) {
+        throw new Error('Invalid saved workspace folder.')
+      }
       const graph = loadGraph(profile)
-      const canvas = createCanvas(project.id, graph ?? example)
-      if (graph) canvas.lastInteractedAt = statSync(join(profile, 'graph.json')).mtime.getTime()
-      this.data = { projects: [project], canvases: [canvas], tabs: [canvas.id], activeId: canvas.id }
-      this.write(canvas)
-      if (!graph) this.fresh.add(canvas)
+      mkdirSync(profile, { recursive: true })
+      if (legacy || graph) {
+        // A graph saved without a workspace has no authorization to run in an existing folder.
+        const folder = legacy?.workspace ?? directory(mkdtempSync(join(profile, 'imported-workspace-')))
+        const project = { id: randomUUID(), folder }
+        this.data.projects.push(project)
+        if (graph) {
+          const canvas = createCanvas(project.id, graph)
+          canvas.lastInteractedAt = statSync(join(profile, 'graph.json')).mtime.getTime()
+          this.write(canvas)
+          this.data.canvases.push(canvas)
+          this.data.tabs.push(canvas.id)
+          this.data.activeId = canvas.id
+        }
+      }
       this.saveIndex(this.data)
       return
     }

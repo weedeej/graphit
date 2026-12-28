@@ -49,8 +49,9 @@ test('a scoped client edits and reverses a canvas, reconnects during a run and s
   try {
     assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
     const page = await app.firstWindow()
-    await page.getByRole('tab', { selected: true }).waitFor()
     const button = name => page.getByRole('button', { name, exact: true })
+    await button('Settings').waitFor()
+    assert.equal(await page.getByRole('tab').count(), 0)
     await button('Settings').click()
     await button('MCP Server').click()
     const url = new URL(await page.getByRole('textbox', { name: 'server URL' }).first().inputValue())
@@ -81,6 +82,7 @@ test('a scoped client edits and reverses a canvas, reconnects during a run and s
     assert.deepEqual(projects.map(project => project.folder), [workspace])
     const [{ projectId }] = projects
     const { canvas } = await call('graphit_create_canvas', { projectId })
+    await page.getByRole('tab', { selected: true }).waitFor()
     const target = { projectId, canvasId: canvas.canvasId }
     const draft = { ...target, nodeId: canvas.graph.startId }
     await call('graphit_edit_node', { ...draft, title: 'Draft', instruction: 'Prepare a headline.' })

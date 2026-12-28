@@ -1,30 +1,27 @@
-// After npm run build, run node tests/project-tabs.test.mjs from the project root.
+// Run node tests/project-tabs.test.mjs against dist or GRAPHIT_TEST_DIST.
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { _electron } from 'playwright-core'
 
-test('a new project keeps multiple canvases, open tabs and the active selection across restart', async t => {
+function setup(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-tabs-')))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10 }))
   const profile = join(root, 'profile')
   const first = join(root, 'Website')
   const second = join(root, 'Reports')
   for (const folder of [profile, first, second]) mkdirSync(folder)
-  writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace: first }))
-  writeFileSync(join(profile, 'graph.json'), JSON.stringify({
-    title: 'Navigation', nodes: [{ id: 'menu', title: 'Menu', instruction: 'List pages', x: 0, y: 0 }], edges: [],
-  }))
 
   async function session(check) {
-    const env = { ...process.env }
+    const env = { ...process.env, GRAPHIT_CODEX: join(root, 'missing-codex') }
     delete env.ELECTRON_RUN_AS_NODE
+    const entry = env.GRAPHIT_TEST_DIST ? resolve(env.GRAPHIT_TEST_DIST, 'main.cjs') : '.'
     const app = await _electron.launch({
       cwd: fileURLToPath(new URL('..', import.meta.url)),
-      args: ['.', '--user-data-dir=' + profile], env,
+      args: [entry, '--user-data-dir=' + profile], env,
     })
     try {
       assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
@@ -39,14 +36,53 @@ test('a new project keeps multiple canvases, open tabs and the active selection 
         if (!await projects.isVisible()) await button('Show sidebar').click()
         return projects
       }
-      await tab('Navigation').waitFor()
+      await button('Settings').waitFor()
       await check({ page, button, tab, sidebar, instructions: page.getByLabel('Instructions', { exact: true }) })
     } finally {
       await app.close()
     }
   }
+  return { profile, first, session }
+}
 
+test('Settings opens before choosing a folder and the library stays empty after restart', async t => {
+  const { session } = setup(t)
+  async function settings({ page, button }, preferences = {}) {
+    assert.equal(await page.getByRole('tab').count(), 0)
+    assert.equal(await page.getByLabel('Canvas title', { exact: true }).count(), 0)
+    assert.deepEqual(await page.evaluate(() => window.graphit.load()), {
+      projects: [], canvases: [], tabs: [], activeId: '', ...preferences,
+    })
+    await button('Settings').click()
+    await page.getByRole('status', { name: 'Codex CLI' }).waitFor()
+    await button('Add provider').click()
+    await page.getByRole('heading', { name: 'Add provider' }).waitFor()
+    await button('Cancel').click()
+    await button('Canvases').click()
+    return page.getByRole('spinbutton', { name: /Days of inactivity/ })
+  }
+
+  await session(async ui => {
+    const days = await settings(ui)
+    await days.fill('1')
+    await ui.button('Save').click()
+    await ui.page.getByRole('dialog', { name: 'Settings' }).waitFor({ state: 'detached' })
+  })
+  await session(async ui => {
+    const days = await settings(ui, { autoCompleteDays: 1 })
+    assert.equal(await days.inputValue(), '1')
+    await ui.button('Close settings').click()
+  })
+})
+
+test('a new project keeps multiple canvases, open tabs and the active selection across restart', async t => {
+  const { profile, first, session } = setup(t)
+  writeFileSync(join(profile, 'workspace.json'), JSON.stringify({ workspace: first }))
+  writeFileSync(join(profile, 'graph.json'), JSON.stringify({
+    title: 'Navigation', nodes: [{ id: 'menu', title: 'Menu', instruction: 'List pages', x: 0, y: 0 }], edges: [],
+  }))
   await session(async ({ page, button, tab, sidebar, instructions }) => {
+    await tab('Navigation').waitFor()
     const title = page.getByLabel('Canvas title', { exact: true })
     await (await sidebar()).getByRole('button', { name: 'New Project' }).click()
     await tab('Untitled canvas', true).waitFor()
@@ -66,6 +102,7 @@ test('a new project keeps multiple canvases, open tabs and the active selection 
   })
 
   await session(async ({ button, tab, sidebar, instructions }) => {
+    await tab('Navigation').waitFor()
     await tab('Details', true).waitFor()
     assert.equal(await tab('Overview').count(), 0)
     await button('Start Node').click()

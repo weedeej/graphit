@@ -6,7 +6,8 @@ import { withAdditions } from '../src/additions'
 import { checkGraph, loadGraph, saveGraph } from '../src/graph-store'
 import { arrangeGraph, height, width } from '../src/layout'
 import { executionOrder, taskGraph } from '../src/plan'
-import { example, type Graph } from '../src/shared'
+import type { Graph } from '../src/shared'
+import { example } from './example.mjs'
 
 const report = { title: 'Link checker', description: 'Added a script to catch broken links.' }
 

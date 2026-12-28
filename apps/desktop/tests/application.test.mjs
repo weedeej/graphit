@@ -47,7 +47,7 @@ async function appServer() {
   }
 }
 
-function fixture(t) {
+async function fixture(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-application-')))
   const userData = join(root, 'profile'), sourceRoot = join(root, 'project')
   mkdirSync(userData)
@@ -64,6 +64,7 @@ function fixture(t) {
     application.shutdown()
     await rm(root, { recursive: true, force: true, maxRetries: 10 })
   })
+  await application.desktop.openProject(sourceRoot)
   const saved = id => JSON.parse(readFileSync(join(userData, 'canvases', id, 'canvas.json'), 'utf8'))
   const registrations = join(sourceRoot, 'tools.json')
   const tools = () => existsSync(registrations) ? JSON.parse(readFileSync(registrations, 'utf8')).sort() : undefined
@@ -71,7 +72,7 @@ function fixture(t) {
 }
 
 test('external and desktop edits use the same saved library and reject invalid changes', async t => {
-  const { application: { desktop, external }, root, saved } = fixture(t)
+  const { application: { desktop, external }, root, saved } = await fixture(t)
   const { activeId: original } = external.snapshot()
   const folder = join(root, 'other')
   mkdirSync(folder)
@@ -100,7 +101,7 @@ test('external and desktop edits use the same saved library and reject invalid c
 })
 
 test('older desktop and external graph copies cannot replace newer work or start a worker', async t => {
-  const { application: { desktop, external }, saved, tools } = fixture(t)
+  const { application: { desktop, external }, saved, tools } = await fixture(t)
   const { activeId: id, tabs } = desktop.snapshot()
   const read = caller => caller.snapshot().canvases.find(canvas => canvas.id === id)
   const older = read(desktop)
@@ -147,7 +148,7 @@ test('older desktop and external graph copies cannot replace newer work or start
 })
 
 test('a reopened profile refuses blind graph replacements and accepts a fresh draft', async t => {
-  const { application: { desktop }, restart, saved, tools } = fixture(t)
+  const { application: { desktop }, restart, saved, tools } = await fixture(t)
   const { canvases: [{ graph, id }] } = desktop.snapshot()
   const latest = { ...graph, title: 'Keep this revision' }
   await desktop.save(latest, id)
@@ -167,7 +168,7 @@ test('a reopened profile refuses blind graph replacements and accepts a fresh dr
 })
 
 test('stale group and review submissions preserve the latest frames and decisions', async t => {
-  const { application: { desktop, external }, saved } = fixture(t)
+  const { application: { desktop, external }, saved } = await fixture(t)
   const { projects: [{ id: projectId }] } = desktop.snapshot()
   const { id, graph } = await external.proposeCanvas(projectId, {
     title: 'Draft', nodes: [
@@ -195,7 +196,7 @@ test('stale group and review submissions preserve the latest frames and decision
 })
 
 test('external edits respect desktop runs and retire dependent checkpoints on the selected canvas', async t => {
-  const { application: { desktop, external }, saved } = fixture(t)
+  const { application: { desktop, external }, saved } = await fixture(t)
   const { activeId, projects: [{ id: projectId }] } = desktop.snapshot()
   const { id, graph: { startId } } = await desktop.newCanvas(projectId)
   await desktop.setTabs([activeId], activeId)
@@ -242,7 +243,7 @@ test('external edits respect desktop runs and retire dependent checkpoints on th
 })
 
 test('external proposals require current project access and stay pending until reviewed', async t => {
-  const { application: { desktop, external }, saved } = fixture(t)
+  const { application: { desktop, external }, saved } = await fixture(t)
   const { activeId, projects: [{ id: projectId }] } = desktop.snapshot()
   const input = {
     title: 'Publish', nodes: [
@@ -282,7 +283,7 @@ test('external proposals require current project access and stay pending until r
 })
 
 test('subscribers see completion before a reversal requested by another subscriber', async t => {
-  const { application: { desktop, external }, saved } = fixture(t)
+  const { application: { desktop, external }, saved } = await fixture(t)
   const { activeId: id } = desktop.snapshot()
   const changes = [], desktopChanges = [], seen = []
   const unsubscribe = external.subscribe((channel, ids, completed) => {
@@ -307,7 +308,7 @@ test('subscribers see completion before a reversal requested by another subscrib
 })
 
 test('the desktop can attach to an external run, enforce its edit lock and stop the same dispatch', async t => {
-  const { application, saved, tools } = fixture(t)
+  const { application, saved, tools } = await fixture(t)
   const { desktop, external } = application
   const { canvases: [{ id, graph: stale }] } = external.snapshot()
   const graph = { title: 'Review', edges: [],
@@ -370,7 +371,7 @@ test('the desktop can attach to an external run, enforce its edit lock and stop 
 })
 
 test('Quick Chat shares ordinary questions while command approvals remain with the desktop', async t => {
-  const { application, tools } = fixture(t)
+  const { application, tools } = await fixture(t)
   const { desktop, external } = application
   const { projects: [{ id: project }] } = application.attachDesktop()
   await external.openChat('chat', project)

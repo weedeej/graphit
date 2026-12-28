@@ -177,14 +177,6 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
     workspace.editGraph(doc, next, merge)
   }
 
-  function restore() {
-    setMenu(false)
-    if (!window.confirm('Replace “' + title + '” with the example?')) return
-    select(null)
-    edit(editGraph(graph, doc.groups, { kind: 'restore', confirm: true }).graph)
-    fit()
-  }
-
   function travel(back: boolean) {
     if (!workspace.travel(doc, back)) return
     lastField.current = undefined
@@ -293,7 +285,6 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
           </button>
           {menu && <div className="dropdown">
             <CanvasCompletionAction doc={doc} workspace={workspace} close={() => setMenu(false)} />
-            <button onClick={restore}><RotateCcw />Restore example</button>
           </div>}
         </div>}
         <div className="spacer" />

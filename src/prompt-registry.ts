@@ -1,10 +1,16 @@
 import { createResponder, type CodexAnswer, type CodexResponder } from './codex-request'
 import { canPinField, copiesSensitiveValue, looksSensitive } from './project-pins'
+import type { PendingDecision } from './run-state'
 import type { PromptRequest, SteerTarget } from './shared'
 
 type Source = { canvasId: string } | { chatId: string }
-type Pending = { request: PromptRequest; input: boolean; finish: (answer: CodexAnswer | null) => void }
+type Pending = { request: PromptRequest; kind: PendingDecision['kind']; finish: (answer: CodexAnswer | null) => void }
 type SaveChoices = (request: PromptRequest, entries: { fieldIndex: number; draft: unknown }[]) => void
+
+export function decisionKind(method: string): PendingDecision['kind'] {
+  return method === 'item/tool/requestUserInput' ? 'input'
+    : method === 'mcpServer/elicitation/request' ? 'elicitation' : 'approval'
+}
 
 function choiceEntry(request: PromptRequest, answer: CodexAnswer, pin: unknown) {
   if (!pin || typeof pin !== 'object' || Object.keys(pin).length !== 3 ||
@@ -38,10 +44,24 @@ export class PromptRegistry {
   private nextId = 0
   private readonly pending = new Map<number, Pending>()
 
-  constructor(private readonly publish: (requests: PromptRequest[]) => void, private readonly saveChoices?: SaveChoices) {}
+  constructor(
+    private readonly publish: (requests: PromptRequest[], changed: PromptRequest, pending: boolean) => void,
+    private readonly saveChoices?: SaveChoices,
+  ) {}
 
-  private update() {
-    this.publish(Array.from(this.pending.values(), entry => entry.request))
+  private update(changed: PromptRequest, pending: boolean) {
+    this.publish(Array.from(this.pending.values(), entry => entry.request), changed, pending)
+  }
+
+  // Live IDs belong to the registry. Saved decision IDs are local to a dispatch.
+  metadata(canvasId: string): PendingDecision[] {
+    const requests: PendingDecision[] = []
+    for (const { request, kind } of this.pending.values()) {
+      if (request.canvasId !== canvasId) continue
+      const { id, nodeId, attemptId } = request
+      requests.push({ id, nodeId, attemptId, kind })
+    }
+    return requests
   }
 
   responder(source: Source, owner: AbortSignal): CodexResponder {
@@ -54,25 +74,25 @@ export class PromptRegistry {
       const target = 'chatId' in source ? source : { canvasId: source.canvasId, nodeId }
       const respond = createResponder(prompt => this.wait(
         { id: ++this.nextId, ...target, attemptId, prompt }, AbortSignal.any([signal, owner]),
-        method === 'item/tool/requestUserInput',
+        decisionKind(method),
       ))
       return respond(method, params, signal)
     }
   }
 
-  private wait(request: PromptRequest, ended: AbortSignal, input: boolean) {
+  private wait(request: PromptRequest, ended: AbortSignal, kind: PendingDecision['kind']) {
     return new Promise<CodexAnswer | null>(resolve => {
       if (ended.aborted) return resolve(null)
       const cancel = () => finish(null)
       const finish = (answer: CodexAnswer | null) => {
         ended.removeEventListener('abort', cancel)
         this.pending.delete(request.id)
-        this.update()
+        this.update(request, false)
         resolve(answer)
       }
       ended.addEventListener('abort', cancel)
-      this.pending.set(request.id, { request, input, finish })
-      this.update()
+      this.pending.set(request.id, { request, kind, finish })
+      this.update(request, true)
     })
   }
 
@@ -80,7 +100,7 @@ export class PromptRegistry {
   // question. An approval or elicitation cannot become one via its answer.
   answerQuestion(id: unknown, attemptId: unknown, answer: unknown, pins?: unknown) {
     const current = typeof id === 'number' && this.pending.get(id)
-    if (current && current.request.attemptId === attemptId && !current.input) {
+    if (current && current.request.attemptId === attemptId && current.kind !== 'input') {
       throw new Error('This request must be answered in Graphit.')
     }
     return this.answer(id, attemptId, answer, pins)
@@ -99,12 +119,12 @@ export class PromptRegistry {
       !Object.values(answer.values).every(value => typeof value === 'string')
     )) throw new Error('Invalid Codex response.')
     const response = answer as CodexAnswer | null
-    if (current.input && response?.action === 'send' && current.request.prompt.fields?.some(field =>
+    if (current.kind === 'input' && response?.action === 'send' && current.request.prompt.fields?.some(field =>
       field.type === 'select' && !field.allowOther &&
       !field.options?.some(option => option.value === response.values[field.id])
     )) throw new Error('Choose one of the available answers.')
     if (pins !== undefined) {
-      if (current.request.chatId !== undefined || !current.input || response?.action !== 'send' ||
+      if (current.request.chatId !== undefined || current.kind !== 'input' || response?.action !== 'send' ||
           !this.saveChoices || !Array.isArray(pins) || !pins.length) {
         throw new Error('This answer cannot be pinned.')
       }
@@ -115,7 +135,7 @@ export class PromptRegistry {
     }
     current.finish(response)
     // Activity needs only the destination. Keep questions and answers out of the log.
-    if (!current.input || response?.action !== 'send') return
+    if (current.kind !== 'input' || response?.action !== 'send') return
     const { prompt, chatId, canvasId, nodeId } = current.request
     if (!prompt.fields?.some(({ id }) => Object.hasOwn(response.values, id) && response.values[id].trim())) return
     return chatId === undefined ? { canvasId, nodeId } : { chatId }

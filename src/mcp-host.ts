@@ -23,6 +23,7 @@ const httpTools = new Set([
   'graphit_list_projects', 'graphit_get_project', 'graphit_get_project_rules', 'graphit_open_project',
   'graphit_get_canvas', 'graphit_create_canvas', 'graphit_rename_canvas', 'graphit_set_canvas_completed',
   'graphit_start_run', 'graphit_resume_run', 'graphit_retry_node', 'graphit_stop_run',
+  'graphit_get_run', 'graphit_get_activity', 'graphit_wait_run', 'graphit_follow_run',
   'graphit_get_node', 'graphit_add_node', 'graphit_edit_node', 'graphit_move_nodes', 'graphit_remove_nodes',
   'graphit_get_node_inputs', 'graphit_set_node_inputs',
   'graphit_connect_nodes', 'graphit_disconnect_nodes', 'graphit_set_start_node',

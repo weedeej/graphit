@@ -19,6 +19,9 @@ const coordinates = { x: z.number(), y: z.number() }
 const edge = { source: id, target: id }
 const nonblank = z.string().regex(/\S/)
 const launchIds = { ...canvasIds, requestId: nonblank }
+const dispatchIds = { ...canvasIds, runId: nonblank, dispatchId: nonblank }
+const waitFields = { ...dispatchIds, timeoutMs: z.int32().nonnegative().optional() }
+type WaitInput = z.output<z.ZodObject<typeof waitFields>> & { afterRevision?: number }
 const launchHelp = 'Acknowledges launch with runId and dispatchId without waiting for completion. ' +
   'Reuse requestId to recover the same acknowledgement. Choose a new ID for new work.'
 const needFields = { producerIds: z.array(nonblank).nonempty(), reason: nonblank }
@@ -73,7 +76,7 @@ export type ExternalConnection = {
 export function createExternalMcpServer(
   application: Pick<ExternalApplication, 'snapshot' | 'projectRules' | 'openProject' | 'newCanvas' | 'renameCanvas' | 'setCanvasCompleted'
     | 'openQuickChat' | 'getQuickChat' | 'startQuickChat' | 'closeQuickChat' | 'subscribe'
-    | 'launchRun' | 'stopRun'
+    | 'launchRun' | 'stopRun' | 'getRun' | 'getActivity' | 'waitRun'
     | SettingsOperations
     | 'editGraph' | 'getNodeInputs' | 'setNodeInputs' | 'proposeCanvas' | 'reviewCanvas'>,
   { connectionId, authorize, revoked }: ExternalConnection,
@@ -356,13 +359,50 @@ export function createExternalMcpServer(
     { ...launchIds, nodeId: id }, (input, scope) => launch(input, { retry: input.nodeId }, scope))
 
   tool('graphit_stop_run', 'write', 'Request a stop for the exact runId and dispatchId returned on launch.',
-    { ...canvasIds, runId: nonblank, dispatchId: nonblank },
+    dispatchIds,
     async (target, includeProject) => {
       select(target.projectId, includeProject).canvas(target.canvasId)
       const result = await application.stopRun(target)
       if (!includeProject(target.projectId)) throw new ExternalTargetError(targetUnavailable)
       return result
     })
+
+  async function observe(
+    { projectId, canvasId }: { projectId: string; canvasId: string }, includeProject: IncludeProject,
+    operation: () => ToolData | Promise<ToolData>,
+  ) {
+    if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
+    const result = await operation()
+    if (!includeProject(projectId) || result.projectId !== projectId || result.canvasId !== canvasId) {
+      throw new ExternalTargetError(targetUnavailable)
+    }
+    return result
+  }
+
+  tool('graphit_get_run', 'read',
+    'Read run and node progress, active steps, outstanding requests, blocked and failed work, activity, edits, builds and usage. ' +
+    'Omit both runId and dispatchId for the latest dispatch or supply both to require an exact match.',
+    { ...canvasIds, runId: nonblank.optional(), dispatchId: nonblank.optional() },
+    (target, scope) => observe(target, scope, () => application.getRun(target)))
+
+  tool('graphit_get_activity', 'read',
+    'Read the canvas Activity log, reported edits and usage across runs. Supply nodeId for a single node’s history.',
+    { ...canvasIds, nodeId: id.optional() },
+    (target, scope) => observe(target, scope, () => application.getActivity(target)))
+
+  function waitRun({ afterRevision, timeoutMs, ...target }: WaitInput, scope: IncludeProject, request: AbortSignal) {
+    const signal = revoked ? AbortSignal.any([request, revoked]) : request
+    return observe(target, scope, () => application.waitRun(target, { afterRevision, timeoutMs, signal }))
+  }
+
+  tool('graphit_wait_run', 'read',
+    'Wait until this dispatch completes, fails, stops or is interrupted. Optional timeoutMs returns the current view if still running.',
+    waitFields, waitRun)
+
+  tool('graphit_follow_run', 'read',
+    'Wait for progress or a terminal state on this dispatch. Pass the last revision as afterRevision to receive changes and the latest view. ' +
+    'Optional timeoutMs returns the current view even if unchanged.',
+    { ...waitFields, afterRevision: z.int().nonnegative() }, waitRun)
 
   tool('graphit_get_node', 'read', 'Read the saved node, including any pending or rejected review state.',
     nodeIds,

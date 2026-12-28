@@ -147,7 +147,31 @@ Choose a new nonblank `requestId` for each deliberate launch. If the response is
 
 Save the returned `projectId`, `canvasId`, `runId` and `dispatchId` together. A fresh start creates a run ID. Resume and Retry keep the existing run ID and issue a new dispatch ID. Launch replies include `connectionId`, `acknowledged: true`, `replayed` and `mode` (`"run"`, `"resume"` or `{ "retry": "<nodeId>" }`). Stop returns the IDs, `connectionId` and `acknowledged: true`.
 
-An acknowledgement confirms Graphit accepted the command. Work can still be waiting for input, fail or stop. Check the run on the desktop for its outcome. The canvas's `completed` flag is a library setting. If the launch itself returns `isError`, check for pending reviews, missing instructions, another running dispatch or unavailable checkpoints before trying again.
+An acknowledgement confirms Graphit accepted the command. Use the run tools below to check its outcome. The canvas's `completed` flag is a library setting. If the launch itself returns `isError`, check for pending reviews, missing instructions, another running dispatch or unavailable checkpoints before trying again.
+
+## Follow a run
+
+Include `projectId` and `canvasId` in each call. These read-only tools also work for runs started on the desktop.
+
+| Tool | Additional arguments | Result |
+| --- | --- | --- |
+| `graphit_get_run` | Optional `runId` and `dispatchId` together | Read the latest dispatch. Supply both IDs to require an exact match. A canvas without a run returns an error. |
+| `graphit_wait_run` | `runId`, `dispatchId`, optional `timeoutMs` | Wait for the selected dispatch to finish. Return its state and events since the wait began. |
+| `graphit_follow_run` | `runId`, `dispatchId`, `afterRevision`, optional `timeoutMs` | Return the current state and newer events as soon as the revision advances or the dispatch finishes. |
+| `graphit_get_activity` | Optional `nodeId` | Read the desktop Activity log, reported edits, attempts and usage across runs. Supply a node ID for its log and available upstream and downstream usage. |
+
+Save the four IDs and `revision` from `graphit_get_run`. While `terminal` is false, call `graphit_follow_run` with those IDs and the last revision as `afterRevision`. Repeat with the returned revision, including after reconnecting. Disconnecting leaves the work running. Both waits return the current state when `timeoutMs` expires. Use zero to poll immediately.
+
+Check `status` for `running`, `completed`, `failed`, `stopped` or `interrupted`. A stop in progress sets `stopping`. If Resume, Retry or a new Run replaces the selected dispatch, calls with the old IDs return an error. Read the latest dispatch explicitly to follow the replacement. After a desktop restart the saved outcome remains available, including an interruption, but the in-memory events and revision reset.
+
+The run view includes the following information.
+
+- `progress.completed` and `progress.total` count nodes on the run path. `nodes` includes each node's status, parents, attempts, usage and available output and handoff steps. `activeSteps` identifies running nodes and available step details. A retry can finish while downstream work remains. Check `mode.retry` for the selected node.
+- `failed` lists failed nodes and available output. `blocked` includes reasons and `blockedBy` IDs. `requests` identifies live input, approval and elicitation requests by ID, node and attempt. Handle these on the desktop.
+- `buildDecisions` gives the child, declared need, state and reason. `activity` and `editedPaths` cover this dispatch. Reported edits come from completed tool activity.
+- `attempts` and `usage` include retained attempts from the same run across retries and resumes. Missing token counts or `estimatedUsd` mean the value is unavailable.
+
+The waits return `events` in revision order. Their `kind` can be `run-started`, `progress`, `activity`, `usage`, `build-decisions`, `prompt`, `run-stopping` or `run-ended`. Repeated updates to an activity entry or usage attempt share a single latest event. Read its current content in the returned view using `entryId` or `attemptId`.
 
 ## Edit a graph
 

@@ -30,12 +30,14 @@ import { pinChoices, pinResult } from './pin-sources'
 import { canResume, runOrder, RunReadinessError } from './plan'
 import { pinsFor } from './project-pins'
 import { projectRules } from './project-rules'
-import { PromptRegistry } from './prompt-registry'
+import { decisionKind, PromptRegistry } from './prompt-registry'
 import { boundProvider, ProviderStore } from './providers'
 import { checkChatSelections } from './quick-chat'
 import { validResultNotes } from './result-evidence'
 import { openResultSource } from './result-source'
+import { RunFollow } from './run-follow'
 import type { RunState } from './run-state'
+import { activityView } from './run-view'
 import { runGraph, runTask } from './runner'
 import {
   hasPending, isManagedProvider, type Activity, type CanvasDoc, type ChatProgress, type ChoicePin, type Graph, type Graphit, type Library,
@@ -92,11 +94,15 @@ type QuestionAnswer = CodexAnswer & { action: 'send' | 'cancel' }
 type ModelSelection = { modelSettings: ModelSettings | null; effective: ModelSettings | null }
 type CanvasTarget = { projectId: string; canvasId: string }
 type DispatchTarget = CanvasTarget & { runId: string; dispatchId: string }
+type RunTarget = CanvasTarget & { runId?: string; dispatchId?: string }
 type RunAcknowledgement = DispatchTarget & { acknowledged: true }
 export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas' | 'setChatModelSettings'> & {
   launchRun(target: CanvasTarget, mode: RunMode, connectionId: string, requestId: string):
     Promise<RunAcknowledgement & { mode: RunMode; replayed: boolean }>
   stopRun(target: DispatchTarget): Promise<RunAcknowledgement>
+  getRun(target: RunTarget): ReturnType<RunFollow['read']>
+  getActivity(target: CanvasTarget & { nodeId?: string }): ReturnType<typeof activityView>
+  waitRun(target: DispatchTarget, options: Parameters<RunFollow['wait']>[0]): ReturnType<RunFollow['wait']>
   getModelSettings(target: ModelSettingsTarget): Promise<ModelSelection>
   setModelSettings(target: ModelSettingsTarget, settings?: ModelSettings): Promise<ModelSelection>
   openQuickChat(projectId: string): Promise<ChatView>
@@ -203,7 +209,13 @@ export function createApplication({
   const externalOrigin = Symbol()
   const desktopEvents = eventStream()
   const externalEvents = eventStream({ defer: true })
+  const follows = new Map<string, RunFollow>()
   function send(...event: ApplicationEvent) {
+    const [kind, item, id] = event
+    if (kind === 'activity') follows.get(id)?.publish({ kind, nodeId: item.nodeId, entryId: item.id })
+    if (kind === 'usage') follows.get(id)?.publish({ kind, nodeId: item.nodeId, attemptId: item.attemptId, status: item.status })
+    if (kind === 'progress') follows.get(id)?.publish({ kind, nodeId: item.nodeId, status: item.status })
+    if (kind === 'build-decisions') follows.get(item.canvasId)?.publish({ kind })
     desktopEvents.publish(...event)
     externalEvents.publish(...event)
   }
@@ -302,12 +314,16 @@ export function createApplication({
   }
 
   let pendingPrompts: PromptRequest[] = []
-  const prompts = new PromptRegistry(requests => {
+  const prompts = new PromptRegistry((requests, changed, pending) => {
     for (const chat of chats.values()) {
       const matches = (request: PromptRequest) => request.chatId === chat.transcript.id
       if (pendingPrompts.some(matches) !== requests.some(matches)) chatChanged(chat)
     }
     pendingPrompts = requests
+    if (changed.canvasId !== undefined) {
+      const { canvasId, nodeId, attemptId, id: requestId } = changed
+      follows.get(canvasId)?.publish({ kind: 'prompt', nodeId, attemptId, requestId, pending })
+    }
     send('prompt', requests)
   }, (request, entries) => {
     const { projectId } = store.canvas(request.canvasId)
@@ -398,6 +414,9 @@ export function createApplication({
     const { id: runId, dispatchId } = canvas.run!
     const run: ActiveRun = { controller: new AbortController(), dispatchId, stopping: false }
     runs.set(canvasId, run)
+    follows.set(canvasId, new RunFollow(canvas, () => ({
+      stopping: run.stopping, prompts: prompts.metadata(canvasId),
+    })))
     if (origin === externalOrigin) desktopEvents.publish('run-started', canvas.run!, canvas.progress)
     return { runId, dispatchId, completion: executeRun(origin, canvas, run, plan) }
   }
@@ -427,8 +446,7 @@ export function createApplication({
     const respond: CodexResponder = async (method, params, signal, attempt) => {
       if (!attempt || !active()) throw new Error('This attempt is no longer running.')
       const { nodeId, attemptId } = attempt
-      const kind = method === 'item/tool/requestUserInput' ? 'input'
-        : method === 'mcpServer/elicitation/request' ? 'elicitation' : 'approval'
+      const kind = decisionKind(method)
       const id = ++nextDecision
       store.pendingDecision(canvasId, dispatchId, { id, nodeId, attemptId, kind })
       try {
@@ -465,6 +483,7 @@ export function createApplication({
       throw error
     } finally {
       runs.delete(canvasId)
+      follows.get(canvasId)?.publish({ kind: 'run-ended', status: canvas.run!.status })
       // Only the initiating window gets the final state in its invoke reply.
       desktopEvents.publish('run-ended', canvasId, dispatchId, failure, origin === desktopOrigin ? undefined : canvas.run)
       externalEvents.publish('run-ended', canvasId, dispatchId, failure, canvas.run)
@@ -477,6 +496,7 @@ export function createApplication({
     if (!run) return
     // Keep the user's intent if a failed write needs another try when the runner unwinds.
     run.stopping = true
+    follows.get(canvasId)?.publish({ kind: 'run-stopping' })
     if (origin === externalOrigin) desktopEvents.publish('run-stopping', canvasId, run.dispatchId)
     settle(canvasId, run)
   }
@@ -484,9 +504,11 @@ export function createApplication({
   function savedCanvas(input: CanvasTarget) {
     const target = parseExternalTarget(input)
     if (!('canvasId' in target) || 'nodeId' in target) throw new ExternalTargetError(targetUnavailable)
-    const canvas = store.data.canvases.find(doc => doc.id === target.canvasId && doc.projectId === target.projectId)
-    if (!canvas) throw new ExternalTargetError(targetUnavailable)
-    return canvas
+    const { projects, canvases } = library().data
+    const matches = canvases.filter(doc => doc.id === target.canvasId)
+    if (matches.length !== 1 || matches[0].projectId !== target.projectId ||
+      projects.filter(project => project.id === target.projectId).length !== 1) throw new ExternalTargetError(targetUnavailable)
+    return matches[0]
   }
 
   function launchRun(target: CanvasTarget, mode: RunMode, connectionId: string, requestId: string) {
@@ -521,20 +543,33 @@ export function createApplication({
     }
   }
 
-  function stopRun({ runId, dispatchId, ...target }: DispatchTarget): RunAcknowledgement {
+  function savedRun({ runId, dispatchId, ...target }: RunTarget, allowLatest = false) {
     const canvas = savedCanvas(target)
     const { run } = canvas
-    if (!run || run.id !== runId || run.dispatchId !== dispatchId ||
-      run.canvasId !== canvas.id || run.projectId !== canvas.projectId) {
+    const latest = allowLatest && runId === undefined && dispatchId === undefined
+    if (!run && latest) throw new ExternalTargetError('No run is available for this canvas.')
+    if (!run || run.canvasId !== canvas.id || run.projectId !== canvas.projectId ||
+      (!latest && (run.id !== runId || run.dispatchId !== dispatchId))) {
       throw new ExternalTargetError('Stale run or dispatch ID. Check the latest dispatch for this canvas.')
     }
+    return { canvas, run }
+  }
+
+  function followRun(target: RunTarget, allowLatest = false) {
+    const { canvas } = savedRun(target, allowLatest)
+    // A recovered canvas has no live worker or event history.
+    return follows.get(canvas.id) ?? new RunFollow(canvas, () => ({ stopping: false, prompts: [] }))
+  }
+
+  function stopRun(target: DispatchTarget): RunAcknowledgement {
+    const { canvas, run } = savedRun(target)
     if (run.status !== 'stopped') {
-      if (run.status !== 'running' || runs.get(canvas.id)?.dispatchId !== dispatchId) {
+      if (run.status !== 'running' || runs.get(canvas.id)?.dispatchId !== run.dispatchId) {
         throw new ExternalTargetError('This dispatch is no longer running.')
       }
       stop(externalOrigin, canvas.id)
     }
-    return { ...target, runId, dispatchId, acknowledged: true }
+    return { ...target, acknowledged: true }
   }
 
   function settle(canvasId: string, { controller, dispatchId, stopping }: ActiveRun) {
@@ -796,6 +831,7 @@ export function createApplication({
       // A real app shutdown must preserve pending decisions before cancelling
       // their live requests, without recording a user Stop.
       try { settle(id, run) } catch (error) { console.error(error) }
+      follows.get(id)?.publish({ kind: 'run-ended', status: store.canvas(id).run!.status })
     }
   }
 
@@ -1188,6 +1224,9 @@ export function createApplication({
     stop: command(id => stop(externalOrigin, id)),
     launchRun: command(launchRun),
     stopRun: command(stopRun),
+    getRun: target => followRun(target, true).read(),
+    getActivity: ({ nodeId, ...target }) => structuredClone(activityView(savedCanvas(target), nodeId)),
+    waitRun: async (target, options) => followRun(target).wait(options),
     answerQuestion: command((...args) => promptReply(prompts.answerQuestion(...args))),
   }
   function startMcpServer() {

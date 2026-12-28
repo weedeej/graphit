@@ -3,11 +3,14 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { isolatedHost } from './external-mcp-host.mjs'
 
 const start = 'graphit_start_run', resume = 'graphit_resume_run'
 const retry = 'graphit_retry_node', stop = 'graphit_stop_run'
+const get = 'graphit_get_run', activity = 'graphit_get_activity'
+const wait = 'graphit_wait_run', follow = 'graphit_follow_run'
+const dispatch = ({ projectId, canvasId, runId, dispatchId }) => ({ projectId, canvasId, runId, dispatchId })
 const graph = {
   title: 'Publish', startId: 'draft',
   nodes: ['draft', 'check', 'publish'].map((id, x) => ({ id, title: id, instruction: id, x, y: 0 })),
@@ -28,12 +31,21 @@ function appServer() {
   require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
     const { id, method, params, result } = JSON.parse(line)
     if (id === undefined) return
-    if (method === 'thread/start') return send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
+    if (method === 'thread/start') return send({
+      id, result: { thread: { id: threadId }, cwd: process.cwd(), modelProvider: 'openai', model: 'gpt-5.4-mini' },
+    })
     if (id === 'question') return finish('Check result', result.answers.outcome.answers[0])
     if (method !== 'turn/start') return send({ id, result: {} })
     send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
     const { currentNode, upstream } = JSON.parse(params.input[0].text)
+    const total = { inputTokens: 12, cachedInputTokens: 2, outputTokens: 4 }
+    event('thread/tokenUsage/updated', { tokenUsage: { total } })
+    if (currentNode.id === 'draft') {
+      const changes = [{ path: 'draft.md', kind: { type: 'update' }, diff: '@@ -1 +1 @@\n-Old\n+New\n' }]
+      event('item/completed', { item: { id: 'patch', type: 'fileChange', status: 'completed', changes } })
+    }
     if (currentNode.id === 'check') {
+      event('item/completed', { item: { id: 'note', type: 'agentMessage', phase: 'commentary', text: 'Checking draft' } })
       return event('item/tool/requestUserInput', { questions: [{ id: 'outcome', question: 'Outcome?' }] }, 'question')
     }
     finish(currentNode.title + ' ' + upstream.map(input => input.output).join(', '))
@@ -105,12 +117,14 @@ test('project keys discover strict run tools and cannot override a target, graph
   const folder = join(host.root, 'other')
   mkdirSync(folder)
   const { project, canvas } = await host.desktop.openProject(folder)
-  for (const [name, extra] of [
+  const ids = { runId: 'run', dispatchId: 'dispatch' }
+  for (const [name, extra, readOnly = false] of [
     [start, { requestId: 'start' }], [resume, { requestId: 'resume' }],
-    [retry, { requestId: 'retry', nodeId: 'check' }], [stop, { runId: 'run', dispatchId: 'dispatch' }],
+    [retry, { requestId: 'retry', nodeId: 'check' }], [stop, ids],
+    [get, {}, true], [activity, {}, true], [wait, ids, true], [follow, { ...ids, afterRevision: 0 }, true],
   ]) {
     const tool = tools.find(tool => tool.name === name)
-    assert.equal(tool.annotations.readOnlyHint, false)
+    assert.equal(tool.annotations.readOnlyHint, readOnly)
     assert.equal(tool.inputSchema.additionalProperties, false)
     assert.deepEqual(tool.inputSchema.required.toSorted(), Object.keys({ ...target, ...extra }).sort())
     await denied(name, { ...target, ...extra, connectionId: 'spoofed' })
@@ -121,6 +135,10 @@ test('project keys discover strict run tools and cannot override a target, graph
   await denied(start, { ...target, requestId: 'draft', graph })
   await denied(retry, { ...target, requestId: 'retry' })
   await denied(stop, { ...target, runId: 'run' })
+  await denied(get, target)
+  await denied(activity, { ...target, nodeId: 'missing' })
+  await denied(wait, { ...target, ...ids, timeoutMs: -1 })
+  await denied(follow, { ...target, ...ids, afterRevision: 0.5 })
 })
 
 test('HTTP and desktop check readiness and require review before launching saved work', async t => {
@@ -208,6 +226,12 @@ test('failed work blocks children, Retry runs one node, then Resume matches a co
   const failed = await settled('failed')
   assert.equal(failed.run.id, launched.runId)
   assert.deepEqual(failed.progress.map(p => p.status), ['completed', 'failed'])
+  const ids = dispatch(launched)
+  const failure = await call(wait, ids)
+  assert.equal(failure.status, 'failed')
+  assert.equal(failure.terminal, true)
+  assert.deepEqual(failure.failed.map(node => node.nodeId), ['check'])
+  assert.ok(failure.blocked.some(node => node.nodeId === 'publish' && node.blockedBy.includes('check')))
   await denied(retry, { ...target, nodeId: 'publish', requestId: 'blocked' }, /upstream/i)
   await denied(retry, { ...target, nodeId: 'missing', requestId: 'unknown' })
 
@@ -216,6 +240,16 @@ test('failed work blocks children, Retry runs one node, then Resume matches a co
   assert.deepEqual(retried.mode, { retry: selected.nodeId })
   assert.equal(retried.runId, launched.runId)
   assert.notEqual(retried.dispatchId, launched.dispatchId)
+  await check()
+  await denied(get, ids)
+  await denied(wait, ids)
+  await denied(follow, { ...ids, afterRevision: failure.revision })
+  const current = await call(get, target)
+  assert.deepEqual(dispatch(current), dispatch(retried))
+  assert.equal(current.terminal, false)
+  assert.ok(current.activity.some(event => event.nodeId === 'check'))
+  assert.ok(current.activity.every(event => event.nodeId !== 'draft'))
+  assert.ok((await call(activity, target)).activity.some(event => event.nodeId === 'draft'))
   await check('completed')
   const repaired = await settled('completed')
   assert.deepEqual(repaired.progress.map(p => p.nodeId), ['draft', 'check'])
@@ -250,4 +284,136 @@ test('a scoped external client can stop exactly the dispatch started by the desk
   const result = await running
   assert.equal(result.dispatchId, response.dispatchId)
   assert.equal(result.status, 'stopped')
+})
+
+test('a reconnected HTTP client sees desktop progress, pending input, logs and costs through completion', async t => {
+  const { host: { desktop }, target, call, denied, client, credentials, connect, check, canvas } = await fixture(t)
+  const plan = structuredClone(graph)
+  plan.nodes[1].needs = [{ kind: 'source', producerIds: ['draft'], reason: 'Review the draft' }]
+  const local = desktop.run(plan, target.canvasId, 'run')
+  await check()
+  const { id: runId, dispatchId } = canvas().run
+  const ids = { ...target, runId, dispatchId }
+  const live = await call(get, target)
+  assert.deepEqual(dispatch(live), ids)
+  assert.deepEqual(await call(get, ids), live)
+  assert.equal(live.terminal, false)
+  assert.equal(live.status, 'running')
+  assert.deepEqual(live.progress, { completed: 1, total: plan.nodes.length })
+  assert.deepEqual(live.nodes.map(n => [n.nodeId, n.status]), canvas().run.nodes.map(n => [n.nodeId, n.status]))
+  const { id, nodeId, attemptId } = desktop.snapshot().live.prompts[0]
+  assert.deepEqual(live.requests, [{ id, nodeId, attemptId, kind: 'input' }])
+  assert.ok(live.activeSteps.some(step => step.nodeId === nodeId && step.attemptId === attemptId))
+  assert.equal(live.buildDecisions[0].state, 'satisfied')
+  assert.deepEqual(live.buildDecisions, canvas().run.buildDecisions)
+  const history = await call(activity, target)
+  const log = await call(activity, { ...target, nodeId })
+  const entries = canvas().activity.map(({ id, text, nodeId }) => ({ id, text, nodeId }))
+  assert.deepEqual(history.activity.map(({ id, text, nodeId }) => ({ id, text, nodeId })), entries)
+  assert.deepEqual(history.activity, live.activity)
+  assert.deepEqual(log.activity, history.activity.filter(item => item.nodeId === nodeId))
+  assert.ok(log.activity.some(item => item.text === 'Checking draft'))
+  assert.deepEqual(log.editedPaths, [])
+  assert.deepEqual(live.editedPaths, [join(desktop.snapshot().projects[0].folder, 'draft.md')])
+  assert.ok(!JSON.stringify(live).includes('gitEvidence'))
+  assert.equal(live.usage.totalTokens, canvas().usageAttempts.reduce((n, a) => n + a.inputTokens + a.outputTokens, 0))
+  assert.ok(live.usage.estimatedUsd > 0)
+  assert.deepEqual(log.usage, live.nodes.find(n => n.nodeId === nodeId).usage)
+
+  const cursor = { ...ids, afterRevision: live.revision }
+  await denied(get, { ...target, runId })
+  await denied(get, { ...target, dispatchId })
+  await denied(get, { ...ids, runId: 'foreign' })
+  await denied(follow, { ...ids, afterRevision: live.revision + 1 })
+  assert.deepEqual(await call(follow, { ...cursor, timeoutMs: 0 }), { ...live, events: [] })
+  assert.equal((await call(wait, { ...ids, timeoutMs: 1 })).terminal, false)
+  await client.close()
+  const reader = await connect(credentials)
+  const replay = await reader.call(follow, { ...ids, afterRevision: 0 })
+  assert.equal(replay.revision, live.revision)
+  for (const kind of ['progress', 'usage', 'activity', 'prompt', 'build-decisions']) {
+    assert.ok(replay.events.some(event => event.kind === kind), kind)
+  }
+  const completion = reader.call(wait, ids)
+  const update = reader.call(follow, cursor)
+  await check('completed')
+  const changed = await update
+  assert.ok(changed.revision > live.revision)
+  assert.ok(changed.events.length > 0 && changed.events.every(e => e.revision > live.revision))
+  const finished = await completion
+  assert.equal(finished.terminal, true)
+  assert.equal(finished.status, (await local).status)
+  assert.equal(finished.progress.completed, plan.nodes.length)
+  assert.deepEqual(finished.requests, [])
+  assert.deepEqual(finished.activeSteps, [])
+  const catchUp = await reader.call(follow, cursor)
+  assert.ok(catchUp.events.some(e => e.kind === 'run-ended' && e.status === 'completed'))
+  assert.equal(catchUp.revision, finished.revision)
+  assert.deepEqual((await reader.call(follow, { ...ids, afterRevision: finished.revision })).events, [])
+})
+
+test('a follower reconnecting after a desktop restart sees the interrupted dispatch', async t => {
+  const { host, client, credentials, connect, target, call, check } = await fixture(t, { Connection: 'close' })
+  const ids = dispatch(await call(start, { ...target, requestId: 'launch' }))
+  await check()
+  const live = await call(get, ids)
+  await client.close()
+  host.restart()
+  const reader = await connect(credentials)
+  const restored = await reader.call(follow, { ...ids, afterRevision: live.revision })
+  assert.deepEqual(dispatch(restored), ids)
+  assert.equal(restored.terminal, true)
+  assert.equal(restored.status, 'interrupted')
+  assert.deepEqual(restored.requests, [])
+  assert.deepEqual(restored.activeSteps, [])
+  assert.equal((await reader.call(wait, ids)).status, 'interrupted')
+})
+
+test('revocation, disconnection and scope changes end only the reader’s access to the run', async t => {
+  const { host, target, call, check } = await fixture(t)
+  const ids = dispatch(await call(start, { ...target, requestId: 'launch' }))
+  await check()
+  const live = await call(get, ids)
+  // Synchronize with the public project authorization check, independent of HTTP timing.
+  async function pending(connectionId, name, args) {
+    const ready = Promise.withResolvers()
+    const revoked = new AbortController()
+    let allowed = true
+    const server = host.server({
+      connectionId, revoked: revoked.signal,
+      authorize({ tool, projectId }) {
+        if (!allowed || tool !== name) return false
+        if (projectId === target.projectId) ready.resolve()
+        return projectId === undefined || projectId === target.projectId
+      },
+    })
+    const client = new Client({ name: 'observer', version: 'test' })
+    t.after(() => client.close())
+    const [local, remote] = InMemoryTransport.createLinkedPair()
+    await server.connect(local)
+    await client.connect(remote)
+    const result = client.callTool({ name, arguments: args })
+    await ready.promise
+    return { client, revoked, result, deny: () => { allowed = false } }
+  }
+  const cursor = { ...ids, afterRevision: live.revision }
+  const revoked = await pending('revoked', follow, cursor)
+  revoked.revoked.abort()
+  assert.equal((await revoked.result).isError, true)
+  const disconnected = await pending('disconnected', wait, ids)
+  const closed = assert.rejects(disconnected.result, /closed/i)
+  await disconnected.client.close()
+  await closed
+  const restricted = await pending('restricted', wait, ids)
+  restricted.deny()
+  assert.deepEqual(await call(get, ids), live)
+  const waiting = call(wait, ids)
+  await host.desktop.stop(target.canvasId)
+  const denied = await restricted.result
+  assert.equal(denied.isError, true)
+  assert.equal(denied.structuredContent, undefined)
+  const stopped = await waiting
+  assert.equal(stopped.status, 'stopped')
+  assert.equal(stopped.terminal, true)
+  assert.deepEqual(stopped.requests, [])
 })

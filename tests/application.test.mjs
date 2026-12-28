@@ -239,10 +239,29 @@ test('the desktop can attach to an external run, enforce its edit lock and stop 
   desktop.subscribe((channel, ...args) => {
     if (channel === 'run-ended') ended.push(args)
   })
+  const target = { projectId: before.projectId, canvasId: id, runId: saved(id).run.id, dispatchId }
+  const current = external.getRun(target)
+  assert.equal(current.requests[0].id, question.id)
+  const following = external.waitRun(target, { afterRevision: current.revision, signal: t.signal })
+  const completion = external.waitRun(target, { signal: t.signal })
   await desktop.stop(id)
+  // The checkpoint is saved before the worker releases the canvas for a retry.
+  assert.equal(desktop.snapshot().live.runs[0].stopping, true)
+  const stopping = external.getRun(target)
+  for (const view of [stopping, await following]) {
+    assert.equal(view.status, 'running')
+    assert.equal(view.stopping, true)
+    assert.equal(view.terminal, false)
+    assert.deepEqual(view.requests, [])
+  }
   const result = await request
   assert.equal(result.dispatchId, dispatchId)
   assert.equal(result.status, 'stopped')
+  const finished = await completion
+  assert.equal(finished.status, result.status)
+  assert.equal(finished.stopping, false)
+  assert.equal(finished.terminal, true)
+  assert.ok(finished.revision > stopping.revision)
   assert.deepEqual(ended, [[id, dispatchId, undefined, result]])
   assert.equal(saved(id).run.status, 'stopped')
   assert.deepEqual(external.snapshot().live.runs, [])

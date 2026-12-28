@@ -281,9 +281,11 @@ export function createApplication({
     const ids = store.completeInactiveCanvases()
     if (ids.length) send('canvas-completion', ids, true)
   }
-  function modelCatalog(folder: string, provider?: string, sourceFolder?: string) {
+  function modelCatalog(folder: string | undefined, provider?: string, sourceFolder?: string) {
     // Managed IDs resolve to one profile-wide provider. Codex routes can vary by folder.
-    return provider && isManagedProvider(provider) ? providers.listModels(provider) : listModels(folder, provider, sourceFolder)
+    if (provider && isManagedProvider(provider)) return providers.listModels(provider)
+    if (folder === undefined) throw new Error('Choose a project to list Codex models.')
+    return listModels(folder, provider, sourceFolder)
   }
   async function canvasModelAvailable(source: string, destination: string, settings: ModelSettings) {
     const catalog = await modelCatalog(destination, settings.provider, source)
@@ -1367,8 +1369,8 @@ export function createApplication({
     listProviders: command(() => providers.list()),
     codexStatus: command(() => codexStatus()),
     listModels: command((projectId, provider) => {
-      checkProjectId(projectId)
-      const folder = store.projectFolder(projectId)
+      if (projectId !== undefined) checkProjectId(projectId)
+      const folder = projectId === undefined ? undefined : store.projectFolder(projectId)
       if (provider !== undefined && (typeof provider !== 'string' || !provider.trim())) throw new Error('Invalid provider.')
       return modelCatalog(folder, provider)
     }),

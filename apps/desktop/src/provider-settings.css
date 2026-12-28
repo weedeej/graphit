@@ -58,6 +58,10 @@
 .default-models .model-settings-head button { height: 26px; }
 .default-models .model-settings label { grid-template-columns: 125px minmax(0, 1fr); margin-top: 6px; }
 .providers-list h4 { margin: 20px 0 8px; }
+.provider-row { display: flex; gap: 8px; align-items: center; }
+.provider-row > :first-child { flex: 1; min-width: 0; }
+.providers-list p { margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--text); }
+.providers-list code { color: var(--ink); user-select: all; }
 .providers-list button, .cli-status {
   display: flex;
   align-items: center;
@@ -81,17 +85,17 @@
 .cli-status strong::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .cli-status .signed-in { color: var(--green); }
 .providers-list button span { margin-right: auto; overflow: hidden; text-overflow: ellipsis; }
-.providers-list button:not(.provider-add) { border-bottom: 1px solid var(--line); border-radius: 0; }
+.provider-row button:first-child { border-bottom: 1px solid var(--line); border-radius: 0; }
 .providers-list .lucide-pencil { color: var(--soft); }
 .providers-list button:is(:hover, :focus-visible) .lucide-pencil { color: var(--accent); }
-.providers-list button.provider-add {
+.providers-list button.provider-add { margin-top: 12px; }
+.providers-list button:is(.provider-add, .provider-use) {
   width: fit-content;
   min-height: 34px;
-  margin-top: 12px;
   color: var(--accent);
   background: var(--wash);
 }
-.providers-list .provider-add:hover:enabled { background: color-mix(in srgb, var(--accent) 10%, var(--wash)); }
+.providers-list :is(.provider-add, .provider-use):hover:enabled { background: color-mix(in srgb, var(--accent) 10%, var(--wash)); }
 .settings-layout form label { margin-bottom: 14px; }
 .settings-layout form input:not([type=checkbox]) { margin-top: 6px; padding: 7px 10px; font-size: 13px; }
 .settings-layout form input:disabled { background: var(--rail); color: var(--soft); }

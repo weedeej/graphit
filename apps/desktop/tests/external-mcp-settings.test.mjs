@@ -73,7 +73,11 @@ test('provider edits retain saved credentials, model discovery and errors never 
   const { host, connect, projectId, node } = await fixture(t)
   const full = await connect('all'), scoped = await connect()
   const remove = tool => tool.name === 'graphit_delete_provider'
-  assert.equal((await scoped.listTools()).tools.some(remove), false)
+  const { tools } = await scoped.listTools()
+  assert.equal(tools.some(remove), false)
+  const { inputSchema } = tools.find(tool => tool.name === listModels)
+  assert.ok(inputSchema.properties.provider)
+  assert.ok(!inputSchema.required?.includes('projectId'))
   assert.deepEqual((await full.listTools()).tools.find(remove).inputSchema.required.toSorted(), ['confirm', 'id'])
   let received
   const server = createServer((request, response) => {
@@ -98,12 +102,20 @@ test('provider edits retain saved credentials, model discovery and errors never 
   await full(saveProvider, { ...update, baseUrl: baseUrl + '/invalid' })
   const catalog = { projectId, provider: id }
   await scoped(listModels, catalog, true)
+  await scoped(listModels, { provider: id }, true)
+  await assert.rejects(host.desktop.listModels(undefined, id), /HTTP 400/)
   await full(saveProvider, { ...update, headers: [{ name: 'X-Token' }] })
   const discovered = await scoped(listModels, catalog)
   assert.equal(received.authorization, 'Bearer ' + apiKey)
   assert.equal(received['x-token'], header)
   assert.deepEqual(discovered.models.map(item => item.model), ['local-model'])
   assert.deepEqual(discovered, await host.desktop.listModels(projectId, id))
+  assert.deepEqual(await scoped(listModels, { provider: id }), discovered)
+  assert.deepEqual(await host.desktop.listModels(undefined, id), discovered)
+  for (const args of [{}, { provider: 'named-codex-provider' }, { provider: id, projectId: 'missing' }]) {
+    await scoped(listModels, args, true)
+    await assert.rejects(host.desktop.listModels(args.projectId, args.provider))
+  }
   const modelSettings = { provider: id, model: discovered.models[0].model }
   await scoped(setModel, { ...node, modelSettings: { ...modelSettings, effort: 'high' } }, true)
   assert.deepEqual(await scoped(setModel, { ...node, modelSettings }), { modelSettings, effective: modelSettings })
@@ -126,6 +138,8 @@ test('provider edits retain saved credentials, model discovery and errors never 
     assert.deepEqual((await client(preferences, { projectId })).modelPreferences.quickChat, modelSettings)
   }
   assert.deepEqual(await client('graphit_delete_provider', { id, confirm: true }), { providers: [] })
+  await client(listModels, { provider: id }, true)
+  await assert.rejects(host.desktop.listModels(undefined, id), /Provider unavailable/)
   assert.deepEqual(await host.desktop.listProviders(), [])
   assert.deepEqual(await client(preferences, { projectId }), { projectId, modelPreferences: {} })
   await client(setModel, { ...node, modelSettings }, true)

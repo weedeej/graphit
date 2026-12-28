@@ -1,4 +1,4 @@
-import { startTransition, useActionState, useLayoutEffect, useOptimistic, useRef, useState, type FormEvent } from 'react'
+import { startTransition, useActionState, useEffectEvent, useLayoutEffect, useOptimistic, useRef, useState, type FormEvent } from 'react'
 import { Boxes, Pencil, Plug, Plus, Server, SquareTerminal, Trash2, Workflow, X } from 'lucide-react'
 import { McpSettings } from './mcp-settings'
 import { ModelSettingsPicker, useProviderList } from './model-settings'
@@ -18,9 +18,17 @@ function CliStatus({ status }: { status?: CodexStatus | null }) {
   )
 }
 
+function CliGuide({ status }: { status: CodexStatus | null }) {
+  if (!status) return <p>Couldn’t check the Codex CLI. Try again.</p>
+  if (!status.installed) return <p>Both options need the Codex CLI. Run <code>npm install -g @openai/codex</code> in a terminal.</p>
+  if (status.signedIn === undefined) return <p>Check your sign-in with <code>codex login status</code> in a terminal.</p>
+  if (!status.signedIn) return <p>To use Codex, run <code>codex login</code> in a terminal.</p>
+  return null
+}
+
 type Header = { id: string; savedName?: string }
 type SettingsProps = Pick<Workspace, 'projects' | 'autoCompleteDays' | 'setAutoCompleteDays' | 'setModelPreference' |
-  'forgetProviderPreferences'> & { project?: Project; close: () => void }
+  'forgetProviderPreferences'> & { project?: Project; close: () => void; onConnected?: (connection: string) => void }
 const defaults = [
   { scope: 'quickChat', heading: 'Quick Chat' },
   { scope: 'agentNode', heading: 'Agent-Created Nodes' },
@@ -32,11 +40,12 @@ function showModelError(alert: HTMLDivElement | null) {
   alert?.scrollIntoView({ block: 'nearest' })
 }
 
-export function ProviderSettings({ close, project, projects, autoCompleteDays, setAutoCompleteDays,
+export function ProviderSettings({ close, onConnected, project, projects, autoCompleteDays, setAutoCompleteDays,
   setModelPreference, forgetProviderPreferences }: SettingsProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [category, setCategory] = useState<'providers' | 'canvases' | 'models' | 'mcp'>('providers')
   const [status, setStatus] = useState<CodexStatus | null>()
+  const [checking, setChecking] = useState<'status' | 'codex' | Provider | undefined>('status')
   const { providers, setProviders, error, setError } = useProviderList()
   const [editing, setEditing] = useState<Provider | 'new'>()
   const [headers, setHeaders] = useState<Header[]>([])
@@ -62,9 +71,36 @@ export function ProviderSettings({ close, project, projects, autoCompleteDays, s
   useLayoutEffect(() => {
     const element = dialog.current!
     element.showModal()
-    window.graphit.codexStatus().then(setStatus).catch(() => setStatus(null))
     return () => element.close()
   }, [])
+
+  // A settings publication can replace a provider's credentials without changing its ID.
+  // Ignore results for the previous entry, a different choice or a closed dialog.
+  const connected = useEffectEvent((id: string) => onConnected?.(id))
+  const choosing = !!onConnected && category === 'providers' && !editing
+  const valid = checking === 'status' || choosing && (checking === 'codex' || checking && providers?.includes(checking))
+  useLayoutEffect(() => {
+    if (!checking) return
+    if (!valid) return setChecking(undefined)
+    let active = true
+    const choice = checking
+    async function verify() {
+      const cli = await window.graphit.codexStatus().catch(() => null)
+      if (!active) return
+      setStatus(cli)
+      if (!cli?.installed || choice === 'status') return
+      if (choice === 'codex') {
+        if (cli.signedIn) connected('codex')
+        return
+      }
+      const { models } = await window.graphit.listModels(undefined, choice.id)
+      if (!models.length) throw new Error('This provider returned no models.')
+      if (active) connected(choice.id)
+    }
+    verify().catch(e => { if (active) setError(message(e)) })
+      .finally(() => { if (active) setChecking(undefined) })
+    return () => { active = false }
+  }, [checking, valid])
 
   useLayoutEffect(() => {
     if (current && !providers?.some(provider => provider.id === current.id)) edit()
@@ -190,14 +226,30 @@ export function ProviderSettings({ close, project, projects, autoCompleteDays, s
               <button className="run" form="provider-form" disabled={busy}>Save</button>
             </footer>
           </> : <div className="providers-list">
-            <h3 id="providers-title">Providers</h3>
-            <CliStatus status={status} />
+            <h3 id="providers-title">{onConnected ? 'Connect Codex or a provider' : 'Providers'}</h3>
+            <div className="provider-row">
+              <CliStatus status={status} />
+              {onConnected && status !== undefined && (
+                <button className="provider-use" disabled={typeof checking === 'string'}
+                  onClick={() => setChecking(status?.signedIn ? 'codex' : 'status')}>
+                  {typeof checking === 'string' ? 'Checking…' : status?.signedIn ? 'Use Codex' : 'Check again'}
+                </button>
+              )}
+            </div>
+            {onConnected && status !== undefined && <CliGuide status={status} />}
             <h4>OpenAI-compatible providers</h4>
             {error && <div role="alert">{error}</div>}
             {providers?.map(provider => (
-              <button key={provider.id} aria-label={'Edit ' + provider.name} onClick={() => edit(provider)}>
-                <span>{provider.name}</span><Pencil />
-              </button>
+              <div key={provider.id} className="provider-row">
+                <button aria-label={'Edit ' + provider.name} onClick={() => edit(provider)}>
+                  <span>{provider.name}</span><Pencil />
+                </button>
+                {onConnected && <button className="provider-use" aria-label={'Use ' + provider.name}
+                  disabled={!status?.installed || checking === provider}
+                  onClick={() => { setError(''); setChecking(provider) }}>
+                  {checking === provider ? 'Checking…' : 'Use'}
+                </button>}
+              </div>
             ))}
             <button className="provider-add" disabled={!providers} onClick={() => edit('new')}><Plus />Add provider</button>
           </div>}

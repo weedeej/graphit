@@ -15,10 +15,11 @@ import { cardActivity } from './card-activity'
 import { CodexPromptForm, promptInput } from './codex-dialog'
 import { editGraph, RequiredProducerError } from './graph-edits'
 import { CanvasModelSettingsButton } from './model-settings'
-import { Sidebar, Tabs, useChats } from './navigation'
+import { Sidebar, Tabs, useChats, useSettings } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
 import { canResume, retryAfterModelChange, runOrder, startNodeId } from './plan'
 import { SelectionSteering } from './selection-steering'
+import { useSetupTour } from './setup-tour'
 import {
   canvasName, hasPending, projectName, type Graph, type Progress, type Project, type RunMode, type Step,
 } from './shared'
@@ -437,7 +438,10 @@ function App({ initial }: { initial: DesktopSession }) {
     workspace.close(id)
     afterNavigation.current = focusCurrentCanvas
   }
-  const navigation = { workspace, visible, activate, choose, toggle, chats }
+  const setup = useSetupTour(!projects.length && !documents.length)
+  const { openSettings, dialog } = useSettings(workspace, setup?.onConnected)
+  const tour = dialog || workspace.choosing ? undefined : setup
+  const navigation = { workspace, visible, activate, choose, toggle, chats, openSettings, tour }
 
   const workbench = (
     <main className="workbench" onKeyDown={event => {
@@ -461,10 +465,13 @@ function App({ initial }: { initial: DesktopSession }) {
         ) : (
           <div className="no-tabs">
             <img src="./icon.svg" height="48" width="48" alt="Graphit" />
-            <button onClick={() => choose()} disabled={workspace.choosing}><FolderPlus /> New Project</button>
+            <button ref={visible ? undefined : tour?.folder} aria-haspopup="dialog" onClick={() => choose()} disabled={workspace.choosing}>
+              <FolderPlus /> New Project
+            </button>
           </div>
         )}
       </div>
+      {dialog}
       {error && (
         <div className="alert" role="alert">
           <CircleAlert />{error}<button title="Dismiss" aria-label="Dismiss" onClick={() => warn('')}><X /></button>

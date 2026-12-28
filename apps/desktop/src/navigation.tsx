@@ -24,6 +24,7 @@ import { ProviderSettings } from './provider-settings'
 import { ResultOutput } from './result-actions'
 import { BranchResultButton } from './result-branch'
 import { useChatSteeringTarget } from './selection-steering'
+import type { useSetupTour } from './setup-tour'
 import { canvasName, hasPending, projectName, type ChatSessionEvent, type ModelSettings, type Project } from './shared'
 import { sidebarProgress } from './sidebar-progress'
 import { UsageButton } from './usage-inspector'
@@ -40,6 +41,8 @@ function CanvasIcon({ doc, waiting, completed }: { doc: Document; waiting: boole
 type NavigationProps = {
   workspace: Workspace
   visible: boolean
+  openSettings: () => void
+  tour: ReturnType<typeof useSetupTour>
   toggle: () => void
   activate: (id: string) => void
   choose: (projectId?: string) => void
@@ -53,13 +56,15 @@ function SidebarToggle({ visible, toggle, waiting }: Pick<NavigationProps, 'visi
   </button>
 }
 
-function useSettings({ activeId, documents, projects, autoCompleteDays, setAutoCompleteDays,
-  setModelPreference, forgetProviderPreferences }: Workspace) {
+export function useSettings({ activeId, documents, projects, autoCompleteDays, setAutoCompleteDays,
+  setModelPreference, forgetProviderPreferences }: Workspace, onConnected?: (connection: string) => void) {
   const [target, setTarget] = useState<{ projectId?: string }>()
   function openSettings() {
     setTarget({ projectId: documents.find(doc => doc.id === activeId)?.projectId })
   }
-  const dialog = target && <ProviderSettings close={() => setTarget(undefined)}
+  const close = () => setTarget(undefined)
+  const dialog = target && <ProviderSettings close={close}
+    onConnected={onConnected && (connection => { onConnected(connection); close() })}
     projects={projects} project={projects.find(project => project.id === target.projectId)}
     setModelPreference={setModelPreference} forgetProviderPreferences={forgetProviderPreferences}
     autoCompleteDays={autoCompleteDays} setAutoCompleteDays={setAutoCompleteDays} />
@@ -474,13 +479,12 @@ function useChatShortcuts({ list, expandedId }: SidebarProps['chats'], visible: 
   return { projects, entries, list: list.filter(chat => shown.has(chat)), setFocusedId }
 }
 
-export function Sidebar({ workspace, visible, toggle, activate, choose, chats, hideOverlay }: SidebarProps) {
+export function Sidebar({ workspace, visible, toggle, activate, choose, chats, hideOverlay, openSettings, tour }: SidebarProps) {
   const { documents, projects, activeId, choosing, prompts } = workspace
   const [collapsed, setCollapsed] = useState(new Set<string>())
   const [showCompleted, setShowCompleted] = useState(false)
   const completed = documents.filter(doc => doc.completed)
   const { trigger, menu } = useCanvasMenu(workspace)
-  const { openSettings, dialog } = useSettings(workspace)
   const [now, setNow] = useState(() => new Date())
   const chatEntry = useRef<HTMLButtonElement>(null)
   const shortcuts = useChatShortcuts(chats, visible)
@@ -548,7 +552,8 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
           <div className="spacer" />
           <SidebarToggle visible toggle={toggle} />
         </div>
-        <button className="new-project" onClick={() => choose()} disabled={choosing}>
+        <button ref={visible ? tour?.folder : undefined} className="new-project" aria-haspopup="dialog"
+          onClick={() => choose()} disabled={choosing}>
           <FolderPlus /> New Project
         </button>
         <div className="project-list" role="region" aria-label="Projects and Completed" tabIndex={0} ref={shortcuts.projects}>
@@ -629,12 +634,11 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
               })}
             </div>
           )}
-          <button className="sidebar-settings" aria-haspopup="dialog" onClick={openSettings}>
+          <button ref={visible ? tour?.settings : undefined} className="sidebar-settings" aria-haspopup="dialog" onClick={openSettings}>
             <Settings /> Settings
           </button>
         </footer>
       </nav>
-      {dialog}
       {chats.list.map(chat => <QuickChat key={chat.id} chat={chat} setNeedsInput={chats.setNeedsInput}
         visible={visible && chat.id === chats.expandedId}
         minimize={() => {
@@ -652,8 +656,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
 
 type TabsProps = Omit<SidebarProps, 'hideOverlay'> & { closeTab: (id: string) => void }
 
-export function Tabs({ workspace, visible, toggle, activate, choose, chats, closeTab }: TabsProps) {
-  const { openSettings, dialog } = useSettings(workspace)
+export function Tabs({ workspace, visible, toggle, activate, choose, chats, closeTab, openSettings, tour }: TabsProps) {
   const { trigger, menu } = useCanvasMenu(workspace)
   const { tabs, documents, activeId, choosing, close } = workspace
   const current = documents.find(doc => doc.id === activeId)
@@ -714,11 +717,10 @@ export function Tabs({ workspace, visible, toggle, activate, choose, chats, clos
         </button>
       )}
       <div className="spacer" />
-      {!visible && <button title="Settings" aria-label="Settings" aria-haspopup="dialog" onClick={openSettings}>
+      {!visible && <button ref={tour?.settings} title="Settings" aria-label="Settings" aria-haspopup="dialog" onClick={openSettings}>
         <Settings />
       </button>}
       {menu}
-      {dialog}
     </div>
   )
 }

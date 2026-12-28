@@ -319,12 +319,13 @@ export function createExternalMcpServer(
     async ({ id }) => ({ providers: await application.deleteProvider(id) }))
 
   tool('graphit_list_models', 'read',
-    'List project models and defaults. Omit provider for Codex or pass a saved or named Codex provider ID. Standard speed uses serviceTier "default" on Codex or where tiers are listed.',
-    { projectId: id, provider: setting },
+    'List models and defaults. For a saved provider, pass its ID from graphit_list_providers with or without projectId. ' +
+    'For Codex, supply projectId and optionally a named Codex provider. Standard speed uses serviceTier "default" on Codex or where tiers are listed.',
+    { projectId: id.optional(), provider: setting },
     async ({ projectId, provider }, includeProject) => {
-      select(projectId, includeProject)
+      if (projectId !== undefined) select(projectId, includeProject)
       const catalog = await application.listModels(projectId, provider)
-      if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
+      if (!allowed('graphit_list_models', projectId)) throw new ExternalTargetError(targetUnavailable)
       return catalog
     })
 

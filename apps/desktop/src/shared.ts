@@ -339,7 +339,7 @@ export interface Graphit {
   run(graph: Graph, canvasId: string, mode: RunMode, base?: CanvasBase): Promise<RunState | void>
   stop(canvasId: string): Promise<void>
   codexStatus(): Promise<CodexStatus>
-  listModels(projectId: string, provider?: string): Promise<ModelCatalog>
+  listModels(projectId: string | undefined, provider?: string): Promise<ModelCatalog>
   listProviders(): Promise<Provider[]>
   saveProvider(input: ProviderInput): Promise<Provider[]>
   deleteProvider(id: string): Promise<Provider[]>

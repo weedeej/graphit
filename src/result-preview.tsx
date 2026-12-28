@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { Crosshair, Eye, Minus, MousePointer2, Plus, SquareDashed, Trash2, X } from 'lucide-react'
 import type { BrowserPreview } from './browser-preview'
 import { PreviewSurface, type PreviewMark } from './preview-surface'
-import type { PreviewNote, PreviewTarget, ResultNote } from './result-evidence'
+import { previewSnapshot, type PreviewNote, type PreviewTarget, type ResultNote } from './result-evidence'
 import { useSelectionSteering } from './selection-steering'
 import { message } from './workspace'
 import './result-preview.css'
@@ -18,16 +18,8 @@ type Props = {
   close: () => void
 }
 
-async function snapshotOf(source: string, content: BrowserPreview) {
-  // Hash the snapshot sent to the surface, never a second read of a mutable file.
-  const bytes = new TextEncoder().encode(content.kind === 'html' ? content.html : content.url)
-  const digest = await crypto.subtle.digest('SHA-256', bytes)
-  const revision = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
-  return { content, preview: { source, revision } }
-}
-
 export function useBrowserPreview(projectId: string, { source, html }: PreviewChoice) {
-  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof snapshotOf>>>()
+  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof previewSnapshot<BrowserPreview>>>>()
   const [loadError, setLoadError] = useState('')
 
   useEffect(() => {
@@ -44,7 +36,7 @@ export function useBrowserPreview(projectId: string, { source, html }: PreviewCh
         const url = URL.parse(opened.url)
         if (url?.protocol !== 'graphit-preview:' || !url.host) throw new Error('Could not display this preview.')
       }
-      const result = await snapshotOf(source, opened)
+      const result = await previewSnapshot(source, opened)
       if (active) setSnapshot(result)
     }
     setSnapshot(undefined)

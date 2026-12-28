@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { extname, sep } from 'node:path'
-import { openResultPreview, readPreviewAsset, type PreviewContent } from './result-source'
+import { inlinePreview, openResultPreview, readPreviewAsset, type PreviewContent } from './result-source'
 
 export type BrowserPreview = PreviewContent & { url: string }
 export const previewScheme = 'graphit-preview'
@@ -47,8 +47,8 @@ export class BrowserPreviews {
       if (pages !== this.pages) throw new Error()
       return register({ mode, html, path: '/' + path.split(sep).map(encodeURIComponent).join('/'), file: { folder, path } })
     })
-    if (typeof html !== 'string' || !html.trim()) throw new Error('Could not load this preview.')
-    return { kind: 'html', html, url: register({ mode, html, path: '/index.html' }) } as const
+    const content = inlinePreview(html)
+    return { ...content, url: register({ mode, html: content.html, path: '/index.html' }) }
   }
 
   close(url: unknown) {

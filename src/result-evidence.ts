@@ -1,3 +1,5 @@
+import type { PreviewContent } from './result-source'
+
 // Plain offsets refer to the original string. Rendered selections can include
 // visible line breaks that don't count towards the end offset in the DOM.
 export type PassageNote = { quote: string; start: number; end?: number; plain: boolean; note: string }
@@ -13,6 +15,14 @@ export type PreviewTarget = { rect: PreviewRect; viewport: PreviewSize; scroll?:
 export type PreviewNote = { preview: { source: string; revision: string }; target: PreviewTarget; note: string }
 export type ResultNote = PassageNote | PreviewNote
 export type ResultEvidence = { source: string; quote: string; note?: string; failed?: boolean }
+
+export async function previewSnapshot<T extends PreviewContent>(source: string, content: T) {
+  // Hash the snapshot sent to the surface, never a second read of a mutable file.
+  const bytes = new TextEncoder().encode(content.kind === 'html' ? content.html : content.url)
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  const revision = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+  return { content, preview: { source, revision } }
+}
 
 function fields(value: unknown, keys: string[]): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype &&

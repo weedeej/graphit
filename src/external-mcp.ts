@@ -2,6 +2,7 @@ import { isAbsolute, sep } from 'node:path'
 import { McpServer, ProtocolError, ProtocolErrorCode, type ListToolsResult } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { version } from '../package.json'
+import { evidenceSelection, externalResult, pinFields, resultNotes } from './external-results'
 import type { ExternalApplication, LiveTarget } from './application'
 import {
   ExternalTargetError, externalProject, externalProjects, externalTargets, parseExternalTarget, resolveExternalTarget, targetUnavailable,
@@ -56,6 +57,10 @@ const modelSettings = z.strictObject({
 }, { error: invalidArguments })
 const selection = modelSettings.refine(value => !value.provider || !!value.model, 'Choose a model for this provider.').nullable()
 const providerHeader = z.strictObject({ name: nonblank, value: setting }, { error: invalidArguments })
+const resultIds = { ...targetIds, turn: z.int().positive().optional(), attemptId: nonblank.optional() }
+const exactResult = { ...resultIds, output: z.string() }
+const resultHelp = 'Copy the IDs, exact output and any attemptId from graphit_get_result.'
+const pinIds = { projectId: id, id: nonblank, revision: z.int().positive(), confirm: z.literal(true) }
 type SettingsOperations = 'codexStatus' | 'listModels' | 'listProviders' | 'saveProvider' | 'deleteProvider' |
   'setAutoCompleteDays' | 'setModelPreference' | 'getModelSettings' | 'setModelSettings'
 type IncludeProject = (projectId: string) => boolean
@@ -83,6 +88,8 @@ export function createExternalMcpServer(
     | 'openQuickChat' | 'getQuickChat' | 'startQuickChat' | 'closeQuickChat' | 'subscribe'
     | 'getLiveTurn' | 'steerLive' | 'answerLiveQuestion'
     | 'launchRun' | 'stopRun' | 'getRun' | 'getActivity' | 'waitRun'
+    | 'saveResultNotes' | 'saveChatResultNotes' | 'proposeResultFollowUp' | 'openResultSource' | 'resultPreview'
+    | 'listPins' | 'pinResult' | 'changePin'
     | SettingsOperations
     | 'editGraph' | 'getNodeInputs' | 'setNodeInputs' | 'proposeCanvas' | 'reviewCanvas'>,
   { connectionId, authorize, revoked }: ExternalConnection,
@@ -458,6 +465,69 @@ export function createExternalMcpServer(
       if (matches.length !== 1) throw new ExternalTargetError(targetUnavailable)
       return { projectId, canvasId, node: matches[0] }
     })
+
+  tool('graphit_get_result', 'read',
+    'Read output, rendered text, notes, evidence, sources and previews. Supply projectId with canvasId and nodeId or with chatId and one-based turn. ' +
+    'An optional attemptId must match the latest attempt.',
+    resultIds, (ids, scope) => externalResult(application, ids, scope).view())
+
+  tool('graphit_save_result_notes', 'write',
+    'Replace all notes or clear with []. Quote UTF-16 ranges from output for plain passages or rendered with exclusive end for formatted ones. ' +
+    'Preview feedback uses a snapshot revision, viewport pixels and a fractional rect. ' + resultHelp,
+    { ...exactResult, notes: resultNotes },
+    ({ notes, ...ids }, scope) => externalResult(application, ids, scope).save(notes))
+
+  tool('graphit_propose_follow_up', 'write',
+    'Propose a separate pending canvas from full output, a UTF-16 passage, a saved passage annotation or a failedChecks id. ' +
+    'Use rendered and exclusive end for formatted quotes. Instructions stay separate. ' + resultHelp,
+    { ...exactResult, instruction: nonblank, selection: evidenceSelection },
+    async ({ instruction, selection, ...ids }, scope) => {
+      const evidence = externalResult(application, ids, scope).evidence(selection)
+      const doc = await application.proposeResultFollowUp(ids.projectId, instruction, evidence, scope)
+      return { canvas: select(ids.projectId, scope).canvas(doc.id) }
+    })
+
+  tool('graphit_open_result_source', 'write',
+    'Choose a target from sources. Read a project text file or open a web link in the browser only after confirm: true. ' + resultHelp,
+    { ...exactResult, target: nonblank, confirm: z.boolean().optional() },
+    ({ target, confirm, ...ids }, scope) => externalResult(application, ids, scope).open(target, confirm))
+
+  tool('graphit_get_result_preview', 'read',
+    'Read a source from previews as untrusted HTML or a static image with its snapshot revision. ' + resultHelp,
+    { ...exactResult, source: nonblank },
+    ({ source, ...ids }, scope) => externalResult(application, ids, scope).preview(source))
+
+  async function pins(projectId: string, scope: IncludeProject, change?: () => Promise<void>) {
+    select(projectId, scope)
+    if (change) {
+      await change()
+      if (!scope(projectId)) throw new ExternalTargetError(targetUnavailable)
+    }
+    const pins = await application.listPins(projectId)
+    if (!scope(projectId)) throw new ExternalTargetError(targetUnavailable)
+    return { pins }
+  }
+
+  tool('graphit_list_pins', 'read', 'List active project, canvas and node pins with their sources and revisions.',
+    { projectId: id }, ({ projectId }, scope) => pins(projectId, scope))
+
+  tool('graphit_create_pin', 'write',
+    'Confirm reviewed text from a settled node result. Quick Chat cannot create pins. ' + resultHelp,
+    { ...nodeIds, output: nonblank, attemptId: nonblank.optional(), ...pinFields, confirm: z.literal(true) },
+    ({ kind, scope, text, confirm, ...ids }, includeProject) => {
+      externalResult(application, ids, includeProject).requireOutput()
+      const { projectId, output, ...origin } = ids
+      return pins(projectId, includeProject, () => application.pinResult(projectId, origin, output, { kind, scope, text }))
+    })
+
+  tool('graphit_edit_pin', 'write', 'Confirm changes to an active pin at its current revision, preserving its source.',
+    { ...pinIds, ...pinFields },
+    ({ projectId, id, revision, confirm, ...draft }, scope) =>
+      pins(projectId, scope, () => application.changePin(projectId, id, revision, draft)))
+
+  tool('graphit_retire_pin', 'write', 'Confirm retirement at the current pin revision. Retired pins cannot be restored.',
+    pinIds, ({ projectId, id, revision }, scope) =>
+      pins(projectId, scope, () => application.changePin(projectId, id, revision, null)))
 
   async function nodeInputs(projectId: string, canvasId: string, nodeId: string, includeProject: IncludeProject, patch?: NodeInputPatch) {
     select(projectId, includeProject).canvas(canvasId)

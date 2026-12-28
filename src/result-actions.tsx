@@ -7,6 +7,7 @@ import { ResultPreview, type PreviewChoice } from './result-preview'
 import type { ResultSource } from './result-source'
 import { ResultThumbnail } from './result-thumbnail'
 import { selectionSensitivity, useSelectionSteering } from './selection-steering'
+import { sourceTargets } from './source-targets'
 import { message } from './workspace'
 import './result-actions.css'
 
@@ -88,7 +89,10 @@ export function EvidenceQuote({ evidence }: { evidence: ResultEvidence }) {
   )
 }
 
-type Draft = { evidence: ResultEvidence; value: string } | { passage: Passage; value: string; index?: number }
+type Draft =
+  | { evidence: ResultEvidence; value: string }
+  | { passage: Passage; value: string; index?: never }
+  | { passage: PassageNote; value: string; index: number }
 // Retain drafts when switching inspectors without persisting them to the graph.
 const drafts = new WeakMap<object, Draft>()
 
@@ -119,6 +123,14 @@ function useResultEditor({ projectId, draftKey }: ResultProps, notes: ResultNote
   function submit() {
     if (!draft?.value.trim()) return
     if ('evidence' in draft) return save(() => window.graphit.proposeFollowUp(projectId, draft.value, draft.evidence))
+    if (draft.index !== undefined) {
+      const current = notes[draft.index]
+      const { passage } = draft
+      if (!current || !('quote' in current) || current.quote !== passage.quote || current.note !== passage.note ||
+          current.plain !== passage.plain || current.start !== passage.start || current.end !== passage.end) {
+        return setError('This annotation has changed. Select the passage again.')
+      }
+    }
     const note = { ...draft.passage, note: draft.value }
     return save(() => saveNotes!(draft.index === undefined ? [...notes, note] : notes.with(draft.index, note)))
   }
@@ -160,7 +172,7 @@ export function FailedCheckAction(props: ResultProps) {
   )
 }
 
-function sourceTargets(text: string, selected?: Passage) {
+function selectedSources(text: string, selected?: Passage) {
   let input = (selected?.quote ?? text).trim()
   const targets = new Set<string>()
   if (selected && !selected.plain) {
@@ -177,18 +189,8 @@ function sourceTargets(text: string, selected?: Passage) {
     }
     if (links.length) input = fragment.textContent!.trim()
   }
-  // A selected local path may itself contain spaces, even without quotes.
-  const file = /(?:\.[\p{L}][\w-]*|[\\/][\w.-]+)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/iu
-  if (!targets.size && file.test(input) && /^(?:[a-z]:)?[^\s"'()\x60]*[\\/][^<>\n"'()\x60]*$/i.test(input) &&
-      !/\.\w+(?::\d+)?\s/.test(input) && !input.includes('://')) return [input]
-  // Consume each Markdown link in one token so its label is skipped in plain text too.
-  const tokens = /\[[^[\]\n]*\]\(\s*(?:<([^>\n]+)>|((?:[^\s()]|\([^\s()]*\))+))|\x60([^\x60\n]+)\x60|"([^"\n]+)"|'([^'\n]+)'|https?:\/\/[^\s<>"'\x60]+|[^\s\x60[\]()<>,"']+/gi
-  for (const [token, path, destination, code, double, single] of input.matchAll(tokens)) {
-    const target = path ?? destination ?? code ?? double ?? single ?? token.replace(/[.;:!?*)]+$/, '')
-    if (path || destination || /^https?:\/\//i.test(target) || file.test(target)) targets.add(target)
-  }
-  if (selected && !targets.size && !input.includes('\n')) return [input]
-  return [...targets]
+  const choices = sourceTargets(input, targets)
+  return selected && !choices.length && !input.includes('\n') ? [input] : choices
 }
 
 function SourcePreview({ projectId, file, close }: { projectId: string; file: ResultSource; close: () => void }) {
@@ -308,7 +310,7 @@ function ResultBody(props: OutputProps) {
     setError('')
     const selected = selectedPassage(output.current!, plain)
     const whole = selected?.start === 0 && (selected.end ?? selected.quote.length) === output.current!.textContent.length
-    const choices = sourceTargets(text, whole ? undefined : selected)
+    const choices = selectedSources(text, whole ? undefined : selected)
     if (!choices.length) setError('Select a file path or URL in the output.')
     // Always show the destination before opening a browser, even for a single link.
     if (choices.length === 1 && !/^https?:\/\//i.test(choices[0])) return open(choices[0])

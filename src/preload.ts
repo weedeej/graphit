@@ -38,9 +38,19 @@ const graphit: Graphit = {
   adoptExperiments: (id, request) => invoke('adopt-experiments', id, request),
   projectRules: projectId => invoke('project-rules', projectId),
   listPins: projectId => invoke('list-pins', projectId),
+  onPinsChanged(callback) {
+    const receive = (_event: IpcRendererEvent, ...args: Parameters<typeof callback>) => callback(...args)
+    ipcRenderer.on('pins-changed', receive)
+    return () => ipcRenderer.removeListener('pins-changed', receive)
+  },
   pinResult: (...args) => invoke('pin-result', ...args),
   changePin: (...args) => invoke('change-pin', ...args),
   saveResultNotes: (...args) => invoke('save-result-notes', ...args),
+  onResultNotesChanged(callback) {
+    const receive = (_event: IpcRendererEvent, ...args: Parameters<typeof callback>) => callback(...args)
+    ipcRenderer.on('result-notes-changed', receive)
+    return () => ipcRenderer.removeListener('result-notes-changed', receive)
+  },
   proposeFollowUp: (...args) => invoke('propose-follow-up', ...args),
   openResultSource: (...args) => invoke('open-result-source', ...args),
   openResultPreview: (...args) => invoke('open-result-preview', ...args),

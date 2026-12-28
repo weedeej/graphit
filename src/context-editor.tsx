@@ -5,8 +5,7 @@ import { InspectorPopover } from './inspector-popover'
 import { mentionOptions, type MentionSource } from './mention-picker'
 import { activeMentions, compactContext, sameRef, type ContextLinks, type ContextRef } from './node-context'
 import { outputChoices, pinChoices } from './node-inputs'
-import { sourceName } from './pin-editor'
-import type { ProjectPin } from './project-pins'
+import { sourceName, useProjectPins } from './pin-editor'
 import type { CanvasDoc, Step } from './shared'
 import { message } from './workspace'
 import './context-editor.css'
@@ -77,13 +76,11 @@ type ContextProps = {
 
 function ContextFields({ source, node, doc, draft, value, disabled, onChange }: ContextProps) {
   const { projectId, workspace: { documents } } = source
-  const [pins, setPins] = useState<ProjectPin[]>()
+  const { pins, error: pinError } = useProjectPins(projectId)
   const [rules, setRules] = useState<{ path: string; text: string }[]>()
-  const [pinError, setPinError] = useState('')
   const [ruleError, setRuleError] = useState('')
   const [query, setQuery] = useState<string>()
   useEffect(() => {
-    window.graphit.listPins(projectId).then(setPins).catch(e => setPinError(message(e)))
     window.graphit.projectRules(projectId).then(setRules).catch(e => setRuleError(message(e)))
   }, [projectId])
 

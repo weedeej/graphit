@@ -20,7 +20,7 @@ import { BranchResultButton } from './result-branch'
 import type { ResultNote } from './result-evidence'
 import type { Activity, Progress, Step } from './shared'
 import { UsageButton } from './usage-inspector'
-import type { Document, NodeProgress, Workspace } from './workspace'
+import { withResultNotes, type Document, type NodeProgress, type Workspace } from './workspace'
 import './node-inspector.css'
 
 function Close({ onClick }: { onClick: () => void }) {
@@ -114,8 +114,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
   const isStart = node.id === startNodeId(doc.graph)
   const name = node.title.trim() || (isStart ? 'Start Node' : 'Untitled node')
   const origin = source.canvasName(doc, source.workspace.documents) + ' · ' + name
-  const latestAttempt = (canvas: Document) => canvas.usageAttempts?.findLast(attempt => attempt.nodeId === node.id)?.attemptId
-  const attemptId = latestAttempt(doc)
+  const attemptId = doc.usageAttempts?.findLast(attempt => attempt.nodeId === node.id)?.attemptId
   const resultOrigin = { canvasId: doc.id, nodeId: node.id, attemptId }
   const steerInput = useRef<HTMLTextAreaElement>(null)
   const submitted = useRef<{ button: HTMLButtonElement; attemptId?: string }>(null)
@@ -133,18 +132,9 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
 
   async function saveNotes(notes: ResultNote[]) {
     if (!event?.output) return
-    await window.graphit.saveResultNotes(doc.id, node.id, event.output, notes, attemptId)
-    source.workspace.update(doc.id, current => {
-      // A retry may have replaced this result while the write was in flight.
-      const index = current.progress.findIndex(result => result.nodeId === node.id)
-      const result = current.progress[index]
-      if (!result || latestAttempt(current) !== attemptId || result.output !== event.output ||
-        result.status !== event.status || (!attemptId && result !== event)) return current
-      const updated = { ...result }
-      if (notes.length) updated.resultNotes = notes
-      else delete updated.resultNotes
-      return { ...current, progress: current.progress.with(index, updated) }
-    })
+    const { output } = event
+    await window.graphit.saveResultNotes(doc.id, node.id, output, notes, attemptId)
+    source.workspace.update(doc.id, current => withResultNotes(current, resultOrigin, output, notes, event))
   }
 
   const options = { source, readOnly: locked, excludeNodeId: node.id }
@@ -263,7 +253,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
             <div className="output composer-error" role="alert">{event.composer.error}{'\n'}{event.composer.text}</div>
           )}
           {event.output && (event.status === 'running' ? <div className="output">{event.output}</div> : (
-            <ResultOutput key={attemptId ?? event.output} draftKey={event} projectId={doc.projectId} source={origin}
+            <ResultOutput key={attemptId ?? event.output} draftKey={event.resultDraftKey ?? event} projectId={doc.projectId} source={origin}
               extraAction={result => <>
                 <PinResultButton {...result} origin={resultOrigin} />
                 <BranchResultButton origin={resultOrigin} output={result.text} disabled={result.disabled} />

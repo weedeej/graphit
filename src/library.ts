@@ -575,8 +575,8 @@ export class LibraryStore {
     return this.addProposal(resultProposal(this.project(projectId).id, instruction, evidence))
   }
 
-  async proposeFollowUpWithSelection(projectId: string, instruction: unknown, evidence: unknown) {
-    return this.proposeWithSelection(resultProposal(this.project(projectId).id, instruction, evidence))
+  async proposeFollowUpWithSelection(projectId: string, instruction: unknown, evidence: unknown, includeProject?: ProjectAccess) {
+    return this.proposeWithSelection(resultProposal(this.project(projectId).id, instruction, evidence), includeProject)
   }
 
   private proposeWithSelection(canvas: CanvasDoc, includeProject?: ProjectAccess) {

@@ -33,8 +33,8 @@ import { projectRules } from './project-rules'
 import { decisionKind, PromptRegistry, sameTarget } from './prompt-registry'
 import { boundProvider, ProviderStore } from './providers'
 import { checkChatSelections } from './quick-chat'
-import { validResultNotes } from './result-evidence'
-import { openResultSource } from './result-source'
+import { previewSnapshot, validResultNotes, type ResultEvidence } from './result-evidence'
+import { inlinePreview, openResultPreview, openResultSource } from './result-source'
 import { RunFollow } from './run-follow'
 import type { RunState } from './run-state'
 import { activityView } from './run-view'
@@ -52,6 +52,8 @@ export type ApplicationEvent =
   | ['canvas-renamed', ...EventArgs<'onCanvasRenamed'>]
   | ['canvas-completion', ...EventArgs<'onCanvasCompletion'>]
   | ['settings-changed', ...EventArgs<'onSettingsChanged'>]
+  | ['pins-changed', ...EventArgs<'onPinsChanged'>]
+  | ['result-notes-changed', ...EventArgs<'onResultNotesChanged'>]
   | ['prompt', ...EventArgs<'onPrompt'>]
   | ['steer-ready', ...EventArgs<'onSteerReady'>]
   | ['usage', ...EventArgs<'onUsage'>]
@@ -114,6 +116,8 @@ export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanva
   openProject(folder: string, includeProject?: ProjectAccess): Promise<{ project: Project; canvas: CanvasDoc }>
   newCanvas(projectId: string, modelSettings?: ModelSettings, includeProject?: ProjectAccess): Promise<CanvasDoc>
   proposeCanvas(projectId: string, input: unknown, includeProject?: ProjectAccess): Promise<CanvasDoc>
+  proposeResultFollowUp(projectId: string, instruction: string, evidence: ResultEvidence, includeProject: ProjectAccess): Promise<CanvasDoc>
+  resultPreview(projectId: string, source: string, html?: string): ReturnType<typeof previewSnapshot>
   editGraph(canvasId: string, edit: GraphEdit): Promise<{ nodeId?: string; groupId?: string }>
   getNodeInputs(canvasId: string, nodeId: string): Promise<ReturnType<typeof readNodeInputs>>
   setNodeInputs(canvasId: string, nodeId: string, patch: NodeInputPatch): Promise<ReturnType<typeof readNodeInputs>>
@@ -668,11 +672,15 @@ export function createApplication({
   function projectChat(projectId: string) {
     return [...chats.values()].find(chat => chat.transcript.projectId === projectId)
   }
+  function listPins(projectId: string) {
+    return store.project(projectId).pins?.filter(pin => !pin.retired) ?? []
+  }
   function updatePins(projectId: string, save: () => void) {
     const chat = projectChat(projectId)
     const before = chat && pinsFor(store.project(projectId))
     save()
     if (chat && !isDeepStrictEqual(before, pinsFor(store.project(projectId)))) chatChanged(chat)
+    desktopEvents.publish('pins-changed', projectId, listPins(projectId))
   }
   function chatChanged(chat: Chat) {
     chat.revision++
@@ -931,6 +939,40 @@ export function createApplication({
     })
   }
 
+  function proposeFollowUp(includeProject?: ProjectAccess) {
+    return command(async (projectId: string, instruction: string, evidence: ResultEvidence) => {
+      checkProjectId(projectId)
+      const canvas = await store.proposeFollowUpWithSelection(projectId, instruction, evidence, includeProject)
+      send('canvas-proposed', canvas)
+      return canvas
+    })
+  }
+
+  function noteCommands(changed?: Parameters<Graphit['onResultNotesChanged']>[0]):
+    Pick<UserOperations, 'saveResultNotes' | 'saveChatResultNotes'> {
+    return {
+      saveResultNotes: command((canvasId, nodeId, output, notes, attemptId) => {
+        store.saveResultNotes(canvasId, nodeId, output, notes, attemptId)
+        changed?.({ canvasId, nodeId, attemptId }, output, notes)
+      }),
+      saveChatResultNotes: command((chatId, index, output, notes) => {
+        checkChatId(chatId)
+        const chat = chats.get(chatId)
+        const turn = typeof index === 'number' && Number.isSafeInteger(index) && index >= 0
+          ? chat?.transcript.turns[index] : undefined
+        if (!chat || !turn || turn.status === 'waiting' || !turn.reply || turn.reply !== output) {
+          throw new Error('This result has changed. Select the passage again.')
+        }
+        if (!validResultNotes(notes, turn.reply)) throw new Error('Invalid result annotation.')
+        if (notes.length) turn.resultNotes = notes
+        else delete turn.resultNotes
+        chatChanged(chat)
+        const attemptId = turn.usageAttempts?.at(-1)?.attemptId
+        changed?.({ projectId: chat.transcript.projectId, chatId, turn: index + 1, attemptId }, output, notes)
+      }),
+    }
+  }
+
   function reviewCanvas(...[id, decision, nodeId]: Parameters<Graphit['reviewCanvas']>) {
     const canvas = store.canvas(id)
     if (runs.has(canvas.id)) throw new Error('Wait for this canvas to finish running before editing it.')
@@ -1062,17 +1104,13 @@ export function createApplication({
       checkProjectId(projectId)
       return projectRules(store.projectFolder(projectId), sourceRoot)
     }),
-    listPins: command(projectId => store.project(projectId).pins?.filter(pin => !pin.retired) ?? []),
+    listPins: command(listPins),
     pinResult: command((projectId, origin, output, draft) =>
       updatePins(projectId, () => pinResult(store, projectId, origin, output, draft))),
     changePin: command((projectId, id, revision, draft) =>
       updatePins(projectId, () => store.changePin(projectId, id, revision, draft))),
-    saveResultNotes: command((id, nodeId, output, notes, attemptId) =>
-      store.saveResultNotes(id, nodeId, output, notes, attemptId)),
-    proposeFollowUp: command(async (projectId, instruction, evidence) => {
-      checkProjectId(projectId)
-      send('canvas-proposed', await store.proposeFollowUpWithSelection(projectId, instruction, evidence))
-    }),
+    ...noteCommands(),
+    proposeFollowUp: async (...args) => { await proposeFollowUp()(...args) },
     openResultSource: command((projectId, target) => {
       checkProjectId(projectId)
       return openResultSource(store.projectFolder(projectId), target, openWeb)
@@ -1166,19 +1204,6 @@ export function createApplication({
       closeChat(id)
       notifyIdle()
     }),
-    saveChatResultNotes: command((id, index, output, notes) => {
-      checkChatId(id)
-      const chat = chats.get(id)
-      const turn = typeof index === 'number' && Number.isSafeInteger(index) && index >= 0
-        ? chat?.transcript.turns[index] : undefined
-      if (!chat || !turn || turn.status === 'waiting' || !turn.reply || turn.reply !== output) {
-        throw new Error('This result has changed. Select the passage again.')
-      }
-      if (!validResultNotes(notes, turn.reply)) throw new Error('Invalid result annotation.')
-      if (notes.length) turn.resultNotes = notes
-      else delete turn.resultNotes
-      chatChanged(chat)
-    }),
     steer: command((steerId, message, mentions) => sendSteer(steerId, message, mentions)),
     sendChat: command((...args) => startChat(desktopOrigin, ...args).reply),
   }
@@ -1198,6 +1223,7 @@ export function createApplication({
   const external: ExternalApplication = {
     ...shared,
     ...settingsCommands(settingsChanged),
+    ...noteCommands((...args) => desktopEvents.publish('result-notes-changed', ...args)),
     openQuickChat: command(projectId => {
       checkProjectId(projectId)
       const projects = store.data.projects.filter(project => project.id === projectId)
@@ -1236,6 +1262,13 @@ export function createApplication({
       return canvas
     },
     proposeCanvas: (id, input, includeProject) => proposeCanvas(includeProject)(id, input),
+    proposeResultFollowUp: (id, instruction, evidence, includeProject) => proposeFollowUp(includeProject)(id, instruction, evidence),
+    resultPreview: command(async (projectId, source, html) => {
+      checkProjectId(projectId)
+      const folder = store.projectFolder(projectId)
+      const content = html === undefined ? await openResultPreview(folder, source) : inlinePreview(html)
+      return previewSnapshot(source, content)
+    }),
     reviewCanvas: command((...args) => {
       const canvas = reviewCanvas(...args)
       desktopEvents.publish('canvas-edited', canvas, 'review')

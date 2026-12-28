@@ -6,6 +6,11 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node
 export type ResultSource = { path: string; text: string; line?: number }
 export type PreviewContent = { kind: 'html'; html: string; url?: string } | { kind: 'image'; url: string }
 
+export function inlinePreview(html: unknown) {
+  if (typeof html !== 'string' || !html.trim()) throw new Error('Could not load this preview.')
+  return { kind: 'html', html } as const
+}
+
 function projectPath(folder: string, reference: string) {
   // Markdown encodes spaces and Windows separators, and may prefix a drive with '/'.
   let file = decodeURIComponent(reference)

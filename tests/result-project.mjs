@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { _electron } from 'playwright-core'
 
@@ -48,8 +48,9 @@ export async function openResultProject(t, { output, activity = [], reply = 'Rea
   }))
   const env = { ...process.env, GRAPHIT_CODEX: process.execPath }
   delete env.ELECTRON_RUN_AS_NODE
+  const entry = env.GRAPHIT_TEST_DIST ? resolve(env.GRAPHIT_TEST_DIST, 'main.cjs') : '.'
   app = await _electron.launch({
-    cwd: fileURLToPath(new URL('..', import.meta.url)), args: ['.', '--user-data-dir=' + profile], env,
+    cwd: fileURLToPath(new URL('..', import.meta.url)), args: [entry, '--user-data-dir=' + profile], env,
   })
   assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile)
   const page = await app.firstWindow()

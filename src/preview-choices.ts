@@ -1,8 +1,8 @@
-import MarkdownIt from 'markdown-it'
+import type { Token } from 'markdown-it'
+import { parseReply } from './reply-markdown'
 import type { PreviewChoice } from './result-preview'
 import type { PreviewContent } from './result-source'
 
-const markdown = new MarkdownIt({ html: false })
 const documentStart = /^\s*(?:<!doctype\s+html\b|<html(?:\s|>))/i
 
 export async function loadThumbnail(projectId: string, { source, html }: PreviewChoice): Promise<PreviewContent> {
@@ -11,7 +11,7 @@ export async function loadThumbnail(projectId: string, { source, html }: Preview
 
 // Discover candidates from the reply only. The project file loader checks
 // containment before reading a chosen file.
-export function previewChoices(text: string): PreviewChoice[] {
+export function previewChoices(text: string, parsed?: Token[]): PreviewChoice[] {
   if (documentStart.test(text)) return [{ source: 'HTML 1', html: text }]
   if (!/\.(?:html?|png|jpe?g|webp)\b|\x60{3}|~{3}/i.test(text)) return []
   const choices: PreviewChoice[] = []
@@ -35,7 +35,7 @@ export function previewChoices(text: string): PreviewChoice[] {
     choices.push({ source })
   }
 
-  for (const token of markdown.parse(text, {})) {
+  for (const token of parsed ?? parseReply(text)) {
     if (token.type === 'fence' && token.content.trim() &&
       (/^html?(?:\s|$)/i.test(token.info.trim()) || (!token.info && documentStart.test(token.content)))) {
       choices.push({ source: 'HTML ' + ++block, html: token.content })

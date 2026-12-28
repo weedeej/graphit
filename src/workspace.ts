@@ -8,6 +8,7 @@ import { chooseCanvasModel, chooseModel, forgetProvider, withModelPreferences, w
 import {
   activityAfterEdit, afterAgentModelChange, checkpointInputs, interruptProgress, prepareRun, retainCheckpoints, settledActivity,
 } from './plan'
+import type { ResultNote } from './result-evidence'
 import {
   hasPending, interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, type CanvasDoc, type CanvasGroupState,
   type ChoicePin, type Graph, type ModelPreferenceScope, type ModelSettings, type Progress, type Project, type PromptRequest,
@@ -22,6 +23,7 @@ function pendingPrompt(request: PromptRequest): PendingPrompt {
 
 // Keep drafts with the attempt when switching nodes or tabs.
 export type NodeProgress = Progress & {
+  resultDraftKey?: object
   steerId?: string
   pendingSteerId?: string
   composer?: ComposerState
@@ -45,6 +47,21 @@ export type Document = Omit<CanvasDoc, 'progress' | 'groups'> & {
 
 function latestAttempt(attempts: CanvasDoc['usageAttempts'], nodeId: string) {
   return attempts?.findLast(attempt => attempt.nodeId === nodeId)
+}
+
+export function withResultNotes(doc: Document, { nodeId, attemptId }: { nodeId: string; attemptId?: string },
+  output: string, notes: ResultNote[], previous?: NodeProgress) {
+  // A retry can replace the result before an event or save acknowledgement arrives.
+  const index = doc.progress.findIndex(event => event.nodeId === nodeId)
+  const result = doc.progress[index]
+  const latest = latestAttempt(doc.usageAttempts, nodeId)
+  if (!result || result.status === 'running' || result.output !== output ||
+      latest?.status === 'running' || latest?.attemptId !== attemptId) return doc
+  if (previous && (result.status !== previous.status || (!attemptId && result !== previous))) return doc
+  const updated = { ...result, resultDraftKey: result.resultDraftKey ?? result }
+  if (notes.length) updated.resultNotes = notes
+  else delete updated.resultNotes
+  return { ...doc, progress: doc.progress.with(index, updated) }
 }
 
 // The worker can finish before it acknowledges a steer. Keep its pending
@@ -311,6 +328,10 @@ export function useWorkspace(initial: DesktopSession) {
       tabs: [...prev.tabs, canvas.id], activeId: prev.activeId || canvas.id,
     })
   }), [openCanvas])
+
+  useEffect(() => window.graphit.onResultNotesChanged?.((origin, output, notes) => {
+    if ('canvasId' in origin) update(origin.canvasId, doc => withResultNotes(doc, origin, output, notes))
+  }), [update])
 
   useEffect(() => window.graphit.onCanvasEdited?.((canvas, change) => {
     update(canvas.id, doc => {

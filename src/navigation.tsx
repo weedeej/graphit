@@ -227,6 +227,16 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
       change.target.chatId === id && change.target.projectId === project.id) setSettings(change.settings)
   }), [id, project.id])
 
+  useLayoutEffect(() => window.graphit.onResultNotesChanged?.((origin, output, notes) => {
+    if (!('chatId' in origin) || origin.chatId !== id || origin.projectId !== project.id) return
+    setTurns(prev => {
+      const index = origin.turn - 1
+      const turn = prev[index]
+      if (!turn || turn.usageAttempts?.at(-1)?.attemptId !== origin.attemptId || turn.reply !== output) return prev
+      return prev.with(index, { ...turn, resultNotes: notes })
+    })
+  }), [id, project.id])
+
   function changeSettings(next?: ModelSettings) {
     const choice = next ?? defaults
     setSettings(choice)

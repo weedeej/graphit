@@ -138,16 +138,35 @@ function capitalize(value: string) {
 type Management = { projectId: string; title: string; canvases: CanvasDoc[] }
 type Selection = { mode: 'edit' | 'retire'; pin: ProjectPin }
 
+export function useProjectPins(projectId: string) {
+  const [pins, setPins] = useState<ProjectPin[]>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    // A change can arrive before the initial list request returns.
+    let initial = true
+    const unsubscribe = window.graphit.onPinsChanged?.((id, next) => {
+      if (id !== projectId) return
+      initial = false
+      setPins(next)
+      setError('')
+    })
+    window.graphit.listPins(projectId).then(next => {
+      if (initial) setPins(next)
+    }).catch(e => { if (initial) setError(message(e)) })
+    return () => {
+      initial = false
+      unsubscribe?.()
+    }
+  }, [projectId])
+  return { pins, error }
+}
+
 function PinList({ projectId, title, canvases, select, close }: Management & {
   select: (selection: Selection) => void
   close: () => void
 }) {
-  const [pins, setPins] = useState<ProjectPin[]>()
-  const [error, setError] = useState('')
+  const { pins, error } = useProjectPins(projectId)
   const review = useSelectionSteering(projectId)
-  useEffect(() => {
-    window.graphit.listPins(projectId).then(setPins).catch(e => setError(message(e)))
-  }, [projectId])
 
   return (
     <PinDialog title={title} close={close}>

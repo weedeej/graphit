@@ -317,9 +317,11 @@ export interface Graphit {
   adoptExperiments(anchorId: string, request: import('./git-compare').Adoption): Promise<import('./git-compare').AdoptionReview>
   projectRules(projectId: string): Promise<{ path: string; text: string }[]>
   listPins(projectId: string): Promise<ProjectPin[]>
+  onPinsChanged(callback: (projectId: string, pins: ProjectPin[]) => void): () => void
   pinResult(projectId: string, origin: PinOrigin, output: string, draft: PinDraft): Promise<void>
   changePin(projectId: string, id: string, revision: number, draft: PinDraft | null): Promise<void>
   saveResultNotes(canvasId: string, nodeId: string, output: string, notes: ResultNote[], attemptId?: string): Promise<void>
+  onResultNotesChanged(callback: (origin: ResultOrigin, output: string, notes: ResultNote[]) => void): () => void
   proposeFollowUp(projectId: string, instruction: string, evidence: ResultEvidence): Promise<void>
   openResultSource(projectId: string, target: string): Promise<import('./result-source').ResultSource | null>
   openResultPreview(projectId: string, target: string): Promise<import('./result-source').PreviewContent>

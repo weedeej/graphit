@@ -243,6 +243,35 @@ The returned `canvas` contains newly assigned IDs. All nodes are pending. Inspec
 
 Call `graphit_review_canvas` with `projectId`, `canvasId` and `decision` set to `accept` or `reject`. Supply a saved `nodeId` to review that node, or omit it to decide all remaining pending nodes. A canvas decision preserves earlier decisions. To reconsider a rejection, accept that node individually. Review returns the updated `canvas` without starting a run.
 
+## Results, notes and follow-ups
+
+Call `graphit_get_result` with `projectId` and either `canvasId` and `nodeId` or `chatId` and a one-based `turn`. Supply `attemptId` to require a particular attempt. The result includes the IDs, `status`, `source` label, original `output`, formatted text in `rendered`, `notes`, `sources` and `previews`. Available evidence includes `checks`, `failedChecks`, `editedPaths`, `resultRevisions`, `additions` and any `resultEvidence` carried by the node.
+
+A node can have evidence with `status: null` and `output: ""` before a follow-up runs or after an instruction edit clears its result. You can still propose a follow-up on a listed failed check.
+
+For each call below, send the same IDs, exact `output` and the returned `attemptId` when present. A retry invalidates an earlier selection even when the output matches. Refresh the result before selecting again.
+
+| Tool | Additional arguments | Effect |
+| --- | --- | --- |
+| `graphit_open_result_source` | `target` from `sources` | Returns `source` with the project file's path, text and optional line. To open an HTTP(S) link on the desktop, confirm the destination with `confirm: true`. This returns `source: null`. |
+| `graphit_get_result_preview` | `source` from `previews` | Returns `preview` with source and revision, plus `content` with HTML or a static PNG, JPEG or WebP data URL. |
+| `graphit_save_result_notes` | `notes` | Replaces the list and returns the updated result. Include unchanged notes to keep them. Send `[]` to clear all. Closing Quick Chat discards its notes. |
+| `graphit_propose_follow_up` | `instruction`, `selection` | Creates a separate [pending canvas](#propose-and-review-a-canvas) with evidence separate from instructions. Returns `canvas` without starting a run. |
+
+A passage note has `{ quote, start, plain, note }`. Count UTF-16 offsets from zero in `output` for `plain: true`. For `plain: false`, use `rendered` and include the exclusive `end`. A preview note has `{ preview, target, note }`. Use the current preview revision and a target with `kind: "region"`, `rect` in viewport fractions and `viewport` in CSS pixels. HTML also supports `kind: "element"` with a `selector` and optional scroll coordinates. You can keep or remove existing feedback after the preview changes.
+
+For a follow-up, choose `{ kind: "output" }`, `{ kind: "passage", quote, start, plain, end? }`, or `{ kind: "annotation", annotation }` with an unchanged saved passage note. These choices require a settled reply. Use `{ kind: "check", id }` from `failedChecks` even while the reply is in progress.
+
+## Project pins
+
+Call `graphit_list_pins` with `projectId` to read active `pins` with their sources and revisions. Each change returns the updated active list. Confirm each change with `confirm: true` after reviewing it.
+
+- `graphit_create_pin` takes the exact [node result](#results-notes-and-follow-ups) IDs, output and recorded attempt ID, plus `kind`, `scope` and reviewed `text`. Quick Chat replies cannot create pins. Credentials and copied sensitive values are blocked.
+- `graphit_edit_pin` takes `projectId`, pin `id`, current `revision`, `kind`, `scope` and `text`. It preserves the source and advances the revision.
+- `graphit_retire_pin` takes `projectId`, pin `id` and current `revision`. Retirement removes the pin from future context and cannot be undone.
+
+Choose `objective`, `constraint`, `reference` or `decision` for `kind` and `project`, `canvas` or `node` for `scope`. Existing Quick Chat pins stay project-scoped.
+
 ## Troubleshooting
 
 - If the connection fails, check that the Graphit profile is running and copy the current URL again. Graphit saves the operating system's chosen port in `mcp-server.json` in that profile and reuses it when available. If the port is occupied, Graphit obtains a new one. Network changes can also change the address. For LAN clients, check firewall access from the local subnet.

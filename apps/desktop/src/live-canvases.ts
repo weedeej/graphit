@@ -37,8 +37,8 @@ const needFields = {
 
 const needs = {
   type: 'array',
-  description: 'Explain why each input is needed. Use direct parent IDs as producers. ' +
-    'Name the built artifact or running app capability in target.',
+  description: 'Optional inputs from directly connected parents. Use their local IDs in producerIds and explain why. ' +
+    'Use source for edits alone. Use artifact or runtime only when a specific supported build output or loaded capability is required, with its exact target.',
   items: {
     anyOf: [
       {
@@ -66,14 +66,14 @@ const proposalTool = {
     properties: {
       title: { type: 'string' },
       nodes: {
-        type: 'array', description: 'Unique local IDs and self-contained instructions.',
+        type: 'array', description: 'Give distinct deliverables separate nodes with unique local IDs and self-contained instructions.',
         items: {
           type: 'object', additionalProperties: false, required: ['id', 'title', 'instruction'],
           properties: { id: { type: 'string' }, title: { type: 'string' }, instruction: { type: 'string' }, needs },
         },
       },
       edges: {
-        type: 'array', description: 'Link all local IDs from one start without cycles. Source precedes target. Use [] for one node.',
+        type: 'array', description: 'Connect all nodes from one start without cycles. Each target waits for all its sources. Use [] for a single task.',
         items: {
           type: 'object', additionalProperties: false, required: ['source', 'target'],
           properties: { source: { type: 'string' }, target: { type: 'string' } },
@@ -84,6 +84,23 @@ const proposalTool = {
 }
 
 export const canvasTools = [...referenceTools, proposalTool]
+
+// A replacement worker may support only a subset of the host's canvas tools.
+export function canvasInstructions() {
+  const guidance = []
+  if (canvasTools.includes(proposalTool)) {
+    guidance.push(
+      'When asked to create a canvas, call graphit_propose_canvas and leave it pending user review.',
+      'Split distinct deliverables into actionable nodes, even in a short request. Separate setup from work that uses it. Give each node its inputs, expected result and a way to check it.',
+      'Respect the user’s goals, constraints and grouping. Keep a single focused task in one node. Avoid filler and unrequested work.',
+      'Connect prerequisites to consumers. Branch independent work from a meaningful start to run in parallel. Join branches only where their results are needed together.',
+    )
+  }
+  if (referenceTools.every(tool => canvasTools.includes(tool))) {
+    guidance.push('For a whole canvas explicitly mentioned in the current task, message or new user steering, refresh results with graphit_canvas_progress. Send relevant advice via graphit_steer_node only if canSteer=true.')
+  }
+  return guidance
+}
 
 function parseArguments(tool: string, args: unknown) {
   const schema = referenceTools.find(spec => spec.name === tool)?.inputSchema

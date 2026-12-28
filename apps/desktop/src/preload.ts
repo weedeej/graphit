@@ -23,7 +23,7 @@ const graphit: Graphit = {
     ipcRenderer.on('project-opened', receive)
     return () => ipcRenderer.removeListener('project-opened', receive)
   },
-  newCanvas: (projectId, settings) => invoke('new-canvas', projectId, settings),
+  newCanvas: (projectId, settings, empty) => invoke('new-canvas', projectId, settings, empty),
   setModelPreference: (...args) => invoke('set-model-preference', ...args),
   setChatModelSettings: (...args) => invoke('set-chat-model-settings', ...args),
   onSettingsChanged(callback) {

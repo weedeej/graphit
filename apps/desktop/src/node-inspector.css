@@ -3,12 +3,12 @@
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
-.node-inspector > label {
+.node-inspector > .node-fields > label {
   margin-bottom: var(--panel-gap);
   color: var(--ink);
   font-size: 13px;
 }
-.node-inspector > label > :is(input:not([type=checkbox]), textarea) {
+.node-inspector > .node-fields > label > :is(input:not([type=checkbox]), textarea) {
   background: var(--bar);
   font-size: var(--compact-heading-size);
   padding: 8px 10px;

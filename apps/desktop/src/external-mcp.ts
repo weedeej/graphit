@@ -418,11 +418,11 @@ export function createExternalMcpServer(
       }
     })
 
-  tool('graphit_create_canvas', 'write', 'Create a canvas in a project, optionally choosing model settings.',
-    { projectId: id, modelSettings: modelSettings.optional() },
-    async ({ projectId, modelSettings }, includeProject) => {
+  tool('graphit_create_canvas', 'write', 'Create a canvas in a project, optionally choosing model settings. Set empty to true to omit the initial Start Node.',
+    { projectId: id, modelSettings: modelSettings.optional(), empty: z.boolean().optional() },
+    async ({ projectId, modelSettings, empty }, includeProject) => {
       select(projectId, includeProject)
-      const doc = await application.newCanvas(projectId, modelSettings, includeProject)
+      const doc = await application.newCanvas(projectId, modelSettings, includeProject, empty)
       return { canvas: select(projectId, includeProject).canvas(doc.id) }
     })
 

@@ -32,7 +32,6 @@ type EditorProps = {
   choose: () => void
   viewports: Map<string, Viewport>
   tour: ReturnType<typeof useSetupTour>
-  onTourCanvas: boolean
 }
 
 // A review action can be replaced by Run or Set as Start under the pointer.
@@ -96,7 +95,7 @@ function focusInspector() {
   return !!heading && document.activeElement === heading
 }
 
-function Editor({ doc, project, workspace, choose, viewports, tour, onTourCanvas }: EditorProps) {
+function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProps) {
   const { folder } = project
   const { update, warn, error, choosing } = workspace
   const { graph, id, busy, past, future, selection, progress, activity, activityScope, usageAttempts, stopping } = doc
@@ -117,16 +116,13 @@ function Editor({ doc, project, workspace, choose, viewports, tour, onTourCanvas
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
   const start = startNodeId(graph)
   const guided = tour?.canvas?.canvasId === id && tour.canvas.projectId === doc.projectId ? tour : undefined
-  // Keep the gate active while revisiting earlier steps, even if the overlay is hidden.
-  const needsSecondNode = onTourCanvas && order.length < 2
-  const instruction = !needsSecondNode ? undefined : !start ? 'start'
-    : graph.nodes.some(node => node.id !== start && !node.additionOf && !node.rejected) ? 'connect' : 'add'
+  const stage = guided?.canvas?.stage
+  const guideNodeId = guided?.canvas?.nodeId
+  const guideAdd = (stage === 'start' || stage === 'add') && !guideNodeId
+  const guideInputs = (stage === 'first' || stage === 'second') && guideNodeId === selected?.id
   const highlight = guided?.guideRun
-  const attachGuide = useCallback((element: HTMLElement | null) => highlight?.(element, resumable, instruction),
-    [highlight, resumable, instruction])
-  const guideRun = !structureLocked && !prompts.length && highlight ? attachGuide : undefined
-  const guideAdd = instruction === 'add' || instruction === 'start'
-  const guideInstructions = !instruction && !!selected && order.includes(selected)
+  const attachGuide = useCallback((element: HTMLElement | null) => highlight?.(element, resumable), [highlight, resumable])
+  const guide = !structureLocked && !prompts.length && highlight ? attachGuide : undefined
 
   const waiting = (nodeId: string) => prompts.some(request => request.nodeId === nodeId)
   const questions = (nodeId: string, view: 'card' | 'inspector' = 'card') => {
@@ -154,6 +150,12 @@ function Editor({ doc, project, workspace, choose, viewports, tour, onTourCanvas
     const marquee = next instanceof Set
     update(id, prev => ({ ...prev, selection: marquee && !next.size ? null : next, showActivity: marquee && prev.showActivity }))
   }, [id, update])
+
+  // Reopen the matching task when returning to a step. If the user closes
+  // the inspector afterwards, keep the guide on the card until they reopen it.
+  useLayoutEffect(() => {
+    if (guideNodeId) select(guideNodeId)
+  }, [stage, guideNodeId, select])
 
   function closeActivity() {
     select(null)
@@ -245,7 +247,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour, onTourCanvas
   })
 
   function run(mode: RunMode) {
-    if (structureLocked || needsSecondNode) return
+    if (structureLocked) return
     const missing = order.find(step => !step.instruction.trim() && (typeof mode === 'string' || step.id === mode.retry))
     if (missing) {
       select(missing.id)
@@ -281,7 +283,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour, onTourCanvas
     )
   }
 
-  const canRun = !structureLocked && !choosing && !!folder && !!order.length && !needsSecondNode
+  const canRun = !structureLocked && !choosing && !!folder && !!order.length
   return (
     <div className="canvas-page" onBlur={() => { lastField.current = undefined }}
       onPointerDownCapture={interact} onWheelCapture={interact}
@@ -327,7 +329,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour, onTourCanvas
           <>
             {resumable && <button aria-label="Run" title="Run from Start Node" className="restart" disabled={!canRun}
               onClick={singleClick(() => run('run'))}><RotateCcw /></button>}
-            <button ref={guideInstructions || guideAdd ? undefined : guideRun}
+            <button ref={stage === 'run' ? guide : undefined}
               className="run" disabled={!canRun} onClick={singleClick(() => run(resumable ? 'resume' : 'run'))}>
               <Play fill="currentColor" />{resumable ? 'Resume' : 'Run'}
             </button>
@@ -336,7 +338,8 @@ function Editor({ doc, project, workspace, choose, viewports, tour, onTourCanvas
       </header>
       <div className="workspace-body">
         <Canvas projectId={doc.projectId} graph={graph} locked={structureLocked} events={results} selection={selection}
-          guideAddNode={guideAdd ? guideRun : undefined}
+          guideAddNode={guideAdd ? guide : undefined}
+          guideNode={guide && guideNodeId && !guideInputs ? { id: guideNodeId, ref: guide } : undefined}
           groups={doc.groups} onGroupsChange={groups => workspace.changeGroups(doc, groups)}
           modelControl={<CanvasModelSettingsButton projectId={doc.projectId} value={graph.modelSettings}
             disabled={locked} onChange={settings => workspace.setCanvasModel(doc, settings)} />}
@@ -349,7 +352,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour, onTourCanvas
         />
         {selected && (
           <Inspector key={selected.id} doc={doc} node={selected} event={results.get(selected.id)} locked={locked || !!selected.pending}
-            guideInstructions={guideInstructions ? guideRun : undefined}
+            guideInstructions={guideInputs && guide && guided?.onNodeEdited ? { ref: guide, onEdited: guided.onNodeEdited } : undefined}
             revealOutput={tour?.result?.canvasId === id && tour.result.dispatchId === doc.run?.dispatchId &&
               tour.result.nodeId === selected.id}
             questions={waiting(selected.id) && <div className="node-prompts">{questions(selected.id, 'inspector')}</div>}
@@ -361,7 +364,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour, onTourCanvas
             close={() => select(null)} remove={pending ? undefined : remove}
             start={!pending && start !== selected.id
               ? singleClick(() => edit(editGraph(graph, doc.groups, { kind: 'start', nodeId: selected.id }).graph)) : undefined}
-            retry={!needsSecondNode && (results.has(selected.id) || retryAfterModelChange(doc.run, selected.id))
+            retry={results.has(selected.id) || retryAfterModelChange(doc.run, selected.id)
               ? () => run({ retry: selected.id }) : undefined}
             update={(updated, field) => {
               const nodes = graph.nodes.map(node => node === selected ? updated : node)
@@ -455,7 +458,7 @@ function App({ initial }: { initial: DesktopSession }) {
   }
   async function choose(id?: string) {
     const opener = document.activeElement
-    const result = await workspace.choose(id)
+    const result = await workspace.choose(id, setup?.project && setup.project.projectId === id)
     if (result?.canvas) {
       if (setup?.project) {
         const { projectId } = setup.project
@@ -500,7 +503,6 @@ function App({ initial }: { initial: DesktopSession }) {
         {doc && project ? (
           <ReactFlowProvider key={doc.id}>
             <Editor workspace={workspace} doc={doc} project={project} tour={overlay ? undefined : tour}
-              onTourCanvas={setup?.guidedCanvasId === doc.id}
               choose={() => choose()} viewports={viewports.current} />
           </ReactFlowProvider>
         ) : (

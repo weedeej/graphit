@@ -51,8 +51,28 @@ async function fixture(t) {
     assert.deepEqual(desktop.snapshot(), before)
     return result.content[0].text
   }
-  return { host, desktop, projectId, url, token, call, denied }
+  return { host, desktop, projectId, url, token, call, denied, tools }
 }
+
+test('HTTP clients can create an empty canvas and undo adding its Start Node', async t => {
+  const { desktop, projectId, tools, call, denied } = await fixture(t)
+  const create = tools.find(tool => tool.name === 'graphit_create_canvas')
+  assert.equal(create.inputSchema.properties.empty.type, 'boolean')
+  await denied('graphit_create_canvas', { empty: 'true' })
+  const { canvas: ordinary } = await call('graphit_create_canvas', {})
+  assert.ok(ordinary.graph.startId)
+  assert.deepEqual(ordinary.graph.nodes.map(node => node.id), [ordinary.graph.startId])
+  const local = await desktop.newCanvas(projectId, undefined, true)
+  const { canvas: { graph, canvasId } } = await call('graphit_create_canvas', { empty: true })
+  assert.deepEqual(graph, local.graph)
+  assert.deepEqual(graph.nodes, [])
+  assert.deepEqual(graph.edges, [])
+  assert.equal(graph.startId, undefined)
+  const { nodeId, canvas: added } = await call('graphit_add_node', { canvasId, x: 0, y: 0 })
+  assert.equal(added.graph.startId, nodeId)
+  assert.deepEqual((await call('graphit_undo_graph', { canvasId })).canvas.graph, graph)
+  assert.deepEqual((await call('graphit_redo_graph', { canvasId })).canvas.graph, added.graph)
+})
 
 test('HTTP graph tools author and reverse edits on the selected closed canvas', async t => {
   const { host, desktop, projectId, call, denied } = await fixture(t)

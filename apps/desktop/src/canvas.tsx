@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import {
   Background, Handle, Position, ReactFlow, SelectionMode,
   getNodesBounds, getViewportForBounds, useReactFlow, useStore, useViewport,
@@ -85,7 +85,12 @@ const TaskActivity = memo(function TaskActivity({ activity, active, title }: {
   )
 })
 
+// React Flow applies new node data asynchronously. Switch the card's ref
+// together with the inspector's so an old card cannot dismiss the new guide.
+const GuideNode = createContext<Props['guideNode']>(undefined)
+
 function Task({ data: { projectId, step, start, number, blockedReason, event, waiting, dismiss, activity, questions, revealQuestions, maxHeight }, isConnectable }: NodeProps<TaskNode>) {
+  const guide = useContext(GuideNode)
   const detail = useStore(selectCardDetail)
   const overview = detail === 'overview'
   const addition = !!step.additionOf
@@ -101,6 +106,7 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
   const style = { minHeight: height, maxHeight, '--task-height': height + 'px' }
   return (
     <article
+      ref={guide?.id === step.id ? guide.ref : undefined}
       data-detail={detail}
       className={['task', state, start && 'start', disconnected && 'disconnected',
         dismiss && 'unread', compact && 'compact'].filter(Boolean).join(' ')}
@@ -182,6 +188,7 @@ type Props = {
   edit: (graph: Graph) => void
   modelControl?: ReactNode
   guideAddNode?: Ref<HTMLButtonElement>
+  guideNode?: { id: string; ref: Ref<HTMLElement> }
   undo?: () => void
   redo?: () => void
   remove: () => void
@@ -207,7 +214,7 @@ function ZoomControls({ onAdjust, onFit, onActualSize }: { onAdjust: () => void;
 
 export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, buildDecisions, events, liveActivity,
   waiting, questions, unread, dismissAddition, locked, selection, select, edit, modelControl, undo, redo, remove, warn,
-  initialViewport, onViewportChange, fitRequest, guideAddNode }: Props) {
+  initialViewport, onViewportChange, fitRequest, guideAddNode, guideNode }: Props) {
   const frame = useRef<HTMLDivElement>(null)
   const panelWidth = useStore(state => state.width)
   const panelHeight = useStore(state => state.height)
@@ -453,7 +460,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
     setFitCount(n => n + 1)
   }
 
-  return (
+  return <GuideNode value={guideNode}>
     <div className="canvas" data-side-map={sideMap && fullDetail || undefined} ref={frame} onKeyDown={event => {
       // React Flow's keyboard selection alone does not open the inspector.
       if (!(event.target instanceof HTMLElement) || !event.target.matches('.react-flow__node:has(> .task)')) return
@@ -528,5 +535,5 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
         </button>
       </div>
     </div>
-  )
+  </GuideNode>
 }

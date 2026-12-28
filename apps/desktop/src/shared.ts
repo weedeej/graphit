@@ -300,7 +300,7 @@ export interface Graphit {
   connected?(): Promise<void>
   chooseWorkspace(): Promise<OpenedProject | null>
   onProjectOpened(callback: (opened: OpenedProject) => void): () => void
-  newCanvas(projectId: string, modelSettings?: ModelSettings): Promise<CanvasDoc>
+  newCanvas(projectId: string, modelSettings?: ModelSettings, empty?: boolean): Promise<CanvasDoc>
   setModelPreference(projectId: string, scope: ModelPreferenceScope, settings?: ModelSettings): Promise<ModelPreferences>
   setChatModelSettings(chatId: string, projectId: string, settings?: ModelSettings): Promise<void>
   onSettingsChanged(callback: (change: SettingsChange) => void): () => void

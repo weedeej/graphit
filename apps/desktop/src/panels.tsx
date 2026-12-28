@@ -87,7 +87,7 @@ type InspectorProps = {
   questions?: ReactNode
   start?: MouseEventHandler<HTMLButtonElement>
   retry?: () => void
-  guideInstructions?: Ref<HTMLTextAreaElement>
+  guideInstructions?: { ref: Ref<HTMLDivElement>; onEdited: (nodeId: string) => void }
   revealOutput?: boolean
 }
 
@@ -173,7 +173,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       {!live && !node.additionOf && (
         <>
           <label>Title
-            <input autoFocus={!guideInstructions && !node.title && !node.instruction} placeholder="Untitled node" {...title.field} />
+            <input autoFocus={!node.title && !node.instruction} placeholder="Untitled node" {...title.field} />
           </label>
           {title.list}
         </>
@@ -183,7 +183,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       ) : (
         <>
           <label>Instructions
-            <textarea ref={guideInstructions} aria-label="Instructions" placeholder="What should Codex do?" {...instruction.field} />
+            <textarea aria-label="Instructions" placeholder="What should Codex do?" {...instruction.field} />
           </label>
           {instruction.list}
         </>
@@ -246,7 +246,17 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
         {tools}
         <Close onClick={close} />
       </div>
-      {instructions}
+      {node.additionOf ? instructions : (
+        <div className="node-fields" role="group" aria-label="Title and instructions" ref={guideInstructions?.ref}
+          onBlur={event => {
+            if (!guideInstructions || !node.title.trim() || !node.instruction.trim()) return
+            const next = event.relatedTarget
+            if (event.currentTarget.contains(next) || next?.closest('.setup-tour')) return
+            guideInstructions.onEdited(node.id)
+          }}>
+          {instructions}
+        </div>
+      )}
       {!node.additionOf && details}
       {event && (
         <section aria-live="polite" ref={revealOutput && event.status === 'completed' ? showOutput : undefined}>

@@ -23,22 +23,31 @@
 }
 .setup-tour .driver-popover-footer {
   margin-top: 12px;
-  gap: 8px;
+  gap: 4px;
 }
-/* When there is no space below Instructions, Driver falls back to the left,
-   over the nodes. Pin that fallback to the free corner above them instead. */
+.setup-tour .driver-popover-progress-text {
+  margin-right: auto;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.setup-tour .driver-popover-navigation-btns {
+  flex-grow: 0;
+}
+/* Driver's left fallback can cover both connection ports. Keep the editor
+   and reconnection cards above the nodes when there is no room beside them. */
 .workspace-body > .canvas { anchor-name: --tour-canvas; }
-.setup-tour-instructions.driver-popover-side-left {
+.setup-tour-canvas.driver-popover-side-left {
   top: calc(anchor(--tour-canvas top) + 12px) !important;
   left: calc(anchor(--tour-canvas left) + 12px) !important;
 }
-.setup-tour-instructions.driver-popover-side-left .driver-popover-arrow { display: none; }
-.driver-popover.setup-tour-instructions { padding-block: 10px 8px; }
-.setup-tour-instructions .driver-popover-title {
+.setup-tour-canvas.driver-popover-side-left .driver-popover-arrow { display: none; }
+.driver-popover.setup-tour-canvas { padding-block: 10px 8px; }
+.setup-tour-canvas .driver-popover-title {
   font-size: var(--compact-heading-size);
   line-height: 1.35;
 }
-.setup-tour-instructions .driver-popover-footer { margin-top: 6px; }
+.setup-tour-canvas .driver-popover-footer { margin-top: 6px; }
 .setup-tour .driver-popover-footer button {
   position: static;
   width: auto;
@@ -53,7 +62,6 @@
   font-weight: 550;
 }
 .setup-tour .driver-popover-footer .driver-popover-close-btn {
-  margin-left: -8px;
   color: var(--text);
 }
 .setup-tour .driver-popover-footer button:hover {

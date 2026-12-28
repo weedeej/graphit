@@ -155,16 +155,16 @@ test('the tour waits for a successful save and the blank canvas reopens in the c
     assert.equal(saved.activeId, canvas.id)
     const { title, startId, nodes, edges } = canvas.graph
     assert.equal(title, '')
-    assert.ok(startId)
-    assert.deepEqual(nodes.map(({ id, title, instruction }) => ({ id, title, instruction })), [
-      { id: startId, title: '', instruction: '' },
-    ])
+    assert.equal(startId, undefined)
+    assert.deepEqual(nodes, [])
     assert.deepEqual(edges, [])
   })
   await session(async ({ page, tab, button, instructions }) => {
     await tab('Untitled canvas', true).waitFor()
     assert.deepEqual(await page.evaluate(() => window.graphit.load()), saved)
-    await button('Start Node').click()
+    assert.equal(await button('Start Node').count(), 0)
+    await button('Add node').click()
+    await button('Start Node').waitFor()
     assert.equal(await instructions.inputValue(), '')
   })
 })

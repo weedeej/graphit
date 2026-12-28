@@ -71,15 +71,18 @@ function checkedFolder({ folder: path, experiment }: Project) {
   return folder
 }
 
-function createCanvas(projectId: string, graph?: Graph): CanvasDoc {
+function initialGraph(empty: boolean): Graph {
+  if (typeof empty !== 'boolean') throw new Error('Invalid empty canvas option.')
+  if (empty) return { title: '', nodes: [], edges: [] }
   const startId = randomUUID()
   return {
-    id: randomUUID(), projectId, lastInteractedAt: Date.now(), progress: [], activity: [],
-    graph: graph ?? {
-      title: '', startId, edges: [],
-      nodes: [{ id: startId, title: '', instruction: '', x: 0, y: 0 }],
-    },
+    title: '', startId, edges: [],
+    nodes: [{ id: startId, title: '', instruction: '', x: 0, y: 0 }],
   }
+}
+
+function createCanvas(projectId: string, graph: Graph): CanvasDoc {
+  return { id: randomUUID(), projectId, lastInteractedAt: Date.now(), progress: [], activity: [], graph }
 }
 
 function resultProposal(projectId: string, instruction: unknown, evidence: unknown, branch?: string) {
@@ -590,22 +593,22 @@ export class LibraryStore {
     return { project, canvas }
   }
 
-  newCanvas(projectId: unknown, modelSettings?: ModelSettings) {
+  newCanvas(projectId: unknown, modelSettings?: ModelSettings, empty = false) {
     const project = this.project(projectId)
-    const canvas = createCanvas(project.id)
+    const canvas = createCanvas(project.id, initialGraph(empty))
     if (modelSettings === undefined) return this.addCanvas(canvas, canvas.id)
     const selection = newCanvasSelection({ lastCanvas: modelSettings })
     const data = withPreference(this.data, project, 'lastCanvas', selection.modelSettings)
     return this.addCanvas(canvas, canvas.id, selection, data)
   }
 
-  async newCanvasForProject(projectId: unknown, modelSettings?: ModelSettings, includeProject?: ProjectAccess) {
+  async newCanvasForProject(projectId: unknown, modelSettings?: ModelSettings, includeProject?: ProjectAccess, empty = false) {
     const project = this.project(projectId)
     requireProjectAccess(project, includeProject)
-    if (modelSettings !== undefined) return this.newCanvas(project.id, modelSettings)
+    if (modelSettings !== undefined) return this.newCanvas(project.id, modelSettings, empty)
     return this.withCanvasSelection(project, selection => {
       requireProjectAccess(project, includeProject)
-      const canvas = createCanvas(project.id)
+      const canvas = createCanvas(project.id, initialGraph(empty))
       return this.addCanvas(canvas, canvas.id, selection)
     }, includeProject)
   }

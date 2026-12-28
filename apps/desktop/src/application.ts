@@ -133,7 +133,7 @@ export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanva
   startQuickChat(...args: Parameters<Graphit['sendChat']>): Promise<ChatView>
   closeQuickChat(projectId: string, chatId: string): Promise<void>
   openProject(folder: string, includeProject?: ProjectAccess): Promise<OpenedProject>
-  newCanvas(projectId: string, modelSettings?: ModelSettings, includeProject?: ProjectAccess): Promise<CanvasDoc>
+  newCanvas(projectId: string, modelSettings?: ModelSettings, includeProject?: ProjectAccess, empty?: boolean): Promise<CanvasDoc>
   proposeCanvas(projectId: string, input: unknown, includeProject?: ProjectAccess): Promise<CanvasDoc>
   proposeResultFollowUp(projectId: string, instruction: string, evidence: ResultEvidence, includeProject: ProjectAccess): Promise<CanvasDoc>
   resultPreview(projectId: string, source: string, html?: string): ReturnType<typeof previewSnapshot>
@@ -1055,9 +1055,9 @@ export function createApplication({
         if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('Invalid project folder.')
         return store.openProject(folder, includeProject)
       }, ({ project, canvas }) => ({ project: structuredClone(project), canvas: canvas && copyCanvas(canvas) })),
-      newCanvas: command((projectId, settings) => {
+      newCanvas: command((projectId, settings, empty) => {
         checkModelSelection(settings)
-        return store.newCanvasForProject(projectId, settings, includeProject)
+        return store.newCanvasForProject(projectId, settings, includeProject, empty)
       }, copyCanvas),
     }
   }
@@ -1470,8 +1470,8 @@ export function createApplication({
       desktopEvents.publish('project-opened', result)
       return result
     },
-    async newCanvas(projectId, settings, includeProject) {
-      const canvas = await projectCommands(includeProject).newCanvas(projectId, settings)
+    async newCanvas(projectId, settings, includeProject, empty) {
+      const canvas = await projectCommands(includeProject).newCanvas(projectId, settings, empty)
       desktopEvents.publish('canvas-proposed', canvas, store.project(canvas.projectId))
       return canvas
     },

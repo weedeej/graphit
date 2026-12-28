@@ -7,7 +7,9 @@ import test, { type TestContext } from 'node:test'
 import { setImmediate as drain } from 'node:timers/promises'
 import { createChat } from '../src/codex'
 import type { CodexAttempt } from '../src/codex-request'
+import { LiveCanvases } from '../src/live-canvases'
 import { PromptRegistry } from '../src/prompt-registry'
+import { proposedGraph } from '../src/proposals'
 import { runGraph, runTask } from '../src/runner'
 import type { Graph, Progress, PromptRequest } from '../src/shared'
 
@@ -33,6 +35,7 @@ function appServer(t: TestContext, sandbox: object, requests: object[] | null = 
     else process.env.GRAPHIT_CODEX = previous
   })
   const overrides: unknown[] = []
+  const tools = new Map<string, string>()
   const inputs: { threadId: string; expectedTurnId?: string; input: { text: string }[] }[] = []
   const responses: Record<string, unknown> = {}
   const stdin = new PassThrough()
@@ -52,6 +55,9 @@ function appServer(t: TestContext, sandbox: object, requests: object[] | null = 
         responses[id] = error ?? result
         if (requests && Object.keys(responses).length === requests.length) finish()
         return
+      }
+      if (method === 'thread/start') {
+        for (const tool of params.dynamicTools ?? []) tools.set(tool.name, tool.description)
       }
       if (method === 'thread/start' || method === 'turn/start') {
         for (const key of ['sandbox', 'sandboxPolicy', 'permissions', 'approvalPolicy', 'approvalsReviewer',
@@ -78,7 +84,67 @@ function appServer(t: TestContext, sandbox: object, requests: object[] | null = 
       stdin, stdout, stderr: new PassThrough(), exitCode: null, kill: () => stdout.end(),
     })
   })
-  return { send, finish, responses, overrides, inputs }
+  return { send, finish, responses, overrides, inputs, tools }
+}
+
+for (const role of ['Quick Chat', 'reopened Quick Chat', 'node', 'resumed handoff']) {
+  test(role + ' receives canvas planning guidance and can propose dependent work for review', async t => {
+    const { send, finish, inputs, tools, responses } = appServer(t, {}, null)
+    const request = 'Create a canvas to set up Next.js with a custom landing page hero.'
+    const resume = role === 'resumed handoff'
+    const instruction = resume ? 'Check the folder.\n' + request : request
+    const node = { ...graph.nodes[0], instruction }
+    let saved: Graph | undefined
+    const canvases = new LiveCanvases(() => [], () => assert.fail(), (projectId, input) => {
+      saved = proposedGraph(input)
+      return { id: 'site', projectId, graph: saved, progress: [], activity: [] }
+    })
+    const respond = async () => assert.fail('Unexpected Codex request')
+    const chat = role.endsWith('Quick Chat') && createChat(workspace, t.signal, respond, {
+      history: () => role === 'reopened Quick Chat' ? [{ message: 'Inspect the folder.', reply: 'Empty.' }] : [],
+    })
+    if (chat) t.after(() => chat.close())
+    const task = runTask({
+      node, workspace, signal: t.signal, respond, prompt: chat ? request : JSON.stringify({ currentNode: node }),
+      chat: chat ? () => chat : undefined, live: { call: canvases.forMentions('website', []) },
+      resume: resume ? { summary: 'Empty folder.', steps: [
+        { focus: 'Check the folder.', status: 'completed', output: 'Empty.' },
+        { focus: request, status: 'stopped' },
+      ] } : undefined,
+    })
+    await drain()
+    const guidance = inputs[0].input.slice(1).map(item => item.text).join('\n')
+    assert.match(guidance, /graphit_propose_canvas.*pending.*review/i)
+    assert.match(guidance, /split distinct deliverables.*nodes/i)
+    assert.match(guidance, /single focused task.*one node/i)
+    assert.match(guidance, /prerequisites.*independent.*parallel.*join/i)
+    assert.match(guidance, /graphit_canvas_progress.*graphit_steer_node.*canSteer=true/)
+    if (resume) {
+      assert.match(guidance, /only step\.focus/)
+      assert.ok(!tools.has('graphit_handoff'))
+    }
+    const tool = 'graphit_propose_canvas'
+    assert.match(tools.get(tool)!, /do not approve or execute/i)
+    const turnId = 'plan'
+    send({ method: 'turn/started', params: { threadId, turn: { id: turnId } } })
+    send({ id: 'plan', method: 'item/tool/call', params: {
+      threadId, turnId, callId: 'plan', tool, arguments: {
+        title: 'Landing page', nodes: [
+          { id: 'app', title: 'Setup', instruction: 'Set up Next.js and report the home page path.' },
+          { id: 'hero', title: 'Hero', instruction: 'Build and verify the custom hero on that home page.' },
+        ],
+        edges: [{ source: 'app', target: 'hero' }],
+      },
+    } })
+    await drain()
+    finish()
+    assert.equal((await task).status, 'completed')
+    assert.equal((responses.plan as { success: boolean }).success, true)
+    assert.ok(saved && saved.nodes.every(node => node.pending))
+    const [setup, hero] = saved.nodes
+    assert.equal(saved.startId, setup.id)
+    assert.deepEqual(saved.edges, [{ source: setup.id, target: hero.id }])
+  })
 }
 
 for (const sandbox of [

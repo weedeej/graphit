@@ -398,14 +398,14 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
     }
   }
 
-  async function choose(projectId?: string) {
+  async function choose(projectId?: string, empty?: boolean) {
     if (choosing) return
     setChoosing(true)
     creatingFor.current = projectId
     try {
       const result = projectId
         ? {
-          project: undefined, canvas: await window.graphit.newCanvas(projectId),
+          project: undefined, canvas: await window.graphit.newCanvas(projectId, undefined, empty),
           interrupted: creatingFor.current !== projectId,
         }
         : await window.graphit.chooseWorkspace()

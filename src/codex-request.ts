@@ -97,6 +97,26 @@ async function approval(method: string, params: Params, ask: Ask, signal: AbortS
 
 type Question = { id: string; question: string; isSecret?: boolean; isOther?: boolean; options?: Omit<Option, 'value'>[] }
 
+// Async messages and Graphit's fallback have titles and optional string choices,
+// unlike the app server's blocking request with IDs and labeled options.
+export async function askQuestions(respond: CodexResponder, signal: AbortSignal,
+  source: { threadId: string; turnId?: string; itemId: unknown }, input: unknown) {
+  if (!Array.isArray(input) || !input.length) throw new Error('Expected questions.')
+  const questions: Question[] = input.map((entry, index) => {
+    const { title, options } = entry ?? {}
+    if (typeof title !== 'string' || !title.trim() || (options != null && (!Array.isArray(options) ||
+        options.some(option => typeof option !== 'string' || !option.trim())))) {
+      throw new Error('Expected a question title and optional text choices.')
+    }
+    return { id: 'question_' + index, question: title, isOther: true,
+      options: options?.map((label: string) => ({ label })) }
+  })
+  const { answers } = await respond('item/tool/requestUserInput', { ...source, questions }, signal) as {
+    answers: Record<string, { answers: string[] }>
+  }
+  return { userAnswers: questions.map(({ id, question }) => ({ question, answer: answers[id]?.answers[0] ?? null })) }
+}
+
 function questionField(q: Question): CodexField {
   const options = q.options?.map(option => ({ ...option, value: option.label }))
   return {

@@ -17,7 +17,7 @@ const { outputFiles } = await build({
 const service = {}
 compileFunction(outputFiles[0].text, ['module', 'require'])(service, createRequire(import.meta.url))
 const { createApplication } = service.exports
-const canvasTools = ['graphit_canvas_progress', 'graphit_propose_canvas', 'graphit_steer_node']
+const commonTools = ['graphit_canvas_progress', 'graphit_propose_canvas', 'graphit_request_user_input', 'graphit_steer_node']
 
 async function appServer() {
   const input = require('node:readline').createInterface({ input: process.stdin })
@@ -140,7 +140,7 @@ test('the desktop can attach to an external run, enforce its edit lock and stop 
   disconnect()
   const { live } = application.attachDesktop()
   assert.deepEqual(live, external.snapshot().live)
-  assert.deepEqual(tools(), canvasTools)
+  assert.deepEqual(tools(), commonTools)
   assert.deepEqual(live.prompts, [question])
   const { dispatchId } = live.runs[0]
   assert.equal(saved(id).run.dispatchId, dispatchId)
@@ -168,7 +168,7 @@ test('Quick Chat shares ordinary questions while command approvals remain with t
   const reply = desktop.sendChat('chat', project, 'Review a page.')
   const pending = () => external.snapshot().live.prompts[0]
   await t.waitFor(() => assert.equal(pending()?.chatId, 'chat'), { timeout: 30_000 })
-  assert.deepEqual(tools(), [...canvasTools, 'graphit_handoff'].sort())
+  assert.deepEqual(tools(), [...commonTools, 'graphit_handoff'].sort())
   await assert.rejects(external.sendChat('chat', project, 'Another page'), /current reply/)
   const question = pending()
   await external.answerQuestion(question.id, question.attemptId, { action: 'send', values: { page: 'Contact' } })

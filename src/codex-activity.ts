@@ -32,7 +32,7 @@ type Notification = {
 }
 type Source = { cwd?: string; workerTurn?: string; rootThread?: string; rootTurn?: string }
 
-function visibleMessage(item: Item) {
+export function visibleMessage(item: Item) {
   const display = item.moderation?.display
   return !item.moderation?.moderated && (!display || display.mode === 'show')
 }

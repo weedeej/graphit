@@ -76,13 +76,13 @@ async function desktop(t, root, home) {
   }
 }
 
-async function endpoint(t, requests) {
+async function endpoint(t, requests, question) {
   const server = createServer(async (req, res) => {
     if (req.method !== 'POST' || !req.url.endsWith('/responses')) return res.writeHead(404).end()
     let body = ''
     req.setEncoding('utf8')
     for await (const chunk of req) body += chunk
-    const { model, text, input } = JSON.parse(body)
+    const { model, text, input, tools } = JSON.parse(body)
     const node = text?.format?.type === 'json_schema'
     const url = 'http://' + req.headers.host + req.url
     const id = requests.push({ url, model, node, input: JSON.stringify(input),
@@ -93,12 +93,20 @@ async function endpoint(t, requests) {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const send = event => res.write('data: ' + JSON.stringify(event) + '\n\n')
     const response = { id: 'resp_' + id, model }
-    const item = { id: 'msg_' + id, type: 'message', role: 'assistant', phase: 'final_answer' }
     send({ type: 'response.created', response })
-    send({ type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } })
-    send({ type: 'response.output_text.delta', item_id: item.id, output_index: 0, content_index: 0, delta: answer })
-    send({ type: 'response.output_item.done', output_index: 0,
-      item: { ...item, content: [{ type: 'output_text', text: answer }] } })
+    if (question && id === 1) {
+      requests[0].tools = tools.flatMap(tool => (tool.tools ?? [tool]).map(entry => entry.name))
+      const item = { id: 'fc_1', type: 'function_call', name: question.name, call_id: 'call_1',
+        arguments: JSON.stringify({ questions: question.questions }) }
+      send({ type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } })
+      send({ type: 'response.output_item.done', output_index: 0, item })
+    } else {
+      const item = { id: 'msg_' + id, type: 'message', role: 'assistant', phase: 'final_answer' }
+      send({ type: 'response.output_item.added', output_index: 0, item: { ...item, content: [] } })
+      send({ type: 'response.output_text.delta', item_id: item.id, output_index: 0, content_index: 0, delta: answer })
+      send({ type: 'response.output_item.done', output_index: 0,
+        item: { ...item, content: [{ type: 'output_text', text: answer }] } })
+    }
     send({ type: 'response.completed', response: { ...response, status: 'completed' } })
     res.end()
   })
@@ -106,6 +114,76 @@ async function endpoint(t, requests) {
   await once(server, 'listening')
   t.after(() => server.close())
   return 'http://127.0.0.1:' + server.address().port
+}
+
+for (const native of [true, false]) {
+  const name = native ? 'request_user_input_async' : 'graphit_request_user_input'
+  test('Codex continues the original node and provider after ' + name, async t => {
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-questions-')))
+    const home = join(root, 'codex')
+    mkdirSync(home)
+    const requests = []
+    const questions = [{ title: 'Which page?', options: ['Start', 'Finish'] }, { title: 'What headline?' }]
+    const baseUrl = await endpoint(t, requests, { name, questions })
+    const model = 'example-model'
+    const catalog = join(home, 'catalog.json')
+    writeFileSync(catalog, JSON.stringify({ models: [{
+      slug: model, display_name: model, description: '', supported_reasoning_levels: [],
+      shell_type: 'unified_exec', visibility: 'list', supported_in_api: true, priority: 1,
+      base_instructions: 'Use the available tools.', support_verbosity: false,
+      truncation_policy: { mode: 'tokens', limit: 10000 }, experimental_supported_tools: native ? [name] : [],
+    }] }))
+    writeFileSync(join(home, 'config.toml'), [
+      'check_for_update_on_startup = false', 'model_catalog_json = ' + JSON.stringify(catalog),
+      'model = "' + model + '"', 'model_provider = "project"', '[analytics]', 'enabled = false',
+      '[model_providers.project]', 'name = "Project"', 'wire_api = "responses"', 'base_url = "' + baseUrl + '"',
+    ].join('\n'))
+    const invoke = await desktop(t, root, home)
+    const { activeId } = await invoke('connect')
+    await invoke('connected')
+    const node = { id: 'page', title: 'Page', instruction: 'Edit the landing page.', x: 0, y: 0 }
+    if (!native) {
+      const [managed] = await invoke('save-provider', { name: 'Managed', baseUrl, apiKey: 'example-key' })
+      node.modelSettings = { provider: managed.id, model }
+    }
+    const run = invoke('run', { title: 'Site', nodes: [node], edges: [] }, activeId, 'run')
+    let pending
+    await t.waitFor(async () => {
+      const { canvases, live } = await invoke('connect')
+      const canvas = canvases.find(entry => entry.id === activeId)
+      pending = live.prompts[0]
+      assert.ok(pending, canvas.progress[0]?.output)
+      assert.equal(pending.nodeId, node.id)
+      assert.equal(canvas.run.pendingDecisions[0].kind, 'input')
+      // Native input returns immediately to the model. Its next final message
+      // cannot complete this node before the user answers.
+      if (native) assert.ok(requests.length > 1)
+    }, { timeout: 30_000 })
+    assert.ok(requests[0].tools.includes(name))
+    assert.equal(requests[0].tools.includes('request_user_input_async'), native)
+    const [page, headline] = pending.prompt.fields
+    assert.deepEqual([page.label, headline.label], questions.map(entry => entry.title))
+    assert.deepEqual(page.options.map(entry => entry.label), questions[0].options)
+    assert.equal(headline.type, 'text')
+    await invoke('answer-prompt', pending.id, pending.attemptId, {
+      action: 'send', values: { [page.id]: 'Finish', [headline.id]: 'Ready to go' },
+    })
+    const result = await run
+    assert.equal(result.status, 'completed')
+    assert.deepEqual(result.pendingDecisions, [])
+    assert.ok(requests.every(request => request.model === model && request.node &&
+      request.bearer === (native ? undefined : 'Bearer example-key')))
+    assert.match(requests.at(-1).input, /Edit the landing page/)
+    assert.match(requests.at(-1).input, /Ready to go/)
+    assert.match(requests.at(-1).input, /userAnswers/)
+    const { canvases, live } = await invoke('connect')
+    const canvas = canvases.find(entry => entry.id === activeId)
+    assert.equal(canvas.progress[0].output, 'Node received')
+    assert.deepEqual(canvas.usageAttempts.map(attempt => attempt.attemptId), [pending.attemptId])
+    assert.ok(canvas.activity.some(event => event.kind === 'prompt-reply'))
+    assert.doesNotMatch(JSON.stringify(canvas.activity), /Which page|Ready to go|graphit_request_user_input/)
+    assert.deepEqual(live.prompts, [])
+  })
 }
 
 async function fixture(t) {

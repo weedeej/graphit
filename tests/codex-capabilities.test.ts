@@ -7,8 +7,9 @@ import test, { type TestContext } from 'node:test'
 import { setImmediate as drain } from 'node:timers/promises'
 import { createChat } from '../src/codex'
 import type { CodexAttempt } from '../src/codex-request'
+import { PromptRegistry } from '../src/prompt-registry'
 import { runGraph, runTask } from '../src/runner'
-import type { Graph, Progress } from '../src/shared'
+import type { Graph, Progress, PromptRequest } from '../src/shared'
 
 const graph: Graph = {
   title: 'Tools',
@@ -32,6 +33,7 @@ function appServer(t: TestContext, sandbox: object, requests: object[] | null = 
     else process.env.GRAPHIT_CODEX = previous
   })
   const overrides: unknown[] = []
+  const inputs: { threadId: string; expectedTurnId?: string; input: { text: string }[] }[] = []
   const responses: Record<string, unknown> = {}
   const stdin = new PassThrough()
   const stdout = new PassThrough()
@@ -59,10 +61,12 @@ function appServer(t: TestContext, sandbox: object, requests: object[] | null = 
         }
         if (params.config) overrides.push(...Object.entries(params.config))
       }
+      if (method === 'turn/start' || method === 'turn/steer') inputs.push(params)
       const replies: Record<string, object> = {
         'account/read': { account: null },
         'config/read': { config },
         'thread/start': { thread: { id: threadId }, cwd: workspace, sandbox, approvalPolicy: 'on-request' },
+        'turn/steer': { turnId: params.expectedTurnId },
       }
       send({ id, result: replies[method] ?? {} })
       if (method === 'turn/start' && requests) {
@@ -74,7 +78,7 @@ function appServer(t: TestContext, sandbox: object, requests: object[] | null = 
       stdin, stdout, stderr: new PassThrough(), exitCode: null, kill: () => stdout.end(),
     })
   })
-  return { send, finish, responses, overrides }
+  return { send, finish, responses, overrides, inputs }
 }
 
 for (const sandbox of [
@@ -214,3 +218,66 @@ test('Quick Chat retires questions with their root or worker turn and isolates l
   assert.equal(responses.worker, undefined)
   assert.deepEqual(seen.map(entry => entry.prompt), ['First', 'First', 'Second'])
 })
+
+for (const timing of ['during turn', 'after turn', 'stopped']) {
+  test('Quick Chat keeps async input scoped to the original message (' + timing + ')', async t => {
+    const { send, inputs } = appServer(t, { type: 'readOnly' }, null)
+    const controller = new AbortController()
+    t.after(() => controller.abort())
+    let prompts: PromptRequest[] = []
+    const registry = new PromptRegistry(current => { prompts = current })
+    const respond = registry.responder({ chatId: 'chat' }, controller.signal)
+    const progress: unknown[] = []
+    const chat = createChat(workspace, controller.signal, async () => assert.fail('Missing message scope'),
+      { onProgress: event => progress.push(event) })
+    const reply = chat.send('Edit the draft.', { live: {
+      respond: (method, params, signal) => respond(method, params, signal, { nodeId: 'chat', attemptId: 'editing' }),
+    } })
+    await drain()
+    let turnId = 'original'
+    const event = (method: string, data: object) => send({ method, params: { threadId, turnId, ...data } })
+    const start = () => event('turn/started', { turn: { id: turnId } })
+    const finish = () => event('turn/completed', { turn: { id: turnId, status: 'completed' } })
+    const final = (text: string) => event('item/completed', {
+      item: { type: 'agentMessage', phase: 'final_answer', id: 'final', text },
+    })
+    const item = { type: 'agentMessage', phase: 'final_answer', delivery: 'async', id: 'question',
+      text: 'Which page?', questions: [{ title: 'Which page?', options: null }] }
+    start()
+    event('item/started', { item })
+    event('item/completed', { item })
+    event('item/completed', { item })
+    final('Premature reply')
+    if (timing !== 'during turn') finish()
+    await drain()
+    assert.deepEqual(prompts.map(request => request.attemptId), ['editing'])
+    assert.deepEqual(progress, [])
+    const { id, attemptId, prompt } = prompts[0]
+    const answer = { action: 'send', values: { [prompt.fields![0].id]: 'Contact' } }
+    if (timing === 'stopped') {
+      controller.abort()
+      await assert.rejects(reply, /aborted/)
+      registry.answerQuestion(id, attemptId, answer)
+      assert.deepEqual(prompts, [])
+      assert.equal(inputs.length, 1)
+      return
+    }
+    registry.answerQuestion(id, attemptId, answer)
+    await drain()
+    assert.equal(inputs.length, 2)
+    assert.equal(inputs[1].threadId, threadId)
+    assert.equal(inputs[1].expectedTurnId, timing === 'during turn' ? 'original' : undefined)
+    assert.match(inputs[1].input[0].text, /Contact/)
+    if (timing === 'after turn') {
+      event('item/completed', { item })
+      turnId = 'continuation'
+      start()
+    }
+    final('Draft complete')
+    event('item/completed', { item: { ...item, id: 'update', text: 'Progress', questions: null } })
+    finish()
+    assert.equal(await reply, 'Draft complete')
+    assert.deepEqual(prompts, [])
+    assert.doesNotMatch(JSON.stringify(progress), /Which page|Contact|Premature/)
+  })
+}

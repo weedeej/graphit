@@ -168,7 +168,7 @@ function settled(canvas: CanvasDoc, stop = false): CanvasDoc {
   }
 }
 
-function migrateSavedInputs(doc: CanvasDoc, canvases: CanvasDoc[]) {
+function migrateSavedInputs(doc: CanvasDoc, canvases: CanvasDoc[], unavailable: ReadonlySet<string>) {
   const { graph, run } = doc
   let changed = migrateSavedGraph(graph)
   if (doc.groups !== undefined) {
@@ -179,7 +179,7 @@ function migrateSavedInputs(doc: CanvasDoc, canvases: CanvasDoc[]) {
     }
   }
   if (run) {
-    if (migrateReferenceKeys(doc, canvases)) changed = true
+    if (migrateReferenceKeys(doc, canvases, unavailable)) changed = true
     if (migrateSavedGraph(run.graph)) changed = true
     // Retire old launch requests without editing the tasks or their checkpoints.
     if ('appRestarts' in run) {
@@ -215,6 +215,55 @@ function restoredCanvas(doc: CanvasDoc) {
   return settled({ ...doc, usageAttempts: [...attempts.values()] })
 }
 
+function readIndex(path: string) {
+  const manifest = readOptional(path) as (Omit<Library, 'canvases'> & { canvases: string[] }) | undefined
+  if (manifest === undefined) return
+  if (!manifest) throw new Error('Invalid project library at ' + path)
+  const { projects, canvases: ids, tabs, activeId, autoCompleteDays, lastCanvasProjectId } = manifest
+  if (!Array.isArray(projects) || !projects.every(p =>
+    typeof p?.id === 'string' && typeof p.folder === 'string' && isAbsolute(p.folder) &&
+    validModelPreferences(p.modelPreferences) &&
+    (p.experiment === undefined || validExperiment(p.experiment))) ||
+    new Set(projects.map(p => p.id)).size !== projects.length ||
+    (lastCanvasProjectId !== undefined && !projects.some(p => p.id === lastCanvasProjectId && p.modelPreferences?.lastCanvas)) ||
+    !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
+    new Set(ids).size !== ids.length || !validTabs(ids, tabs, activeId) || !validAutoCompleteDays(autoCompleteDays)) {
+    throw new Error('Invalid project library at ' + path)
+  }
+  return manifest
+}
+
+function loadCanvas(path: string, id: string, projects: Project[]) {
+  const doc = readOptional(path) as (CanvasDoc & { launches?: LaunchReceipt[] }) | undefined
+  if (!doc || doc.id !== id || !projects.some(p => p.id === doc.projectId) ||
+    (doc.completed !== undefined && typeof doc.completed !== 'boolean') ||
+    !Array.isArray(doc.progress) || !Array.isArray(doc.activity)) throw new Error('Invalid canvas at ' + path)
+  checkGraph(doc.graph)
+  const { launches } = doc
+  if (launches !== undefined) {
+    if (!validLaunches(launches)) throw new Error('Invalid launch history at ' + path)
+    delete doc.launches
+  }
+  if ((doc.usageAttempts !== undefined && (!Array.isArray(doc.usageAttempts) ||
+      !doc.usageAttempts.every(a => typeof a?.attemptId === 'string' && a.attemptId.trim() && typeof a.nodeId === 'string' &&
+        (a.stepIndex === undefined || (Number.isSafeInteger(a.stepIndex) && a.stepIndex >= 0)) &&
+        ['running', 'stopped', 'failed', 'completed'].includes(a.status)))) ||
+    !validRun(doc)) throw new Error('Invalid checkpoint at ' + path)
+  const tasks = new Map((doc.run?.graph ?? doc.graph).nodes.filter(n => !n.additionOf && !n.rejected).map(n => [n.id, n]))
+  // An earlier run cannot authorize results or activity for a task currently under review.
+  for (const node of doc.graph.nodes) if (node.pending) tasks.delete(node.id)
+  if (!doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string') ||
+    (doc.gitReviews !== undefined && (!Array.isArray(doc.gitReviews) ||
+      !doc.gitReviews.every(r => typeof r?.nodeId === 'string' && typeof r.key === 'string'))) ||
+    new Set(doc.progress.map(p => p?.nodeId)).size !== doc.progress.length ||
+    !doc.progress.every(p => validProgress(p, tasks.get(p?.nodeId), doc.activity))) {
+    throw new Error('Invalid checkpoint at ' + path)
+  }
+  // Older canvases have only a file timestamp. Read it before recovering interrupted runs.
+  if (!Number.isFinite(doc.lastInteractedAt)) doc.lastInteractedAt = statSync(path).mtime.getTime()
+  return { doc, restored: restoredCanvas(doc), launches }
+}
+
 function accepts(canvas: CanvasDoc, dispatchId?: string, nodeId?: string, attempt?: UsageAttempt) {
   const { run } = canvas
   if (dispatchId !== undefined && run?.dispatchId !== dispatchId) return false
@@ -247,6 +296,8 @@ function requireResolvedDecisions(canvas: CanvasDoc, nodeId: string) {
 export class LibraryStore {
   readonly data: Library
   private readonly index: string
+  private readonly indexedIds: string[] = []
+  private readonly unavailable = new Set<string>()
   // A legacy desktop draft can initialize a newly created canvas once.
   // Restored graphs and frames always require their original edit base.
   private readonly fresh = new WeakSet<CanvasDoc>()
@@ -259,7 +310,7 @@ export class LibraryStore {
     private readonly onCheckpointsChanged?: (canvas: CanvasDoc) => void,
   ) {
     this.index = join(profile, 'library.json')
-    const manifest = readOptional(this.index)
+    const manifest = readIndex(this.index)
     if (manifest === undefined) {
       this.data = { projects: [], canvases: [], tabs: [], activeId: '' }
       const legacy = readOptional(join(profile, 'workspace.json')) as { workspace: string } | undefined
@@ -285,61 +336,37 @@ export class LibraryStore {
       this.saveIndex(this.data)
       return
     }
-    const { projects, canvases: ids, tabs, activeId, autoCompleteDays, lastCanvasProjectId } =
-      manifest as Omit<Library, 'canvases'> & { canvases: string[] }
-    if (!Array.isArray(projects) || !projects.every(p =>
-      typeof p?.id === 'string' && typeof p.folder === 'string' && isAbsolute(p.folder) &&
-      validModelPreferences(p.modelPreferences) &&
-      (p.experiment === undefined || validExperiment(p.experiment))) ||
-      new Set(projects.map(p => p.id)).size !== projects.length ||
-      (lastCanvasProjectId !== undefined && !projects.some(p => p.id === lastCanvasProjectId && p.modelPreferences?.lastCanvas)) ||
-      !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
-      new Set(ids).size !== ids.length || !validTabs(ids, tabs, activeId) || !validAutoCompleteDays(autoCompleteDays)) {
-      throw new Error('Invalid project library at ' + this.index)
-    }
-    const migrated = new Set<string>()
-    const canvases = ids.map(id => {
-      const path = join(this.folder(id), 'canvas.json')
-      const doc = readOptional(path) as (CanvasDoc & { launches?: LaunchReceipt[] }) | undefined
-      if (!doc || doc.id !== id || !projects.some(p => p.id === doc.projectId) ||
-        (doc.completed !== undefined && typeof doc.completed !== 'boolean') ||
-        !Array.isArray(doc.progress) || !Array.isArray(doc.activity)) throw new Error('Invalid canvas at ' + path)
-      checkGraph(doc.graph)
-      if (doc.launches !== undefined) {
-        if (!validLaunches(doc.launches)) throw new Error('Invalid launch history at ' + path)
-        this.launches.set(id, doc.launches)
-        delete doc.launches
+    const { projects, canvases: ids, tabs, activeId, autoCompleteDays, lastCanvasProjectId } = manifest
+    this.indexedIds = ids
+    const canvases: CanvasDoc[] = []
+    const restored: CanvasDoc[] = []
+    for (const id of ids) {
+      try {
+        const saved = loadCanvas(join(this.folder(id), 'canvas.json'), id, projects)
+        canvases.push(saved.doc)
+        restored.push(saved.restored)
+        if (saved.launches) this.launches.set(id, saved.launches)
+      } catch {
+        // Keep the original file and its history intact for a later repair.
+        this.unavailable.add(id)
+        console.error('Could not open saved canvas ' + id)
       }
-      if ((doc.usageAttempts !== undefined && (!Array.isArray(doc.usageAttempts) ||
-          !doc.usageAttempts.every(a => typeof a?.attemptId === 'string' && a.attemptId.trim() && typeof a.nodeId === 'string' &&
-            (a.stepIndex === undefined || (Number.isSafeInteger(a.stepIndex) && a.stepIndex >= 0)) &&
-            ['running', 'stopped', 'failed', 'completed'].includes(a.status)))) ||
-        !validRun(doc)) throw new Error('Invalid checkpoint at ' + path)
-      const tasks = new Map((doc.run?.graph ?? doc.graph).nodes.filter(n => !n.additionOf && !n.rejected).map(n => [n.id, n]))
-      // An earlier run cannot authorize results or activity for a task currently under review.
-      for (const node of doc.graph.nodes) if (node.pending) tasks.delete(node.id)
-      if (!doc.activity.every(a => tasks.has(a?.nodeId) && typeof a.id === 'string' && typeof a.text === 'string') ||
-        (doc.gitReviews !== undefined && (!Array.isArray(doc.gitReviews) ||
-          !doc.gitReviews.every(r => typeof r?.nodeId === 'string' && typeof r.key === 'string'))) ||
-        new Set(doc.progress.map(p => p?.nodeId)).size !== doc.progress.length ||
-        !doc.progress.every(p => validProgress(p, tasks.get(p?.nodeId), doc.activity))) {
-        throw new Error('Invalid checkpoint at ' + path)
-      }
-      // Older canvases have only a file timestamp. Read it before recovering interrupted runs.
-      if (!Number.isFinite(doc.lastInteractedAt)) doc.lastInteractedAt = statSync(path).mtime.getTime()
-      return doc
-    })
-    // Old reference keys can only be verified once every source canvas is loaded.
-    for (const doc of canvases) {
-      if (migrateSavedInputs(doc, canvases)) migrated.add(doc.id)
     }
-    for (const project of projects) checkProjectPins(project, canvases)
+    for (const project of projects) checkProjectPins(project, canvases, this.unavailable)
+    const open = tabs.filter(id => !this.unavailable.has(id))
+    const active = this.unavailable.has(activeId)
+      ? tabs.slice(tabs.indexOf(activeId) + 1).find(id => !this.unavailable.has(id)) ?? open.at(-1) ?? ''
+      : activeId
     this.data = {
-      projects, canvases, tabs, activeId, ...(autoCompleteDays !== undefined && { autoCompleteDays }),
+      projects, canvases, tabs: open, activeId: active, ...(autoCompleteDays !== undefined && { autoCompleteDays }),
       ...(lastCanvasProjectId !== undefined && { lastCanvasProjectId }),
     }
-    const restored = this.recover(canvases.map(restoredCanvas), true)
-    restored.forEach((doc, i) => {
+    // Check old reference keys only against sources that passed restoration.
+    const migrated = new Set<string>()
+    for (const doc of restored) {
+      if (migrateSavedInputs(doc, restored, this.unavailable)) migrated.add(doc.id)
+    }
+    this.recover(restored, true).forEach((doc, i) => {
       if (migrated.has(doc.id) || !isDeepStrictEqual(doc, canvases[i])) this.write(doc, canvases[i])
     })
   }
@@ -347,13 +374,15 @@ export class LibraryStore {
   private recover(restored: CanvasDoc[], verifyCheckpoints = false) {
     // Settle every canvas first. Pruning a referenced result can in turn
     // invalidate its consumers, regardless of their order in the library.
+    const initial = restored
     let removed
     do {
       removed = false
       restored = restored.map(doc => {
         if (doc.run?.status === 'running') return doc
         const { folder, modelPreferences } = this.project(doc.projectId)
-        const next = recoverInputs(doc, doc.graph, folder, restored, verifyCheckpoints, modelPreferences)
+        const next = recoverInputs(doc, doc.graph, folder, restored, verifyCheckpoints, modelPreferences,
+          this.unavailable, initial)
         if (next.progress.length < doc.progress.length) removed = true
         next.activity = activityAfterEdit(doc.graph, doc.activity)
         return next
@@ -369,12 +398,16 @@ export class LibraryStore {
   }
 
   private saveIndex(data: Library) {
-    saveJson(this.index, { ...data, canvases: data.canvases.map(c => c.id) })
+    const canvases = data.canvases.map(c => c.id)
+    // Failed loads are absent from the editor. Reinsert their IDs in manifest order.
+    for (const id of this.unavailable) canvases.splice(this.indexedIds.indexOf(id), 0, id)
+    saveJson(this.index, { ...data, canvases })
     Object.assign(this.data, data)
     if (data.lastCanvasProjectId === undefined) delete this.data.lastCanvasProjectId
   }
 
   private write(doc: CanvasDoc, previous?: CanvasDoc, index = this.data, launch?: LaunchReceipt) {
+    if (this.unavailable.has(doc.id)) throw new Error('Canvas unavailable.')
     const folder = this.folder(doc.id)
     const path = join(folder, 'canvas.json')
     const prior = this.launches.get(doc.id)
@@ -412,6 +445,7 @@ export class LibraryStore {
   }
 
   canvas(id: unknown) {
+    if (typeof id === 'string' && this.unavailable.has(id)) throw new Error('Canvas unavailable.')
     const canvas = this.data.canvases.find(item => item.id === id)
     if (!canvas) throw new Error('Unknown canvas.')
     return canvas
@@ -461,7 +495,7 @@ export class LibraryStore {
 
   private savePins(project: Project, pins: ProjectPin[]) {
     const updated = { ...project, pins }
-    checkProjectPins(updated, this.data.canvases)
+    checkProjectPins(updated, this.data.canvases, this.unavailable)
     const projects = this.data.projects.map(item => item === project ? updated : item)
     this.saveIndex({ ...this.data, projects })
     return pins
@@ -782,7 +816,8 @@ export class LibraryStore {
 
   private updateGraph(canvas: CanvasDoc, graph: Graph, groups: unknown = canvas.groups) {
     const project = this.project(canvas.projectId)
-    const next = recoverInputs(settled(canvas), graph, project.folder, this.data.canvases, false, project.modelPreferences)
+    const next = recoverInputs(settled(canvas), graph, project.folder, this.data.canvases, false, project.modelPreferences,
+      this.unavailable)
     if (groups !== undefined) next.groups = normalizeCanvasGroups(graph, groups)
     const activity = activityAfterEdit(graph, canvas.activity)
     if (canvas.gitReviews) next.gitReviews = canvas.gitReviews.filter(r => graph.nodes.some(node => node.id === r.nodeId))

@@ -118,6 +118,59 @@ test('a legacy linked checkpoint survives a later rename only if its original in
   assert.deepEqual(open().begin(id, 'resume').map(p => p.output), ['files', 'structure'])
 })
 
+test('an unreadable source invalidates attached links and their consumers even without saved reference keys', t => {
+  const { store, open, id, source, profile } = setup(t)
+  const original = store.newCanvas(source.projectId)
+  store.edit(original.id, structuredClone(example))
+  const path = (id: string) => join(profile, 'canvases', id, 'canvas.json')
+
+  const linked = structuredClone(example)
+  const [, docs, structure] = linked.nodes
+  docs.context = { references: [{ id: original.id, nodeId: 'files' }] }
+  structure.title = '@Notes'
+  structure.mentions = { title: [{ id: original.id, start: 0, end: 6 }] }
+  structure.context = { detachedMentions: [{ id: original.id }] }
+  store.edit(source.id, linked)
+  run(store, source.id)
+  const saved = structuredClone(store.canvas(source.id))
+  delete saved.run!.nodes.find(node => node.nodeId === docs.id)!.referenceKey
+  writeFileSync(path(source.id), JSON.stringify(saved))
+
+  const consumer = structuredClone(example)
+  for (const task of consumer.nodes.slice(1, 3)) {
+    task.instruction = 'Review @Report'
+    task.mentions = { instruction: [{ id: source.id, nodeId: task.id, start: 7, end: 14 }] }
+  }
+  store.edit(id, consumer)
+  run(store, id)
+  // Older consumers have only their graph and progress, and may load before the source.
+  writeFileSync(path(id), JSON.stringify({ ...store.canvas(id), run: undefined }))
+  writeFileSync(path(original.id), '{')
+
+  const restored = open()
+  for (const canvasId of [source.id, id]) {
+    assert.deepEqual(restored.canvas(canvasId).progress.map(p => p.output), ['files', 'structure'])
+    const { plan } = restored.dispatch(canvasId, 'resume')
+    assert.deepEqual(plan.retained.map(p => p.output), ['files', 'structure'])
+    assert.deepEqual(plan.pending.map(node => node.id), ['docs', 'overview'])
+  }
+})
+
+test('a legacy mention cannot resume from a digest of the empty reference list when its canvas is unreadable', t => {
+  const { store, open, id, source, profile } = setup(t)
+  const graph = structuredClone(example)
+  graph.nodes[1].title = '@Notes'
+  graph.nodes[1].mentions = { title: [{ id: source.id, start: 0, end: 6 }] }
+  store.edit(id, graph)
+  run(store, id)
+  const saved = structuredClone(store.canvas(id))
+  const docs = saved.run!.nodes.find(node => node.nodeId === 'docs')!
+  docs.referenceKey = createHash('sha256').update('[]').digest('hex')
+  writeFileSync(join(profile, 'canvases', id, 'canvas.json'), JSON.stringify(saved))
+  writeFileSync(join(profile, 'canvases', source.id, 'canvas.json'), '{')
+  assert.deepEqual(open().begin(id, 'resume').map(p => p.output), ['files', 'structure'])
+})
+
 test('resume checks the instructions of a canvas mentioned in the title even without any outputs', t => {
   const { store, open, id, source } = setup(t)
   const graph = structuredClone(example)

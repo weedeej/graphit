@@ -101,7 +101,7 @@ export function checkPinDraft(value: unknown, source: PinSource): asserts value 
   if (looksSensitive(value.text)) throw new Error('Remove credentials and secrets before pinning.')
 }
 
-export function checkProjectPins(project: Project, canvases: CanvasDoc[]) {
+export function checkProjectPins(project: Project, canvases: CanvasDoc[], unavailable?: ReadonlySet<string>) {
   const { pins } = project
   if (pins === undefined) return
   if (!Array.isArray(pins)) throw new Error('Invalid project pins.')
@@ -116,6 +116,8 @@ export function checkProjectPins(project: Project, canvases: CanvasDoc[]) {
     if ('canvasId' in source) {
       // Nodes can be removed after pinning. Their attempts stay with the original canvas.
       const canvas = canvases.find(doc => doc.id === source.canvasId)
+      // The index still owns this source. Verify its project and attempt when it can be read again.
+      if (!canvas && unavailable?.has(source.canvasId)) continue
       if (canvas?.projectId !== project.id || (source.attemptId !== undefined && !canvas.usageAttempts?.some(
         attempt => attempt.attemptId === source.attemptId && attempt.nodeId === source.nodeId,
       ))) throw new Error('Invalid project pin source.')

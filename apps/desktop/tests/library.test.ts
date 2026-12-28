@@ -1,12 +1,13 @@
 // node_modules/.bin/esbuild tests/library.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
 import { chooseCanvasModel, chooseModel, resolveModelSettings } from '../src/model-preferences'
 import { example, seedExample } from './example.mjs'
+import { assertUnavailableCanvas } from './unavailable-canvas'
 
 function emptyProfile(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-checkpoints-')))
@@ -223,6 +224,89 @@ test('open tabs survive restart and closed canvases keep their project and run f
   assert.throws(() => closed.workspace('../outside'))
 })
 
+test('a damaged active canvas survives healthy edits and index changes and reopens after repair', t => {
+  const { profile, open, b } = setup(t)
+  const store = open()
+  const healthy = store.canvas(store.data.activeId)
+  store.begin(healthy.id, 'run')
+  store.activity(healthy.id, { nodeId: 'files', id: 'message', kind: 'commentary', text: 'Inspecting files' })
+  store.checkpoint(healthy.id, { nodeId: 'files', status: 'completed', output: 'README.md' })
+  store.interrupt(healthy.id)
+  const damaged = store.newCanvas(healthy.projectId)
+  store.edit(damaged.id, { ...example, title: 'Before damage' })
+  const other = store.openProject(b).canvas
+  store.setTabs([other.id, damaged.id, healthy.id], damaged.id)
+
+  const folder = join(profile, 'canvases', damaged.id)
+  const path = join(folder, 'canvas.json')
+  const original = readFileSync(path)
+  const versions = join(folder, 'versions')
+  const snapshots = () => readdirSync(versions).map(name => [name, readFileSync(join(versions, name))])
+  const before = snapshots()
+  assert.ok(before.length)
+  const partial = original.subarray(0, -1)
+  writeFileSync(path, partial)
+
+  const restored = assertUnavailableCanvas(profile, damaged.id)
+  assert.deepEqual(restored.data.projects, store.data.projects)
+  assert.deepEqual(restored.data.tabs, [other.id, healthy.id])
+  assert.equal(restored.data.activeId, healthy.id)
+  assert.deepEqual(restored.canvas(healthy.id), healthy)
+  assert.deepEqual(restored.canvas(other.id), other)
+  assert.throws(() => restored.edit(damaged.id, example))
+  assert.throws(() => restored.setTabs([damaged.id], damaged.id))
+  const edited = { ...healthy.graph, title: 'After restart' }
+  restored.edit(healthy.id, edited)
+  restored.setTabs([healthy.id, other.id], other.id)
+  const reopened = assertUnavailableCanvas(profile, damaged.id)
+  assert.deepEqual(reopened.data.tabs, [healthy.id, other.id])
+  assert.equal(reopened.data.activeId, other.id)
+  assert.deepEqual(reopened.canvas(healthy.id).graph, edited)
+  assert.deepEqual(reopened.canvas(healthy.id).activity, healthy.activity)
+  assert.deepEqual(reopened.begin(healthy.id, 'resume'), healthy.progress)
+  assert.deepEqual(readFileSync(path), partial)
+  assert.deepEqual(snapshots(), before)
+
+  writeFileSync(path, original)
+  assert.deepEqual(open().canvas(damaged.id), damaged)
+})
+
+test('a project with a missing canvas can add a new one without replacing the missing file', t => {
+  const { profile, open } = setup(t)
+  const store = open()
+  const canvas = store.canvas(store.data.activeId)
+  const path = join(profile, 'canvases', canvas.id, 'canvas.json')
+  const original = readFileSync(path)
+  rmSync(path)
+  const restored = open()
+  assert.deepEqual(restored.data.tabs, [])
+  assert.equal(restored.data.activeId, '')
+  assert.deepEqual(restored.data.canvases, [])
+  assert.deepEqual(restored.data.projects, store.data.projects)
+  const added = restored.newCanvas(canvas.projectId)
+  assert.notEqual(added.id, canvas.id)
+  assert.deepEqual(open().canvas(added.id), added)
+  assert.equal(existsSync(path), false)
+  writeFileSync(path, original)
+  assert.deepEqual(open().canvas(canvas.id), canvas)
+})
+
+test('a conflicting canvas ID or usage history leaves the other canvas accessible', t => {
+  const { profile, open } = setup(t)
+  const store = open()
+  const healthy = store.canvas(store.data.activeId)
+  const damaged = store.newCanvas(healthy.projectId)
+  store.edit(damaged.id, { ...example, title: 'Other work' })
+  const path = join(profile, 'canvases', damaged.id, 'canvas.json')
+  const usageAttempts = ['files', 'docs'].map(nodeId => ({ nodeId, attemptId: 'same', status: 'completed' }))
+  for (const change of [{ id: healthy.id }, { usageAttempts }]) {
+    writeFileSync(path, JSON.stringify({ ...damaged, ...change }))
+    const restored = assertUnavailableCanvas(profile, damaged.id)
+    assert.equal(restored.data.activeId, healthy.id)
+    assert.deepEqual(restored.data.canvases, [healthy])
+  }
+})
+
 test('manual canvas completion keeps tabs, live work and linked results across restart', t => {
   const { open } = setup(t)
   const store = open()
@@ -352,7 +436,7 @@ function interruptedHandoff(t: TestContext) {
   } })
   store.activity(id, { nodeId, kind: 'steer', id: 'later', text: 'Ignore generated files.' })
   store.activity(id, { nodeId, kind: 'steer', id: 'peer', sender: 'Other node', text: 'Publish the guide.' })
-  return { open, id, path: join(profile, 'canvases', id, 'canvas.json') }
+  return { open, profile, id, path: join(profile, 'canvases', id, 'canvas.json') }
 }
 
 test('interrupted handoff survives another restart during resume and clears when the task changes', t => {
@@ -374,7 +458,7 @@ test('interrupted handoff survives another restart during resume and clears when
 })
 
 test('a malformed handoff cannot resume work outside the approved task or fake completed steps', t => {
-  const { open, path } = interruptedHandoff(t)
+  const { profile, id, path } = interruptedHandoff(t)
   const canvas = JSON.parse(readFileSync(path, 'utf8'))
   const { handoff } = canvas.progress[0]
   const [first, second] = handoff.steps
@@ -387,7 +471,7 @@ test('a malformed handoff cannot resume work outside the approved task or fake c
     canvas.progress[0].handoff = { ...handoff, ...change }
     const contents = JSON.stringify(canvas)
     writeFileSync(path, contents)
-    assert.throws(open, /Invalid checkpoint/)
+    assertUnavailableCanvas(profile, id)
     assert.equal(readFileSync(path, 'utf8'), contents)
   }
 })
@@ -495,6 +579,23 @@ test('invalid library data cannot overwrite a saved canvas or silently revert to
   assert.throws(open)
   assert.equal(readFileSync(path, 'utf8'), contents)
   assert.equal(readFileSync(join(profile, 'library.json'), 'utf8'), '{')
+})
+
+test('invalid canvas IDs and tab metadata still invalidate the index even when a canvas is unreadable', t => {
+  const { profile, open } = setup(t)
+  const { activeId } = open().data
+  const index = join(profile, 'library.json')
+  const saved = JSON.parse(readFileSync(index, 'utf8'))
+  writeFileSync(join(profile, 'canvases', activeId, 'canvas.json'), '{')
+  for (const change of [
+    { canvases: [activeId, '../outside'] }, { canvases: [activeId, activeId] },
+    { tabs: [activeId, 'unknown'] }, { tabs: [activeId, activeId] }, { activeId: 'unknown' },
+  ]) {
+    const contents = JSON.stringify({ ...saved, ...change })
+    writeFileSync(index, contents)
+    assert.throws(open, /Invalid project library/)
+    assert.equal(readFileSync(index, 'utf8'), contents)
+  }
 })
 
 const proposal = {
@@ -706,7 +807,7 @@ test('canvas proposal keeps earlier run results but cannot reuse approval from t
   const activity = [{ nodeId: docs.id, id: 'message', kind: 'commentary', text: 'Unapproved' }]
   for (const fields of [{ progress }, { activity }]) {
     writeFileSync(path, JSON.stringify({ ...canvas, ...fields }))
-    assert.throws(open, /Invalid checkpoint/)
+    assertUnavailableCanvas(profile, id)
   }
 })
 
@@ -741,12 +842,12 @@ test('canvas proposal cannot reload ambiguous review flags or unapproved checkpo
   for (const fields of [{ pending: false }, { rejected: true }, { pending: undefined, rejected: 'true' }]) {
     const graph = { ...canvas.graph, nodes: [{ ...first, ...fields }, ...rest] }
     writeFileSync(path, JSON.stringify({ ...canvas, graph }))
-    assert.throws(open, /Invalid Graphit graph/)
+    assertUnavailableCanvas(profile, canvas.id)
   }
   const progress = [{ nodeId: first.id, status: 'completed' }]
   writeFileSync(path, JSON.stringify({ ...canvas, progress }))
-  assert.throws(open, /Invalid checkpoint/)
+  assertUnavailableCanvas(profile, canvas.id)
   const activity = [{ nodeId: first.id, id: 'message', kind: 'commentary', text: 'Unapproved' }]
   writeFileSync(path, JSON.stringify({ ...canvas, activity }))
-  assert.throws(open, /Invalid checkpoint/)
+  assertUnavailableCanvas(profile, canvas.id)
 })

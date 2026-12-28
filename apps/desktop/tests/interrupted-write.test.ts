@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { LibraryStore } from '../src/library'
 import { seedExample } from './example.mjs'
+import { assertUnavailableCanvas } from './unavailable-canvas'
 
 function setup(t: TestContext) {
   const profile = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-interrupted-')))
@@ -35,7 +36,7 @@ test('reopening after an interrupted write keeps the committed result and settle
 })
 
 test('an uncommitted document cannot replace a stopped checkpoint or conceal a damaged canvas', t => {
-  const { store, id, path, open } = setup(t)
+  const { store, id, path, open, profile } = setup(t)
   const earlier = readFileSync(path, 'utf8')
   store.checkpoint(id, { nodeId: 'docs', status: 'running' })
   store.stop(id)
@@ -46,8 +47,9 @@ test('an uncommitted document cannot replace a stopped checkpoint or conceal a d
   assert.equal(restored.progress.at(-1)?.status, 'stopped')
   assert.equal(readFileSync(path, 'utf8'), stopped)
   writeFileSync(path, '{')
-  assert.throws(open)
+  assertUnavailableCanvas(profile, id)
   assert.equal(readFileSync(path, 'utf8'), '{')
+  assert.equal(readFileSync(path + '.tmp', 'utf8'), earlier)
 })
 
 test('a blocked checkpoint write preserves the committed result and a retry records usage once', t => {

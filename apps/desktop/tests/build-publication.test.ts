@@ -8,6 +8,7 @@ import type { BuildDecision } from '../src/build-needs'
 import { LibraryStore } from '../src/library'
 import { buildDecisionsFor } from '../src/shared'
 import { example } from './example.mjs'
+import { assertUnavailableCanvas } from './unavailable-canvas'
 
 const runtime = { kind: 'runtime' as const, target: 'preview', producerIds: ['files'], reason: 'Exercise the preview.' }
 const artifact = { kind: 'artifact' as const, target: 'guide', producerIds: ['files'], reason: 'Review the guide.' }
@@ -29,7 +30,7 @@ function setup(t: TestContext) {
   store.begin(id, 'run')
   const { dispatchId } = canvas.run!
   const publish = (decisions: BuildDecision[]) => store.publishBuildDecisions(id, dispatchId, decisions)
-  return { store, canvas, id, open, publish, path: join(profile, 'canvases', id, 'canvas.json') }
+  return { store, canvas, id, open, publish, profile, path: join(profile, 'canvases', id, 'canvas.json') }
 }
 
 test('the shared snapshot reaches the producer and each affected child before dispatch', t => {
@@ -98,7 +99,7 @@ test('interrupted checks, Stop and late callbacks never carry a decision into a 
 })
 
 test('a saved decision cannot claim an undeclared need or readiness without matching evidence', t => {
-  const { store, id, canvas, path, open, publish } = setup(t)
+  const { store, id, canvas, path, profile, publish } = setup(t)
   assert.throws(() => publish([confirmed]), /Invalid build decision/)
   store.checkpoint(id, { nodeId: 'files', status: 'completed', output: 'Ready.' })
   for (const decision of [
@@ -109,6 +110,6 @@ test('a saved decision cannot claim an undeclared need or readiness without matc
     { ...satisfied, build: undefined },
   ]) {
     writeFileSync(path, JSON.stringify({ ...canvas, run: { ...canvas.run, buildDecisions: [decision] } }))
-    assert.throws(open, /Invalid checkpoint/)
+    assertUnavailableCanvas(profile, id)
   }
 })

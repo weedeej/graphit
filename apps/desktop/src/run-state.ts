@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { validVerifiedBuild, type BuildDecision } from './build-needs'
 import { checkGraph } from './graph-store'
 import { checkpointInputs, interruptProgress, prepareRun, retainCheckpoints, runOrder } from './plan'
-import { referenceKey } from './run-references'
+import { referenceKey, referencesMatch } from './run-references'
 import {
   hasPending, validModelPreferences, type CanvasDoc, type Graph, type ModelPreferences, type ModelSettings,
   type Progress, type RunMode, type UsageAttempt,
@@ -117,6 +117,7 @@ export function validRun(doc: CanvasDoc) {
 // canvas without run metadata can still prove reachability and parent readiness.
 export function recoverInputs(
   doc: CanvasDoc, graph: Graph, folder: string, docs: CanvasDoc[], verify = false, preferences?: ModelPreferences,
+  unavailable?: ReadonlySet<string>, initial = docs,
 ): CanvasDoc {
   const { run } = doc
   if (!run && !doc.progress.length) return { ...doc, graph }
@@ -137,8 +138,7 @@ export function recoverInputs(
     const state = states.get(id)
     if ((!valid.has(id) && !changedModels.has(id)) ||
       inputs.some(parent => !valid.has(parent) || ((event || changedModels.has(id)) && !completed.has(parent))) ||
-      (state?.referenceKey !== undefined &&
-        state.referenceKey !== referenceKey(tasks.get(id)!, canvas, docs)) ||
+      !referencesMatch(tasks.get(id)!, canvas, docs, state?.referenceKey, unavailable, initial) ||
       (event?.status === 'completed' && !event.output?.trim()) ||
       (state && (state.status === 'completed') !== (event?.status === 'completed')) ||
       (verify && state && state.status !== 'stale' && state.checkpointKey !== checkpointKey(event))) {

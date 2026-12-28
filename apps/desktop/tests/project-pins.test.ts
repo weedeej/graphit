@@ -17,7 +17,7 @@ function setup(t: TestContext) {
   const { id: canvasId, projectId } = store.canvas(store.data.activeId)
   const other = join(profile, 'other')
   mkdirSync(other)
-  return { store, open, projectId, source: { canvasId, nodeId: 'files' }, other, path: join(profile, 'library.json') }
+  return { profile, store, open, projectId, source: { canvasId, nodeId: 'files' }, other, path: join(profile, 'library.json') }
 }
 
 const draft = { kind: 'decision', scope: 'project', text: 'Use the local cache.' }
@@ -93,6 +93,45 @@ test('source history survives node removal without allowing new pins from the re
   assert.throws(() => restored.createPin(projectId, origin, draft))
   restored.changePin(projectId, pin.id, pin.revision, null)
   assert.deepEqual(pinsFor(open().project(projectId)), [])
+})
+
+test('saved pins survive an unavailable source while new pins still require a valid source', t => {
+  const { profile, store, projectId, source, open } = setup(t)
+  const sibling = store.newCanvas(projectId)
+  const origin = { ...source, attemptId: 'run' }
+  store.usage(source.canvasId, { nodeId: source.nodeId, attemptId: origin.attemptId, status: 'completed' })
+  const [pin] = store.createPin(projectId, origin, draft)
+  const path = join(profile, 'canvases', source.canvasId, 'canvas.json')
+  const original = readFileSync(path, 'utf8')
+  writeFileSync(path, '{')
+
+  const restored = open()
+  assert.deepEqual(pinsFor(restored.project(projectId)), [pin])
+  assert.throws(() => restored.createPin(projectId, origin, draft))
+  const healthy = { canvasId: sibling.id, nodeId: sibling.graph.nodes[0].id }
+  assert.throws(() => restored.createPin(projectId, { ...healthy, attemptId: origin.attemptId }, draft))
+  const [, added] = restored.createPin(projectId, healthy, { ...draft, text: 'Do not sync.' })
+  assert.deepEqual(pinsFor(open().project(projectId)), [pin, added])
+  assert.equal(readFileSync(path, 'utf8'), '{')
+
+  writeFileSync(path, original)
+  const repaired = open()
+  assert.deepEqual(repaired.canvas(source.canvasId), JSON.parse(original))
+  assert.deepEqual(pinsFor(repaired.project(projectId)), [pin, added])
+})
+
+test('an unavailable source cannot excuse malformed pins or sources absent from the index', t => {
+  const { profile, store, projectId, source, open, path } = setup(t)
+  const [pin] = store.createPin(projectId, source, draft)
+  writeFileSync(join(profile, 'canvases', source.canvasId, 'canvas.json'), '{')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  for (const change of [{ revision: 0 }, { source: { ...source, canvasId: 'unknown' } }]) {
+    manifest.projects[0].pins = [{ ...pin, ...change }]
+    const contents = JSON.stringify(manifest)
+    writeFileSync(path, contents)
+    assert.throws(open, /project pin/i)
+    assert.equal(readFileSync(path, 'utf8'), contents)
+  }
 })
 
 test('invalid drafts, forged metadata and failed writes leave all pins unchanged', t => {

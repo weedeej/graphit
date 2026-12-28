@@ -10,6 +10,7 @@ import { createWorktree } from '../src/git-worktree'
 import { LibraryStore } from '../src/library'
 import type { ResultOrigin } from '../src/shared'
 import { seedExample } from './example.mjs'
+import { assertUnavailableCanvas } from './unavailable-canvas'
 
 const instruction = 'Try a different layout.'
 const evidence = { source: 'Map the workspace', quote: 'The layout is in layout.txt.' }
@@ -47,7 +48,7 @@ async function setup(t: TestContext) {
     const { folder, checkout } = await createWorktree(join(base, 'alternatives'), repo, repo.head!, name)
     return store.addExperiment(folder, { checkout, origin, projectId: source.projectId }, instruction, evidence)
   }
-  return { base, root, open, store, git, source, branch }
+  return { base, root, profile, open, store, git, source, branch }
 }
 
 test('alternatives require review and retain independent projects, edits and run folders after Stop and reopen', async t => {
@@ -119,11 +120,11 @@ test('a changed or missing checkout blocks the experiment without switching bran
 })
 
 test('saved results cannot use a moving Git reference in place of the recorded commit', async t => {
-  const { root, store, source, open } = await setup(t)
+  const { root, store, source, profile } = await setup(t)
   store.begin(source.id, 'run')
   store.checkpoint(source.id, {
     nodeId: source.graph.nodes[0].id, status: 'completed', output: evidence.quote,
     resultRevisions: [{ root, head: 'HEAD' }],
   })
-  assert.throws(open, /Invalid checkpoint/)
+  assertUnavailableCanvas(profile, source.id)
 })

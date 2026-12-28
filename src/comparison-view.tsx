@@ -11,7 +11,7 @@ import { diffLines } from './git-diff-lines'
 import { previewChoices } from './preview-choices'
 import { PreviewSurface } from './preview-surface'
 import { useBrowserPreview, type PreviewChoice } from './result-preview'
-import { sameExperimentGroup, type Experiment, type Project } from './shared'
+import { experimentGroups, type ExperimentGroup, type Project } from './shared'
 import { message } from './workspace'
 import './comparison-view.css'
 
@@ -21,7 +21,6 @@ type View = keyof typeof views
 type Alternative = Comparison['alternatives'][number]
 type FileDiffData = Alternative['files'][number]
 type Results = Comparison['evidence'][number]['results']
-type Group = { anchorId: string; experiment: Experiment }
 type Selection = { selected: Set<string>; toggle: (ids: string[], value: boolean) => void }
 
 function Choice({ label, ids, selection, disabled }: {
@@ -168,7 +167,7 @@ function Column({ alternative, results, view, selection, showBase }: {
   )
 }
 
-function ComparisonDialog({ groups, close }: { groups: Group[]; close: () => void }) {
+function ComparisonDialog({ groups, close }: { groups: ExperimentGroup[]; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [anchor, setAnchor] = useState(groups[0].anchorId)
   const [comparison, setComparison] = useState<Comparison>()
@@ -303,17 +302,7 @@ function ComparisonDialog({ groups, close }: { groups: Group[]; close: () => voi
 
 export const ComparisonButton = memo(function ComparisonButton({ projects, projectId }: { projects: Project[]; projectId: string }) {
   const [open, setOpen] = useState(false)
-  const groups = useMemo(() => {
-    const groups: Group[] = []
-    for (const { id, experiment } of projects) {
-      if (!experiment) continue
-      if (id === projectId) groups.unshift({ anchorId: id, experiment })
-      else if (experiment.projectId === projectId && !groups.some(group => sameExperimentGroup(group.experiment, experiment))) {
-        groups.push({ anchorId: id, experiment })
-      }
-    }
-    return groups
-  }, [projectId, projects])
+  const groups = useMemo(() => experimentGroups(projects, projectId), [projectId, projects])
   if (!groups.length) return null
   return <>
     <button type="button" className="comparison-button" title={title} aria-label={title} aria-haspopup="dialog"

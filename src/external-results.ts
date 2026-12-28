@@ -8,6 +8,7 @@ import { previewChoices } from './preview-choices'
 import { pinKinds, pinScopes } from './project-pins'
 import { parseReply, renderedReply } from './reply-markdown'
 import { validResultNotes, type PassageNote, type ResultEvidence, type ResultNote } from './result-evidence'
+import type { ResultOrigin } from './shared'
 import { sourceTargets } from './source-targets'
 
 const nonblank = z.string().regex(/\S/)
@@ -112,6 +113,12 @@ export function externalResult(application: ResultApplication, input: ResultInpu
     if (!settled) throw new ExternalTargetError('Choose a settled, nonempty result.')
   }
 
+  function origin(): ResultOrigin {
+    requireOutput()
+    const target = ids.chatId === undefined ? { canvasId: ids.canvasId, nodeId: ids.nodeId } : ids
+    return { ...target, ...(latest && { attemptId: latest.attemptId }) }
+  }
+
   function checkPassage({ quote, plain, start, end }: Passage) {
     const text = plain ? output : rendered
     const stop = end ?? start + quote.length
@@ -192,5 +199,5 @@ export function externalResult(application: ResultApplication, input: ResultInpu
     return externalResult(application, input, scope).view()
   }
 
-  return { view, evidence, open, preview, save, requireOutput }
+  return { view, evidence, open, preview, save, requireOutput, origin }
 }

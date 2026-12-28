@@ -1,6 +1,8 @@
 import { isAbsolute } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import type { LiveChat } from './background'
+import { ExternalTargetError, targetUnavailable } from './external-targets'
+import { gitAccess, type GitAccess } from './git-access'
 import { gitChanges } from './git-changes'
 import { createWorktree } from './git-worktree'
 import type { LibraryStore } from './library'
@@ -68,21 +70,29 @@ function resultSource(store: LibraryStore, chats: Chats, origin: ResultOrigin, o
   }
 }
 
-export function resultBranch(store: LibraryStore, chats: Chats, target: unknown, output: unknown) {
+export function resultBranch(store: LibraryStore, chats: Chats, target: unknown, output: unknown, scope?: GitAccess) {
   if (!validResultOrigin(target) || typeof output !== 'string' || !output.trim()) throw new Error('Invalid result source.')
   const origin = target
-  const read = () => resultSource(store, chats, origin, output)
+  const access = scope && gitAccess(store, scope)
+  const read = () => {
+    if (scope && (!access?.current() ||
+      ('chatId' in origin ? origin.projectId : store.canvas(origin.canvasId).projectId) !== scope.projectId)) {
+      throw new ExternalTargetError(targetUnavailable)
+    }
+    return resultSource(store, chats, origin, output)
+  }
   const result = read()
   const { projectId, paths, revisions, evidence } = result
   const folder = store.projectFolder(projectId)
   const isolated = !!store.project(projectId).experiment
   function recheck() {
-    if (store.projectFolder(projectId) !== folder || !isDeepStrictEqual(read(), result)) {
+    if (!isDeepStrictEqual(read(), result) || store.projectFolder(projectId) !== folder) {
       throw new Error('This result has changed. Open the result again.')
     }
   }
   async function bases(): Promise<BranchBase[]> {
-    const repos = await gitChanges(folder, isolated ? [] : paths)
+    const workspace = access ? { folder, includeCheckout: access.includeCheckout } : folder
+    const repos = await gitChanges(workspace, isolated ? [] : paths)
     recheck()
     return repos.map(repo => {
       const saved = revisions?.find(entry => entry.root === repo.root)
@@ -90,15 +100,22 @@ export function resultBranch(store: LibraryStore, chats: Chats, target: unknown,
     })
   }
   async function create(parent: string, requested: unknown, branch: unknown, instruction: unknown) {
+    // The worktree will belong to a new project, outside any list of existing IDs.
+    function authorizeCreation() {
+      if (scope && (!scope.allProjects() || !access?.current())) throw new ExternalTargetError(targetUnavailable)
+    }
+    authorizeCreation()
     if (typeof instruction !== 'string' || !instruction.trim()) throw new Error('Enter instructions for this branch.')
     if (typeof branch !== 'string' || !branch.trim()) throw new Error('Enter a new branch name.')
     // Accept only a selection that is still available for this exact result.
-    // Never run Git in a directory or on a revision supplied by the renderer.
+    // Never run Git in a directory or on a revision supplied by the caller.
     const base = (await bases()).find(candidate => isDeepStrictEqual(candidate, requested))
     if (!base?.revision) throw new Error('The checkout or its changes have changed. Review the experiment again.')
-    const { folder, checkout } = await createWorktree(parent, base.repo, base.revision, branch, recheck)
+    const { folder, checkout } = await createWorktree(parent, base.repo, base.revision, branch, recheck, authorizeCreation)
     try {
-      return await store.addExperimentWithSelection(folder, { checkout, origin, projectId }, instruction, evidence)
+      authorizeCreation()
+      return await store.addExperimentWithSelection(folder, { checkout, origin, projectId }, instruction, evidence,
+        scope && (id => scope.allProjects() && access!.current() && scope.includeProject(id)))
     } catch (error) {
       throw new Error('Could not save the experiment. The worktree is at ' + folder + '. ' +
         (error instanceof Error ? error.message : String(error)))

@@ -1,8 +1,10 @@
 import { isDeepStrictEqual } from 'node:util'
 import { nodeResultActivity, nodeResultLabel, type Chats } from './experiment'
+import { ExternalTargetError, targetUnavailable } from './external-targets'
+import { gitAccess, type GitAccess } from './git-access'
 import { adoptGit, compareGit, type Adoption, type AdoptionReview, type Alternative, type GitComparison } from './git-compare'
 import type { LibraryStore } from './library'
-import { sameExperimentGroup, type Activity, type Progress } from './shared'
+import { experimentGroups, sameExperimentGroup, type Activity, type Progress } from './shared'
 
 type Result = {
   source: string
@@ -25,22 +27,50 @@ function validAdoption(value: unknown): value is Adoption {
     Array.isArray(ids) && ids.length > 0 && new Set(ids).size === ids.length && [...ids].every(identifier)
 }
 
-// The renderer selects a saved experiment. Its originating chat may already
-// be closed, and the selected Git checkout can differ from the project folder.
-function group(store: LibraryStore, anchorId: unknown) {
+export async function listExperimentGroups(store: LibraryStore, scope: GitAccess) {
+  const access = gitAccess(store, scope)
   function read() {
+    const projects = store.data.projects.filter(project => scope.includeProject(project.id))
+    if (!projects.some(project => project.id === scope.projectId)) throw new ExternalTargetError(targetUnavailable)
+    return experimentGroups(projects, scope.projectId)
+      .filter(({ experiment }) => projects.some(project => project.id === experiment.projectId))
+      .map(({ anchorId, experiment }) => ({ anchorId, projectId: experiment.projectId, root: experiment.checkout.root }))
+  }
+  const candidates = read()
+  const groups = []
+  for (const group of candidates) {
+    if (await access.includeCheckout(group.root)) groups.push(group)
+  }
+  if (!access.current() || !isDeepStrictEqual(candidates, read())) throw new ExternalTargetError(targetUnavailable)
+  return groups
+}
+
+// The caller selects a saved experiment. Its originating chat may already
+// be closed, and the selected Git checkout can differ from the project folder.
+async function group(store: LibraryStore, anchorId: unknown, scope?: GitAccess) {
+  const access = scope && gitAccess(store, scope)
+  function read() {
+    if (scope && (anchorId !== scope.projectId || !access?.current())) throw new ExternalTargetError(targetUnavailable)
     const anchor = identifier(anchorId) && store.project(anchorId).experiment
     if (!anchor) throw new Error('Choose an experiment to compare.')
+    if (scope && !scope.includeProject(anchor.projectId)) throw new ExternalTargetError(targetUnavailable)
     const source = store.projectFolder(anchor.projectId)
     const alternatives: Alternative[] = []
     for (const { id, folder, experiment } of store.data.projects) {
-      if (sameExperimentGroup(anchor, experiment)) alternatives.push({ id, folder, experiment })
+      if (sameExperimentGroup(anchor, experiment) && (!scope || scope.includeProject(id))) {
+        alternatives.push({ id, folder, experiment })
+      }
     }
-    return { source, alternatives }
+    return { source, root: anchor.checkout.root, alternatives }
   }
   const snapshot = structuredClone(read())
   function recheck() {
     if (!isDeepStrictEqual(snapshot, read())) throw new Error('The experiments changed. Refresh the comparison.')
+  }
+  // A saved root identifies the destination but cannot grant access to it.
+  if (access) {
+    if (!await access.includeCheckout(snapshot.root)) throw new ExternalTargetError(targetUnavailable)
+    recheck()
   }
   return { alternatives: snapshot.alternatives, recheck }
 }
@@ -80,16 +110,16 @@ function resultsFor(store: LibraryStore, chats: Chats, id: string) {
   return results
 }
 
-export async function compareExperiments(store: LibraryStore, chats: Chats, anchorId: unknown): Promise<Comparison> {
-  const { alternatives, recheck } = group(store, anchorId)
+export async function compareExperiments(store: LibraryStore, chats: Chats, anchorId: unknown, scope?: GitAccess): Promise<Comparison> {
+  const { alternatives, recheck } = await group(store, anchorId, scope)
   const comparison = await compareGit(alternatives)
   recheck()
   const evidence = alternatives.map(({ id }) => ({ id, results: resultsFor(store, chats, id) }))
   return { ...comparison, evidence }
 }
 
-export async function adoptExperiments(store: LibraryStore, anchorId: unknown, request: unknown): Promise<AdoptionReview> {
+export async function adoptExperiments(store: LibraryStore, anchorId: unknown, request: unknown, scope?: GitAccess): Promise<AdoptionReview> {
   if (!validAdoption(request)) throw new Error('Invalid adoption request.')
-  const { alternatives, recheck } = group(store, anchorId)
+  const { alternatives, recheck } = await group(store, anchorId, scope)
   return adoptGit(alternatives, request, recheck)
 }

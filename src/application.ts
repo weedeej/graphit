@@ -5,7 +5,7 @@ import { applyChatProgress, chatInstruction, type DesktopSession, type LiveChat 
 import { BrowserPreviews } from './browser-preview'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
-import { adoptExperiments, compareExperiments } from './comparison'
+import { adoptExperiments, compareExperiments, listExperimentGroups } from './comparison'
 import { steerActivity, steeringText } from './codex-activity'
 import type { CodexAnswer, CodexResponder } from './codex-request'
 import { desktopBuilds } from './desktop-builds'
@@ -105,8 +105,17 @@ type GitCommands = {
   [K in keyof Graphit & `git${string}`]: Graphit[K] extends (target: GitTarget, ...args: infer Args) => infer Result
     ? (...args: Args) => Result : never
 }
-export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas' | 'setChatModelSettings' | keyof GitCommands> & {
+type ExperimentCommands = Pick<Graphit, 'branchBases' | 'compareExperiments' | 'adoptExperiments'> & {
+  branchResult(...args: Parameters<Graphit['branchResult']>): Promise<{ project: Project; canvas: CanvasDoc }>
+}
+type ScopedCommands = keyof GitCommands | keyof ExperimentCommands
+export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas' | 'setChatModelSettings' | ScopedCommands> & {
   gitFor(target: LiveTarget, includeProject: ProjectAccess, allProjects: () => boolean): GitCommands
+  experimentsFor(scope: GitAccess): Pick<ExperimentCommands, 'branchBases' | 'branchResult'> & {
+    experimentGroups(): ReturnType<typeof listExperimentGroups>
+    compareExperiments(): ReturnType<Graphit['compareExperiments']>
+    adoptExperiments(request: Parameters<Graphit['adoptExperiments']>[1]): ReturnType<Graphit['adoptExperiments']>
+  }
   launchRun(target: CanvasTarget, mode: RunMode, connectionId: string, requestId: string):
     Promise<RunAcknowledgement & { mode: RunMode; replayed: boolean }>
   stopRun(target: DispatchTarget): Promise<RunAcknowledgement>
@@ -1161,7 +1170,28 @@ export function createApplication({
     return getModelSettings(target)
   }
 
-  const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'run' | 'stop' | 'setChatModelSettings' | keyof GitCommands> = {
+  function experimentCommands(scope?: GitAccess): ExperimentCommands {
+    return {
+      compareExperiments: command(id => compareExperiments(store, chats, id, scope)),
+      adoptExperiments: command((id, request) => gitWrite(() => adoptExperiments(store, id, request, scope))),
+      branchBases: command((origin, output) => resultBranch(store, chats, origin, output, scope).bases()),
+      branchResult: command(async (target, output, base, branch, instruction) => {
+        const { origin, create } = resultBranch(store, chats, target, output, scope)
+        creating.add(origin)
+        try {
+          const { project, canvas } = await create(join(userData, 'worktrees'), base, branch, instruction)
+          send('canvas-proposed', canvas, project)
+          return { project, canvas }
+        } finally {
+          creating.delete(origin)
+          if ('chatId' in origin && closeAfterBranch.has(origin.chatId) && !branchingChat(origin.chatId)) closeChat(origin.chatId)
+          notifyIdle()
+        }
+      }),
+    }
+  }
+
+  const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'run' | 'stop' | 'setChatModelSettings' | ScopedCommands> = {
     load: command(load),
     ...projectCommands(),
     ...settingsCommands(),
@@ -1206,21 +1236,6 @@ export function createApplication({
       if (provider !== undefined && (typeof provider !== 'string' || !provider.trim())) throw new Error('Invalid provider.')
       return modelCatalog(folder, provider)
     }),
-    compareExperiments: command(id => compareExperiments(store, chats, id)),
-    adoptExperiments: command((id, request) => gitWrite(() => adoptExperiments(store, id, request))),
-    branchBases: command((origin, output) => resultBranch(store, chats, origin, output).bases()),
-    branchResult: command(async (target, output, base, branch, instruction) => {
-      const { origin, create } = resultBranch(store, chats, target, output)
-      creating.add(origin)
-      try {
-        const { project, canvas } = await create(join(userData, 'worktrees'), base, branch, instruction)
-        send('canvas-proposed', canvas, project)
-      } finally {
-        creating.delete(origin)
-        if ('chatId' in origin && closeAfterBranch.has(origin.chatId) && !branchingChat(origin.chatId)) closeChat(origin.chatId)
-        notifyIdle()
-      }
-    }),
     // An unsent draft also needs the desktop to stay alive. Only its owner
     // is registered here, keeping the draft entirely in the renderer.
     openChat: command((chatId, projectId) => {
@@ -1237,8 +1252,11 @@ export function createApplication({
     sendChat: command((...args) => startChat(desktopOrigin, ...args).reply),
   }
 
+  const desktopExperiments = experimentCommands()
   const desktop: DesktopApplication = {
     ...shared,
+    ...desktopExperiments,
+    branchResult: async (...args) => { await desktopExperiments.branchResult(...args) },
     gitChanges: target => gitCommands(target).gitChanges(),
     gitFile: (target, request) => gitCommands(target).gitFile(request),
     gitReview: (target, file, action) => gitCommands(target).gitReview(file, action),
@@ -1257,6 +1275,18 @@ export function createApplication({
   }
   const external: ExternalApplication = {
     ...shared,
+    experimentsFor({ projectId, includeProject, allProjects }) {
+      if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
+      const scope = { projectId, includeProject, allProjects }
+      const commands = experimentCommands(scope)
+      return {
+        branchBases: commands.branchBases,
+        branchResult: commands.branchResult,
+        experimentGroups: command(() => listExperimentGroups(store, scope)),
+        compareExperiments: () => commands.compareExperiments(projectId),
+        adoptExperiments: request => commands.adoptExperiments(projectId, request),
+      }
+    },
     gitFor(target, includeProject, allProjects) {
       const { projectId } = target
       if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)

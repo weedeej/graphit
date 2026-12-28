@@ -5,7 +5,7 @@ import { lstatSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { promisify } from 'node:util'
-import { adoptionFile, applyAdoptionFiles, validateAdoptionPaths, type AdoptionEdit } from './adoption-files'
+import { AdoptionConflict, adoptionFile, applyAdoptionFiles, validateAdoptionPaths, type AdoptionEdit } from './adoption-files'
 import { gitCommand, reader, withIndexLock } from './git-changes'
 import { parseChanges, type DiffBlock } from './git-evidence'
 import { commitId, verifyWorktree } from './git-worktree'
@@ -34,7 +34,7 @@ function hash(value: string | Buffer) {
 }
 
 function message(error: unknown) {
-  return error instanceof Error ? error.message : String(error)
+  return error instanceof AdoptionConflict ? error.message : 'Cannot verify changes. Check the checkout and file permissions.'
 }
 
 function identity(paths: string[]) {
@@ -45,7 +45,7 @@ function identity(paths: string[]) {
 }
 
 async function repository(root: string) {
-  if (!isAbsolute(root) || relative(root, realpathSync.native(root))) throw new Error('The checkout moved.')
+  if (!isAbsolute(root) || relative(root, realpathSync.native(root))) throw new AdoptionConflict('The checkout moved.')
   const git = await reader(root, true)
   const args = ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir',
     'HEAD^{commit}', '--symbolic-full-name', 'HEAD']
@@ -54,7 +54,7 @@ async function repository(root: string) {
     git(['config', '--get', 'core.autocrlf'], true),
   ])
   const [admin, common, head, ref] = info.split(/\r?\n/)
-  if (!commitId.test(head)) throw new Error('A local starting commit is required.')
+  if (!commitId.test(head)) throw new AdoptionConflict('A local starting commit is required.')
   const branch = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : null
   const paths = [root, join(root, '.git'), admin, common]
   const location = identity(paths)
@@ -79,7 +79,7 @@ type Repository = Awaited<ReturnType<typeof repository>>
 
 // Read raw bytes, including images. Never apply a checkout filter or replacement object.
 async function blob(root: string, id: string) {
-  if (!commitId.test(id)) throw new Error(unsupported)
+  if (!commitId.test(id)) throw new AdoptionConflict(unsupported)
   const { binary, options, env } = gitCommand(root)
   env.GIT_NO_REPLACE_OBJECTS = '1'
   const { stdout } = await execute(binary, [...options, 'cat-file', 'blob', id], {
@@ -95,11 +95,11 @@ async function fileState({ git, autocrlf }: Repository, path: string) {
   ])
   const indexed = /^H (100(?:644|755)) ([a-f0-9]+) 0\t([^\0]+)\0$/.exec(index)
   if (index && (!indexed || indexed[3] !== path)) {
-    throw new Error('Resolve Git conflicts and check the file type and index flags before adopting this file.')
+    throw new AdoptionConflict('Resolve Git conflicts and check the file type and index flags before adopting this file.')
   }
   const values = attributes.split('\0').filter((_, i) => i % 3 === 2)
   if (values.slice(0, 3).some(value => value !== 'unset' && value !== 'unspecified')) {
-    throw new Error('Git transforms this file on checkout. Review it in Git to protect its contents.')
+    throw new AdoptionConflict('Git transforms this file on checkout. Review it in Git to protect its contents.')
   }
   const [, , , text, eol, diff] = values
   const normalize = text !== 'unset' && (text !== 'unspecified' || eol === 'lf' || eol === 'crlf' || autocrlf)
@@ -125,12 +125,12 @@ function splice(original: string, blocks: DiffBlock[]) {
   let cursor = 0
   function append(text: string) {
     if (!text) return
-    if (parts.length && !parts.at(-1)!.endsWith('\n')) throw new Error(overlap)
+    if (parts.length && !parts.at(-1)!.endsWith('\n')) throw new AdoptionConflict(overlap)
     parts.push(text)
   }
   for (const { oldStart, removed, added } of blocks) {
     if (oldStart < cursor || oldStart > source.length ||
-      removed.some((line, i) => line !== source[oldStart + i])) throw new Error(overlap)
+      removed.some((line, i) => line !== source[oldStart + i])) throw new AdoptionConflict(overlap)
     append(source.slice(cursor, oldStart).join(''))
     append(added.join(''))
     cursor = oldStart + removed.length
@@ -152,7 +152,7 @@ async function textDelta({ git }: Repository, from: string, to: string) {
       '--no-ext-diff', '--no-textconv', '--no-color', '--', oldFile, newFile], true)
     const body = output.slice(output.indexOf('\n@@ ') + 1)
     const blocks = parseChanges(body)
-    if (!blocks.length || splice(from, blocks) !== to) throw new Error('The Git diff does not match the file.')
+    if (!blocks.length || splice(from, blocks) !== to) throw new AdoptionConflict('The Git diff does not match the file.')
     return { body, blocks }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -196,7 +196,7 @@ type Proposal = {
 type Choice = { file: Proposal; block?: DiffBlock }
 
 async function changedPaths({ git }: Repository, base: string) {
-  if (!commitId.test(base)) throw new Error('Invalid experiment starting commit.')
+  if (!commitId.test(base)) throw new AdoptionConflict('Invalid experiment starting commit.')
   const [tracked, others, unresolved] = await Promise.all([
     git(['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=dirty',
       '--raw', '--no-abbrev', '-z', base, '--']),
@@ -213,12 +213,12 @@ async function changedPaths({ git }: Repository, base: string) {
 
 async function inspectChange(repo: Repository, alternative: Alternative, path: string, raw: string,
   choices: Map<string, Choice>): Promise<ComparisonFile | undefined> {
-  if (raw === 'U') throw new Error('Resolve the Git merge conflict in this worktree first.')
-  if (path.includes('\uFFFD')) throw new Error('Cannot verify the file name.')
+  if (raw === 'U') throw new AdoptionConflict('Resolve the Git merge conflict in this worktree first.')
+  if (path.includes('\uFFFD')) throw new AdoptionConflict('Cannot verify the file name.')
   const [oldMode, newMode, oldId] = raw.slice(1).split(' ')
   const baseId = oldMode && oldMode !== '000000' ? oldId : undefined
   if (raw && (![oldMode, newMode].every(mode => /^(?:000000|100644|100755)$/.test(mode)) ||
-    (baseId && newMode !== '000000' && oldMode !== newMode))) throw new Error(unsupported)
+    (baseId && newMode !== '000000' && oldMode !== newMode))) throw new AdoptionConflict(unsupported)
   const { key, bytes: after, mode: bits } = adoptionFile(repo.root, path)
   const [before, state] = await Promise.all([baseId ? blob(repo.root, baseId) : undefined, fileState(repo, path)])
   if (!before && !after) return
@@ -227,7 +227,7 @@ async function inspectChange(repo: Repository, alternative: Alternative, path: s
   if (before && after && before.equals(after)) return
   const normalize = state.normalize && !!before && !before.includes('\r\n')
   if (!binaryFile && normalize && after && canonical(after, true) === before.toString()) {
-    throw new Error('Git normalizes these line endings. Review the file in Git.')
+    throw new AdoptionConflict('Git normalizes these line endings. Review the file in Git.')
   }
   const { diff, blocks } = await difference(repo, path, before, after, mode, binaryFile, normalize)
   const file: Proposal = { alternative, path, key, mode, baseId, before, after, binary: binaryFile, normalize }
@@ -254,10 +254,12 @@ async function snapshot(alternatives: Alternative[]) {
     const { branch, revision: base } = checkout
     const files: ComparisonFile[] = []
     try {
-      verifyWorktree(folder, checkout)
+      try { verifyWorktree(folder, checkout) } catch {
+        throw new AdoptionConflict('The experiment worktree or branch is no longer available. Check the project folder and branch.')
+      }
       const repo = await repository(folder)
       if (!relative(folder, root) || relative(repo.common, destination.common) || repo.branch !== branch) {
-        throw new Error('The experiment and original checkout no longer share a Git repository.')
+        throw new AdoptionConflict('The experiment and original checkout no longer share a Git repository.')
       }
       for (const [path, raw] of await changedPaths(repo, base)) {
         try {
@@ -311,14 +313,14 @@ async function mapChanges(repo: Repository, file: Proposal, selected: DiffBlock[
   return selected.map(block => {
     while (cursor < blocks.length) {
       const change = blocks[cursor]
-      if (intersects(change, block)) throw new Error(overlap)
+      if (intersects(change, block)) throw new AdoptionConflict(overlap)
       if (change.oldStart + change.removed.length > block.oldStart) break
       offset += change.added.length - change.removed.length
       cursor++
     }
     const oldStart = block.oldStart + offset
     if (oldStart < 0 || oldStart > actual.length ||
-      block.removed.some((line, i) => normalized[oldStart + i] !== line)) throw new Error(overlap)
+      block.removed.some((line, i) => normalized[oldStart + i] !== line)) throw new AdoptionConflict(overlap)
     const removed = actual.slice(oldStart, oldStart + block.removed.length)
     const anchor = removed[0]?.endsWith('\n') ? removed[0] : actual[oldStart - 1] ?? actual[oldStart]
     const added = file.normalize && normalize && anchor?.endsWith('\n')
@@ -340,12 +342,12 @@ async function combine(repo: Repository, path: string, selection: Selection) {
   const local = before.bytes
   let next: Buffer | undefined
   if (!file.before) {
-    if (local || state.index || tree) throw new Error('A local file or tracked path already exists here.')
-    if (selection.size !== 1) throw new Error(overlap)
+    if (local || state.index || tree) throw new AdoptionConflict('A local file or tracked path already exists here.')
+    if (selection.size !== 1) throw new AdoptionConflict(overlap)
     next = file.after
   } else {
     if (!local || !state.index || !/^100(?:644|755) blob /.test(tree)) {
-      throw new Error('The original file was removed, replaced or moved locally.')
+      throw new AdoptionConflict('The original file was removed, replaced or moved locally.')
     }
     if ([...selection.values()].some(blocks => !blocks.length)) {
       // A deletion or binary replacement requires the entire original,
@@ -355,21 +357,21 @@ async function combine(repo: Repository, path: string, selection: Selection) {
       const modeChanged = state.mode !== file.mode || (process.platform !== 'win32' &&
         !!(before.mode & 0o100) !== (file.mode === '100755'))
       if (selection.size !== 1 || !matches || file.baseId !== state.oid || modeChanged ||
-        !tree.startsWith(file.mode + ' blob ' + file.baseId + '\t')) throw new Error(overlap)
+        !tree.startsWith(file.mode + ' blob ' + file.baseId + '\t')) throw new AdoptionConflict(overlap)
       next = file.after
     } else {
-      if (binary(local) || state.binary) throw new Error('A text change cannot be applied to a local binary file.')
+      if (binary(local) || state.binary) throw new AdoptionConflict('A text change cannot be applied to a local binary file.')
       const mapped: DiffBlock[] = []
       for (const [proposal, blocks] of selection) {
         const changes = await mapChanges(repo, proposal, blocks, local, state.normalize)
         for (const change of changes) mapped.push(change)
       }
       mapped.sort((a, b) => a.oldStart - b.oldStart || a.removed.length - b.removed.length)
-      if (mapped.some((block, i) => i && intersects(block, mapped[i - 1]))) throw new Error(overlap)
+      if (mapped.some((block, i) => i && intersects(block, mapped[i - 1]))) throw new AdoptionConflict(overlap)
       next = Buffer.from(splice(local.toString(), mapped))
     }
   }
-  if (next && local?.equals(next)) throw new Error('These changes are already present locally.')
+  if (next && local?.equals(next)) throw new AdoptionConflict('These changes are already present locally.')
   const { diff } = await difference(repo, path, local, next, file.mode, file.binary)
   const edit: AdoptionEdit = { path, before, next }
   if (!local) edit.mode = file.mode === '100755' ? 0o755 : 0o644

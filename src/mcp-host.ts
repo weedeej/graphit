@@ -13,7 +13,9 @@ import { createExternalMcpServer } from './external-mcp'
 import { saveJson } from './graph-store'
 import type { McpAuthorizationKey, McpServerStatus, Project } from './shared'
 
-const profileWrites = new Set(['graphit_save_provider', 'graphit_delete_provider', 'graphit_set_auto_complete_days'])
+const profileWrites = new Set([
+  'graphit_save_provider', 'graphit_delete_provider', 'graphit_set_auto_complete_days', 'graphit_branch_result',
+])
 const httpTools = new Set([
   'graphit_list_targets', 'graphit_resolve_target',
   'graphit_open_chat', 'graphit_get_chat', 'graphit_send_chat', 'graphit_follow_chat', 'graphit_close_chat',
@@ -29,6 +31,8 @@ const httpTools = new Set([
   'graphit_get_node_inputs', 'graphit_set_node_inputs',
   'graphit_get_result', 'graphit_save_result_notes', 'graphit_propose_follow_up',
   'graphit_open_result_source', 'graphit_get_result_preview',
+  'graphit_branch_bases', 'graphit_experiment_groups', 'graphit_compare_experiments',
+  'graphit_review_adoption', 'graphit_apply_adoption',
   'graphit_list_pins', 'graphit_create_pin', 'graphit_edit_pin', 'graphit_retire_pin',
   'graphit_git_changes', 'graphit_git_diff', 'graphit_git_history',
   'graphit_git_comment', 'graphit_git_accept', 'graphit_git_reject',

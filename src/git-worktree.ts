@@ -70,7 +70,7 @@ function outsideSource(root: string, folder: string) {
 }
 
 export async function createWorktree(parent: string, repo: GitRepository, revision: string, branch: string,
-  beforeCreate?: () => void): Promise<{ folder: string; checkout: WorktreeCheckout }> {
+  beforeCreate?: () => void, authorizeWrite?: () => void): Promise<{ folder: string; checkout: WorktreeCheckout }> {
   const { root } = repo
   if (!isAbsolute(parent) || relative(root, realpathSync.native(root))) throw new Error('Invalid worktree location.')
 
@@ -96,6 +96,7 @@ export async function createWorktree(parent: string, repo: GitRepository, revisi
     })) throw new Error('The branch, commit or file list has changed. Review the experiment again.')
 
   beforeCreate?.()
+  authorizeWrite?.()
   let ancestor = parent
   while (!existsSync(ancestor) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor)
   outsideSource(root, ancestor)
@@ -106,7 +107,9 @@ export async function createWorktree(parent: string, repo: GitRepository, revisi
     // select different drivers by branch or gitdir. Never force or reset a tree.
     await git(['worktree', 'add', '--no-checkout', '--no-track', '-b', branch, '--', folder, revision])
     const linked = await reader(folder, true)
+    authorizeWrite?.()
     await linked(['read-tree', revision])
+    authorizeWrite?.()
     await linked(['checkout-index', '--all', '--index'])
     const checkout = { root, branch, revision, ...worktreeIdentity(folder, branch) }
     return { folder, checkout }

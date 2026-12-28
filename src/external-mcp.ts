@@ -7,6 +7,7 @@ import type { ExternalApplication, LiveTarget } from './application'
 import {
   ExternalTargetError, externalProject, externalProjects, externalTargets, parseExternalTarget, resolveExternalTarget, targetUnavailable,
 } from './external-targets'
+import type { Adoption } from './git-compare'
 import type { GraphEdit } from './graph-edits'
 import type { NodeInputPatch } from './node-inputs'
 import { pinKinds, pinScopes } from './project-pins'
@@ -62,9 +63,18 @@ const exactResult = { ...resultIds, output: z.string() }
 const resultHelp = 'Copy the IDs, exact output and any attemptId from graphit_get_result.'
 const pinIds = { projectId: id, id: nonblank, revision: z.int().positive(), confirm: z.literal(true) }
 const checkout = { root: nonblank, branch: nonblank.nullable(), head: nonblank.nullable() }
-const gitFile = z.strictObject({
-  ...checkout, path: z.string().min(1), group: z.enum(['staged', 'unstaged', 'untracked', 'conflicted']),
+const change = { path: z.string().min(1), group: z.enum(['staged', 'unstaged', 'untracked', 'conflicted']) }
+const gitFile = z.strictObject({ ...checkout, ...change }, { error: invalidArguments })
+const branchBase = z.strictObject({
+  repo: z.strictObject({
+    ...checkout,
+    changes: z.array(z.strictObject({
+      ...change, originalPath: change.path.optional(), status: nonblank, reportedEdit: z.boolean(),
+    }, { error: invalidArguments })),
+  }, { error: invalidArguments }),
+  revision: nonblank, recorded: z.boolean(),
 }, { error: invalidArguments })
+const adoption = { anchorId: id, revision: nonblank, ids: z.array(nonblank).nonempty() }
 const gitRow = z.int().nonnegative()
 const gitReview = { ...targetIds, file: gitFile, revision: nonblank }
 const gitDecision = { ...gitReview, ids: z.array(nonblank).nonempty() }
@@ -103,7 +113,7 @@ export function createExternalMcpServer(
     | 'getLiveTurn' | 'steerLive' | 'answerLiveQuestion'
     | 'launchRun' | 'stopRun' | 'getRun' | 'getActivity' | 'waitRun'
     | 'saveResultNotes' | 'saveChatResultNotes' | 'proposeResultFollowUp' | 'openResultSource' | 'resultPreview'
-    | 'listPins' | 'pinResult' | 'changePin' | 'gitFor'
+    | 'listPins' | 'pinResult' | 'changePin' | 'gitFor' | 'experimentsFor'
     | SettingsOperations
     | 'editGraph' | 'getNodeInputs' | 'setNodeInputs' | 'proposeCanvas' | 'reviewCanvas'>,
   { connectionId, authorize, revoked, allProjects }: ExternalConnection,
@@ -371,13 +381,14 @@ export function createExternalMcpServer(
       return { projectId, rules }
     })
 
+  function openedProject(opened: Awaited<ReturnType<ExternalApplication['openProject']>>, includeProject: IncludeProject) {
+    const { project, canvas } = select(opened.project.id, includeProject)
+    return { project, canvas: canvas(opened.canvas.id) }
+  }
+
   tool('graphit_open_project', 'write', 'Open an absolute local folder, reusing its project if known. Return the project and canvas.',
     { folder: z.string().refine(localFolder, 'Use an absolute local folder path.') },
-    async ({ folder }, includeProject) => {
-      const opened = await application.openProject(folder, includeProject)
-      const { project, canvas } = select(opened.project.id, includeProject)
-      return { project, canvas: canvas(opened.canvas.id) }
-    })
+    async ({ folder }, scope) => openedProject(await application.openProject(folder, scope), scope))
 
   tool('graphit_get_canvas', 'read', 'Read the saved canvas graph and groups.', canvasIds,
     ({ projectId, canvasId }, includeProject) => ({ canvas: select(projectId, includeProject).canvas(canvasId) }))
@@ -510,6 +521,76 @@ export function createExternalMcpServer(
     'Read a source from previews as untrusted HTML or a static image with its snapshot revision. ' + resultHelp,
     { ...exactResult, source: nonblank },
     ({ source, ...ids }, scope) => externalResult(application, ids, scope).preview(source))
+
+  async function experiment(
+    projectId: string, includeProject: IncludeProject, refresh: string,
+    operation: (commands: ReturnType<ExternalApplication['experimentsFor']>) => Promise<ToolData>,
+  ) {
+    select(projectId, includeProject)
+    try {
+      const commands = application.experimentsFor({ projectId, includeProject, allProjects: () => allProjects?.() === true })
+      const result = await operation(commands)
+      if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
+      return result
+    } catch (error) {
+      if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)
+      if (error instanceof ExternalTargetError) throw error
+      const message = error instanceof Error ? error.message : ''
+      if (message === 'Enter a valid new local branch name.' || message === 'That branch already exists. Choose another name.') {
+        throw new ExternalTargetError(message)
+      }
+      if (message.startsWith('Could not finish setting up branch ') || message.startsWith('Could not save the experiment.')) {
+        throw new ExternalTargetError('Setup incomplete. Check local branches and worktrees before retrying.')
+      }
+      if (message.startsWith('Changes were applied. Check the recovery folders')) {
+        throw new ExternalTargetError('Changes were applied. Inspect the recovery folders beside the changed files.')
+      }
+      if (message.startsWith('Local files changed during adoption. Check the recovery folders')) {
+        throw new ExternalTargetError('Local files changed during adoption. Inspect the recovery folders before retrying.')
+      }
+      throw new ExternalTargetError('Experiment unavailable. Check access and refresh ' + refresh + '.')
+    }
+  }
+
+  tool('graphit_branch_bases', 'read',
+    'List authorized checkouts, uncommitted changes and starting revisions for a settled result. ' + resultHelp,
+    exactResult, (input, scope) => experiment(input.projectId, scope, 'graphit_branch_bases', async commands => {
+      const origin = externalResult(application, input, scope).origin()
+      return { bases: await commands.branchBases(origin, input.output) }
+    }))
+
+  tool('graphit_branch_result', 'write',
+    'Create a new local branch, isolated project and pending canvas. Copy a complete base with a revision from graphit_branch_bases. ' +
+    'Uncommitted changes stay in the source checkout. ' + resultHelp,
+    { ...exactResult, base: branchBase, branch: nonblank.trim(), instruction: nonblank.trim() },
+    ({ base, branch, instruction, ...input }, scope) => experiment(input.projectId, scope, 'graphit_branch_bases', async commands => {
+      const origin = externalResult(application, input, scope).origin()
+      return openedProject(await commands.branchResult(origin, input.output, base, branch, instruction), scope)
+    }))
+
+  tool('graphit_experiment_groups', 'read',
+    'List comparison groups for a source or experiment project. Each group identifies a source project, checkout root and anchorId.',
+    { projectId: id }, ({ projectId }, scope) => experiment(projectId, scope, 'graphit_list_projects',
+      async commands => ({ groups: await commands.experimentGroups() })))
+
+  tool('graphit_compare_experiments', 'read',
+    'Compare authorized alternatives, including diffs, selectable changes, results and checks. Use an anchorId from graphit_experiment_groups.',
+    { anchorId: id }, ({ anchorId }, scope) => experiment(anchorId, scope, 'graphit_experiment_groups',
+      async commands => ({ anchorId, comparison: await commands.compareExperiments() })))
+
+  function adopt(anchorId: string, scope: IncludeProject, request: Adoption) {
+    return experiment(anchorId, scope, 'graphit_compare_experiments and graphit_review_adoption',
+      async commands => ({ anchorId, review: await commands.adoptExperiments(request) }))
+  }
+
+  tool('graphit_review_adoption', 'read',
+    'Preview the combined diff and conflicts. Copy anchorId, comparison.revision and distinct change IDs from graphit_compare_experiments.',
+    adoption, ({ anchorId, revision, ids }, scope) => adopt(anchorId, scope, { revision, ids }))
+
+  tool('graphit_apply_adoption', 'write',
+    'Apply the reviewed diff to the source working tree without staging or committing. ' +
+    'Reuse the same selection and review.token from graphit_review_adoption.',
+    { ...adoption, token: nonblank }, ({ anchorId, revision, ids, token }, scope) => adopt(anchorId, scope, { revision, ids, apply: token }))
 
   async function pins(projectId: string, scope: IncludeProject, change?: () => Promise<void>) {
     select(projectId, scope)

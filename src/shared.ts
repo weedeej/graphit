@@ -226,6 +226,20 @@ export function sameExperimentGroup(anchor: Experiment, experiment?: Experiment)
   return experiment?.projectId === anchor.projectId && experiment.checkout.root === anchor.checkout.root
 }
 
+export type ExperimentGroup = { anchorId: string; experiment: Experiment }
+
+export function experimentGroups(projects: Project[], projectId: string) {
+  const groups: ExperimentGroup[] = []
+  for (const { id, experiment } of projects) {
+    if (!experiment) continue
+    if (id === projectId) groups.unshift({ anchorId: id, experiment })
+    else if (experiment.projectId === projectId && !groups.some(group => sameExperimentGroup(group.experiment, experiment))) {
+      groups.push({ anchorId: id, experiment })
+    }
+  }
+  return groups
+}
+
 export type Project = {
   id: string
   folder: string

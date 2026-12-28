@@ -7,7 +7,7 @@ Graphit starts a [Streamable HTTP](https://modelcontextprotocol.io/specification
 1. In Graphit, open **Settings → MCP Server**. Copy the URL with `127.0.0.1` for a client on the same computer. For another device, copy the URL for the IPv4 network the devices share.
 2. Under **Authorization Keys**, choose **Create key**. Select the projects this client may access or choose **All projects** to include current and future projects. Choose **Create key** and copy the full key before selecting **Done**. Graphit saves a digest and cannot display the secret again.
 3. In the client, choose **Streamable HTTP**, paste the URL including `/mcp`, and send the header `Authorization: Bearer <key>` with every request. If the client has a bearer token field, enter only the key. Keep the key out of URLs, command history and source control.
-4. Connect and run `tools/list` to see the available tools and their input schemas. In each project the key grants access to, the client can read saved graphs and project rules, change canvases and models, and read, message or close the shared Quick Chat. It can also [review and revert eligible edits, stage files and commit locally](#git-review-and-local-commits). All keys can inspect provider metadata and profile settings. **All projects** keys can also manage providers and automatic canvas completion across the profile.
+4. Connect and run `tools/list` to see the available tools and their input schemas. In each project the key grants access to, the client can read saved graphs and project rules, change canvases and models, and read, message or close the shared Quick Chat. It can also [review and revert eligible edits, stage files and commit locally](#git-review-and-local-commits) and [compare experiments and adopt changes](#isolated-branches-and-adoption). All keys can inspect provider metadata and profile settings. **All projects** keys can also create isolated branches and manage providers and automatic canvas completion across the profile.
 
 Use a separate key per client. The public key ID is the client's `connectionId` across stateless HTTP requests. Clients sharing a key share the same identity and access. To end access, revoke the matching ID under **Authorization Keys**. To change a scope, create a replacement key and revoke the old one.
 
@@ -262,6 +262,23 @@ A passage note has `{ quote, start, plain, note }`. Count UTF-16 offsets from ze
 
 For a follow-up, choose `{ kind: "output" }`, `{ kind: "passage", quote, start, plain, end? }`, or `{ kind: "annotation", annotation }` with an unchanged saved passage note. These choices require a settled reply. Use `{ kind: "check", id }` from `failedChecks` even while the reply is in progress.
 
+## Isolated branches and adoption
+
+Start from a settled, nonempty [node or Quick Chat result](#results-notes-and-follow-ups). Both branch tools take its IDs, exact `output` and any `attemptId`.
+
+1. Call `graphit_branch_bases` to list `bases` for the [authorized checkouts](#git-review-and-local-commits). Inspect each `repo` and its `changes`. A recorded `revision` is the result commit. When `recorded` is false, Graphit uses the current HEAD. A null revision means there is no commit to branch from.
+2. With an **All projects** key, call `graphit_branch_result` with the same result fields, an entire unchanged entry from `bases` as `base`, a new local `branch` name and an alternative `instruction`. Graphit creates a separate worktree and returns its new `project` and pending `canvas`. Uncommitted changes stay in the source checkout.
+3. Check `project.branch` and `project.folder` in the response. Use `project.projectId` and `canvas.canvasId` to [review the canvas](#propose-and-review-a-canvas) before starting a run.
+
+To compare or adopt, the key needs access to the source project, the original checkout and the experiment projects it uses. Graphit omits other alternatives. The originating chat can be closed.
+
+1. Call `graphit_experiment_groups` with the source or experiment `projectId`. Each entry in `groups` gives the source `projectId`, checkout `root` and an experiment project ID as `anchorId`.
+2. Send `anchorId` to `graphit_compare_experiments`. Inspect the destination in `comparison.root`, each alternative's files and diffs from its starting commit, and the results and checks in `comparison.evidence`.
+3. Call `graphit_review_adoption` with the same `anchorId`, `comparison.revision` as `revision`, and distinct change IDs from `comparison.alternatives[].files[].changes[].id` as `ids`. Inspect `review.diff` and `review.conflicts`. Only a conflict-free selection returns a `review.token`. To cancel, stop here. To change the selection, review it again.
+4. Call `graphit_apply_adoption` with the unchanged review arguments and `review.token` as `token`. Check for `review.applied: true`. This updates only the original working tree, without staging, committing or pushing. If the selection is stale, refresh the comparison and review again.
+
+Rejecting a proposed canvas leaves the branch and worktree in place. Graphit has no command to delete them or undo an adoption. If a write response is lost, inspect the projects and working trees before retrying.
+
 ## Project pins
 
 Call `graphit_list_pins` with `projectId` to read active `pins` with their sources and revisions. Each change returns the updated active list. Confirm each change with `confirm: true` after reviewing it.
@@ -274,7 +291,7 @@ Choose `objective`, `constraint`, `reference` or `decision` for `kind` and `proj
 
 ## Git review and local commits
 
-For every Git tool, send `projectId` with either `canvasId` and `nodeId` for a task node or `chatId` for an open Quick Chat. Pending nodes and addition cards are unavailable. Git covers the whole chat, including before its first message. Each reply includes the target IDs and `connectionId`.
+For every `graphit_git_*` tool, send `projectId` with either `canvasId` and `nodeId` for a task node or `chatId` for an open Quick Chat. Pending nodes and addition cards are unavailable. Git covers the whole chat, including before its first message. Each reply includes the target IDs and `connectionId`.
 
 Call `graphit_git_changes` to list the target's `repositories`. As on the desktop, Git tools operate on the entire checkout even when the project is a subfolder. Additional checkouts reported by the target's completed edits require access to the corresponding projects. **All projects** also permits reported checkouts outside saved projects. Supplying an arbitrary path cannot add a checkout.
 
@@ -310,12 +327,13 @@ If a selection is stale or an error reports that a rejection took effect, refres
 
 ## Host integration
 
-The [desktop host](../src/mcp-host.ts) authenticates each request before passing it to the [server](../src/external-mcp.ts). Its `ExternalConnection` provides a nonblank `connectionId` and a synchronous `authorize({ connectionId, tool, projectId })` callback. Graphit requires an explicit `true` for tool discovery and invocation, then checks each project before returning data. The optional `allProjects()` callback must return `true` for Git access to additional checkouts outside saved projects. Client metadata and arguments grant no access.
+The [desktop host](../src/mcp-host.ts) authenticates each request before passing it to the [server](../src/external-mcp.ts). Its `ExternalConnection` provides a nonblank `connectionId` and a synchronous `authorize({ connectionId, tool, projectId })` callback. Graphit requires an explicit `true` for tool discovery and invocation, then checks each project before returning data. Custom hosts must return `true` from the optional `allProjects()` callback to allow `graphit_branch_result` or Git access to additional checkouts outside saved projects. Client metadata and arguments grant no access.
 
 External clients can review canvas proposals within their grants. They cannot manage keys, answer agent approval requests or invoke internal agent tools. The `graphit_request_user_input` fallback belongs to node and Quick Chat agents. MCP authorization keys grant no additional permissions to those agents.
 
 Run the [HTTP client checks](../tests/external-mcp-http.test.mjs) and [isolated checks](../tests/external-mcp.test.mjs) from the repository root. The [stdio test host](../tests/external-mcp-host.mjs) always creates a temporary example profile and accepts no profile arguments.
 
 ```sh
+node --test tests/external-mcp-branches.test.mjs
 node --test tests/external-mcp-http.test.mjs tests/external-mcp-git.test.mjs tests/external-mcp-graph.test.mjs tests/external-mcp-inputs.test.mjs tests/external-mcp.test.mjs
 ```

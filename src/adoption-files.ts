@@ -8,6 +8,9 @@ import { workingFile, type WorkingFile } from './git-review'
 export type { WorkingFile }
 export type AdoptionEdit = { path: string; before: WorkingFile; next?: Buffer | string; mode?: number }
 
+// Conflict messages are shared with external clients. Keep system errors and absolute paths out of them.
+export class AdoptionConflict extends Error {}
+
 const stale = 'Local files changed. Review the combined diff again.'
 const unsafe = 'Adoption requires regular files inside the checkout. Check for links, nested repositories or unsafe paths.'
 
@@ -17,7 +20,7 @@ function partsOf(path: string) {
     !part || /[\\\0]/.test(part) || /^(?:\.{1,2}|\.git)$/i.test(part) ||
     (sep === '\\' && (/[<>:"|?*\x00-\x1f\x7f]|[ .]$/.test(part) ||
       /^(?:git~1|con(?:in\$|out\$)?|prn|aux|nul|com[\d¹²³]|lpt[\d¹²³]) *(?:\.|$)/i.test(part))))) {
-    throw new Error(unsafe)
+    throw new AdoptionConflict(unsafe)
   }
   return parts
 }
@@ -35,7 +38,7 @@ export function validateAdoptionPaths(paths: string[]) {
       const leaf = i === parts.length - 1
       parent = name + '/'
       if (names.has(id) && (leaf || names.get(id) !== parent)) {
-        throw new Error('Selected paths conflict at ' + name + '. Choose compatible files.')
+        throw new AdoptionConflict('Selected paths conflict at ' + name + '. Choose compatible files.')
       }
       names.set(id, leaf ? name : parent)
     }
@@ -86,7 +89,7 @@ function inspect(root: string, path: string, created?: Map<string, string>, crea
 }
 
 export function adoptionFile(root: string, path: string): WorkingFile {
-  try { return inspect(root, path) } catch { throw new Error(unsafe) }
+  try { return inspect(root, path) } catch { throw new AdoptionConflict(unsafe) }
 }
 
 type Entry = {

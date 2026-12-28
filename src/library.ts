@@ -596,9 +596,14 @@ export class LibraryStore {
     return this.prepareExperiment(folder, experiment, instruction, evidence).save({})
   }
 
-  async addExperimentWithSelection(folder: string, experiment: Experiment, instruction: string, evidence: ResultEvidence) {
+  async addExperimentWithSelection(folder: string, experiment: Experiment, instruction: string, evidence: ResultEvidence,
+    includeProject?: ProjectAccess) {
     const { project, save } = this.prepareExperiment(folder, experiment, instruction, evidence)
-    return this.withCanvasSelection(project, save)
+    requireProjectAccess(project, includeProject)
+    return this.withCanvasSelection(project, selection => {
+      requireProjectAccess(project, includeProject)
+      return save(selection)
+    }, includeProject)
   }
 
   private prepareExperiment(folder: string, experiment: Experiment, instruction: string, evidence: ResultEvidence) {

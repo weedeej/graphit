@@ -1,15 +1,39 @@
-import { createResponder, type CodexAnswer, type CodexResponder } from './codex-request'
+import { createResponder, type CodexAnswer, type CodexPrompt, type CodexResponder } from './codex-request'
 import { canPinField, copiesSensitiveValue, looksSensitive } from './project-pins'
 import type { PendingDecision } from './run-state'
 import type { PromptRequest, SteerTarget } from './shared'
 
 type Source = { canvasId: string } | { chatId: string }
 type Pending = { request: PromptRequest; kind: PendingDecision['kind']; finish: (answer: CodexAnswer | null) => void }
+type LiveRequest = { id: number; attemptId: string; kind: PendingDecision['kind']; prompt?: CodexPrompt }
 type SaveChoices = (request: PromptRequest, entries: { fieldIndex: number; draft: unknown }[]) => void
 
 export function decisionKind(method: string): PendingDecision['kind'] {
   return method === 'item/tool/requestUserInput' ? 'input'
     : method === 'mcpServer/elicitation/request' ? 'elicitation' : 'approval'
+}
+
+export function sameTarget(target: SteerTarget, other: SteerTarget) {
+  return 'chatId' in target ? 'chatId' in other && target.chatId === other.chatId
+    : 'canvasId' in other && target.canvasId === other.canvasId && target.nodeId === other.nodeId
+}
+
+// A command, rule label, URL or form default may contain credentials. Publish only
+// Graphit's fixed approval title and the fields of ordinary, nonprivate questions.
+function externalPrompt({ kind, request: { prompt } }: Pending): CodexPrompt | undefined {
+  const { title, fields, actions } = prompt
+  if (kind === 'approval') return { title, actions: [] }
+  if (kind !== 'input' || !fields?.length || fields.some(field => !canPinField(field) ||
+    !field.id.trim() || field.id === '__proto__') || new Set(fields.map(field => field.id)).size !== fields.length) return
+  return {
+    title, actions,
+    fields: fields.map(({ id, label, required, type, options, allowOther }) => ({
+      id, label, required, type, allowOther: allowOther === true,
+      options: options?.map(({ value, label, description }) => ({
+        value, label, ...(typeof description === 'string' && !looksSensitive(description) && { description }),
+      })),
+    })),
+  }
 }
 
 function choiceEntry(request: PromptRequest, answer: CodexAnswer, pin: unknown) {
@@ -60,6 +84,17 @@ export class PromptRegistry {
       if (request.canvasId !== canvasId) continue
       const { id, nodeId, attemptId } = request
       requests.push({ id, nodeId, attemptId, kind })
+    }
+    return requests
+  }
+
+  liveRequests(target: SteerTarget, attemptId: string): LiveRequest[] {
+    const requests: LiveRequest[] = []
+    for (const entry of this.pending.values()) {
+      const { request, kind } = entry
+      if (request.attemptId !== attemptId || !sameTarget(target, request)) continue
+      const prompt = externalPrompt(entry)
+      requests.push({ id: request.id, attemptId, kind, ...(prompt && { prompt }) })
     }
     return requests
   }
@@ -119,10 +154,17 @@ export class PromptRegistry {
       !Object.values(answer.values).every(value => typeof value === 'string')
     )) throw new Error('Invalid Codex response.')
     const response = answer as CodexAnswer | null
-    if (current.kind === 'input' && response?.action === 'send' && current.request.prompt.fields?.some(field =>
-      field.type === 'select' && !field.allowOther &&
-      !field.options?.some(option => option.value === response.values[field.id])
-    )) throw new Error('Choose one of the available answers.')
+    if (current.kind === 'input' && response) {
+      const fields = response.action === 'send' ? current.request.prompt.fields ?? [] : []
+      const ids = new Set(fields.map(field => field.id))
+      if (ids.size !== fields.length || Object.keys(response.values).some(id => !ids.has(id)) ||
+        fields.some(field => field.required && (!Object.hasOwn(response.values, field.id) || !response.values[field.id].trim()))) {
+        throw new Error('Answer each question using its field ID.')
+      }
+      if (fields.some(field => field.type === 'select' && !field.allowOther &&
+        !field.options?.some(option => option.value === response.values[field.id])
+      )) throw new Error('Choose one of the available answers.')
+    }
     if (pins !== undefined) {
       if (current.request.chatId !== undefined || current.kind !== 'input' || response?.action !== 'send' ||
           !this.saveChoices || !Array.isArray(pins) || !pins.length) {

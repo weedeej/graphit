@@ -2,12 +2,13 @@ import { isAbsolute, sep } from 'node:path'
 import { McpServer, ProtocolError, ProtocolErrorCode, type ListToolsResult } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { version } from '../package.json'
-import type { ExternalApplication } from './application'
+import type { ExternalApplication, LiveTarget } from './application'
 import {
   ExternalTargetError, externalProject, externalProjects, externalTargets, parseExternalTarget, resolveExternalTarget, targetUnavailable,
 } from './external-targets'
 import type { GraphEdit } from './graph-edits'
 import type { NodeInputPatch } from './node-inputs'
+import { pinKinds, pinScopes } from './project-pins'
 import { cyberAccessPrograms, type RunMode } from './shared'
 
 const invalidArguments = 'Use only the arguments shown in tools/list.'
@@ -45,6 +46,10 @@ const context = z.strictObject({
   includedAncestors: z.array(id).optional(), excludeEvidence: z.boolean().optional(),
 }, { error: invalidArguments }).nullable().optional()
 const targetIds = { projectId: id, canvasId: id.optional(), nodeId: id.optional(), chatId: id.optional() }
+const liveHelp = 'Supply projectId with canvasId and nodeId, or with chatId.'
+const choicePins = z.array(z.strictObject({
+  fieldIndex: z.int().nonnegative(), kind: z.enum(pinKinds), scope: z.enum(pinScopes),
+}, { error: invalidArguments })).nonempty().optional()
 const setting = nonblank.optional()
 const modelSettings = z.strictObject({
   provider: setting, model: setting, effort: setting, serviceTier: setting, cyberAccessProgram: z.enum(cyberAccessPrograms).optional(),
@@ -76,6 +81,7 @@ export type ExternalConnection = {
 export function createExternalMcpServer(
   application: Pick<ExternalApplication, 'snapshot' | 'projectRules' | 'openProject' | 'newCanvas' | 'renameCanvas' | 'setCanvasCompleted'
     | 'openQuickChat' | 'getQuickChat' | 'startQuickChat' | 'closeQuickChat' | 'subscribe'
+    | 'getLiveTurn' | 'steerLive' | 'answerLiveQuestion'
     | 'launchRun' | 'stopRun' | 'getRun' | 'getActivity' | 'waitRun'
     | SettingsOperations
     | 'editGraph' | 'getNodeInputs' | 'setNodeInputs' | 'proposeCanvas' | 'reviewCanvas'>,
@@ -104,9 +110,10 @@ export function createExternalMcpServer(
     if (typeof name !== 'string' || !registered.has(name) || !allowed(name)) {
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, 'Tool unavailable. Check tools/list and your access.')
     }
-    // The SDK drops this key while decoding an argument record, before strict tool validation.
+    // Record decoding drops this key before the tool can validate the submitted fields.
     const args = request.params?.arguments
-    if (args && Object.hasOwn(args, '__proto__')) {
+    const values = name === 'graphit_answer_question' && args && typeof args === 'object' && 'values' in args && args.values
+    if ((args && Object.hasOwn(args, '__proto__')) || (values && Object.hasOwn(values, '__proto__'))) {
       return { isError: true, content: [{ type: 'text', text: invalidArguments }] }
     }
     return next(request, context)
@@ -212,6 +219,45 @@ export function createExternalMcpServer(
     chatIds, (target, scope) => chat(target, scope, async () => {
       await application.closeQuickChat(target.projectId, target.chatId)
       return { ...target, closed: true }
+    }))
+
+  async function live(input: unknown, includeProject: IncludeProject, operation: (target: LiveTarget) => ToolData | Promise<ToolData>) {
+    const target = parseExternalTarget(input)
+    if (!('nodeId' in target || 'chatId' in target)) throw new ExternalTargetError(liveHelp)
+    if (!includeProject(target.projectId)) throw new ExternalTargetError(targetUnavailable)
+    const result = await operation(target)
+    if (!includeProject(target.projectId)) throw new ExternalTargetError(targetUnavailable)
+    return { ...result, ...target }
+  }
+
+  tool('graphit_get_live_turn', 'read',
+    'Read the current steerId when available and pending requests by id, attemptId and kind. ' + liveHelp,
+    targetIds, (ids, scope) => live(ids, scope, target => application.getLiveTurn(target)))
+
+  tool('graphit_steer', 'write',
+    'Send guidance attributed to this connection using steerId from graphit_get_live_turn. ' +
+    'Returns delivered only after confirmation. Mention ranges cover @text in UTF-16 with an exclusive end. ' + liveHelp,
+    { ...targetIds, steerId: nonblank, message: nonblank, mentions: ranges },
+    ({ steerId, message, mentions, ...ids }, scope) => live(ids, scope, async target => {
+      try {
+        await application.steerLive(target, steerId, message, mentions, connectionId)
+      } catch (error) {
+        if (error instanceof ExternalTargetError) throw error
+        throw new ExternalTargetError('Delivery unconfirmed. Check the target and refresh graphit_get_live_turn.')
+      }
+      return { steerId, delivered: true }
+    }))
+
+  tool('graphit_answer_question', 'write',
+    'Answer an input request only. Use its id as requestId and copy attemptId from graphit_get_live_turn. ' +
+    'Send values keyed by field ID and optional node choice pins, or cancel without values or pins. ' + liveHelp,
+    { ...targetIds, requestId: z.int().positive(), attemptId: nonblank, action: z.enum(['send', 'cancel']),
+      values: z.record(z.string(), z.string()).optional(), pins: choicePins },
+    ({ requestId, attemptId, action, values, pins, ...ids }, scope) => live(ids, scope, async target => {
+      if (action === 'send' && !values) throw new ExternalTargetError('Supply values keyed by question field ID.')
+      if (action === 'cancel' && (values || pins)) throw new ExternalTargetError('Omit values and pins when cancelling.')
+      await application.answerLiveQuestion(target, requestId, attemptId, { action, values: values ?? {} }, pins)
+      return { requestId, attemptId, answered: true }
     }))
 
   tool('graphit_get_codex_status', 'read', 'Check Codex installation, version and sign-in status.', {},

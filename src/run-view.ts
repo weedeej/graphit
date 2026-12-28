@@ -9,10 +9,11 @@ import { nodeUsage, summarizeUsage, uniqueAttempts } from './usage'
 function logView(entries: Activity[]) {
   const paths = new Set<string>()
   const activity = entries.map(item => {
-    const { nodeId, id, kind, text, sender, status } = item
+    const { nodeId, id, kind, text, sender, connectionId, status } = item
     const editedPaths = completedEdits(item)
     for (const path of editedPaths) paths.add(path)
-    return { nodeId, id, kind, text, sender, status, ...(editedPaths.length && { editedPaths }) }
+    return { nodeId, id, kind, text, sender, status, ...(connectionId && { connectionId }),
+      ...(editedPaths.length && { editedPaths }) }
   })
   return { activity, editedPaths: [...paths] }
 }

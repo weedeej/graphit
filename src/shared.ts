@@ -192,7 +192,9 @@ export type Activity = {
   id: string
   kind: 'commentary' | 'tool' | 'steer' | 'prompt-reply'
   text: string
+  // Peer advice has a sender. External user guidance has a connection ID.
   sender?: string
+  connectionId?: string
   status?: 'running' | 'completed' | 'failed'
   editedPaths?: string[]
   gitEvidence?: import('./git-evidence').GitEvidence[]

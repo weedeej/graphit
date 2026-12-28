@@ -42,9 +42,16 @@ export function redact(text: string) {
   return text.replace(sensitive, '[redacted]')
 }
 
-export function steerActivity(text: string, sender?: string): Entry {
+// The worker, handoff checkpoints and replayed chat history must agree on
+// attribution, while activity displays the sender separately from the text.
+export function steeringText({ text, connectionId }: Pick<Entry, 'text' | 'connectionId'>) {
+  return connectionId ? 'Graphit user guidance via MCP connection ' + JSON.stringify(redact(connectionId)) + '.\n' + text : text
+}
+
+export function steerActivity(text: string, sender?: string, connectionId?: string): Entry {
   const event: Entry = { id: randomUUID(), kind: 'steer', text: redact(text.trim()) }
   if (sender) event.sender = redact(sender)
+  if (connectionId) event.connectionId = redact(connectionId)
   return event
 }
 

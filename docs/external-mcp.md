@@ -82,6 +82,25 @@ The view includes `connectionId`, `projectId`, `chatId`, `revision`, `turn` (zer
 
 Omit `modelSettings` to continue with the chat's choice. For `mentions`, send an array of [mention ranges](#inspect-and-change-node-inputs) in the message. The `context` object accepts `references`, `detachedMentions` and `excludedPins` using the same formats as node inputs. Omitting `context` keeps linked references and pin exclusions. Send `{}` to clear them. Mentions and detachments apply only to the submitted message.
 
+## Guide a live turn or answer a question
+
+Use the same target IDs for every call. Send `projectId`, `canvasId` and `nodeId` for a node, or `projectId` and `chatId` for Quick Chat. Each successful call returns those IDs and the authenticated `connectionId`.
+
+Call `graphit_get_live_turn` to read `requests` and, while the turn accepts guidance, its `steerId`. An idle target returns an empty request list and no `steerId`. Each request has an `id`, `attemptId` and `kind`. Resolve pending requests before steering.
+
+| Tool | Additional arguments | Result |
+| --- | --- | --- |
+| `graphit_steer` | Current `steerId`, `message` and optional [mention ranges](#inspect-and-change-node-inputs) in `mentions` | Returns `steerId` and `delivered: true` after the running turn confirms delivery. |
+| `graphit_answer_question` | Request `id` as numeric `requestId`, its `attemptId`, `action` and, for `send`, `values` and optional `pins` | Returns `requestId`, `attemptId` and `answered: true` after sending or cancelling the question. |
+
+The Activity log records external user guidance with the client's `connectionId`. Peer advice carries a `sender` instead. If delivery is unconfirmed, the call returns `isError: true`. Check the log and read the current turn before trying again.
+
+For an `input` request with a visible `prompt`, use `action: "send"` and map each `prompt.fields` ID to a string in `values`. For a fixed choice use the option's `value`. To cancel, use `action: "cancel"` and omit `values` and `pins`. A stale or mismatched response fails. Read the pending requests again before answering a new attempt.
+
+To pin eligible node answers, include a nonempty `pins` array of `{ fieldIndex, kind, scope }` entries. Count fields from zero. Choose `objective`, `constraint`, `reference` or `decision` for `kind` and `project`, `canvas` or `node` for `scope`. Quick Chat answers cannot be pinned.
+
+Use the desktop for private questions without a visible prompt, `approval` requests and MCP `elicitation` requests. Answering a question and [reviewing a proposed canvas](#propose-and-review-a-canvas) grant no runtime permissions.
+
 ## Codex, providers and profile settings
 
 | Tool | Arguments | Result alongside `connectionId` |
@@ -167,7 +186,7 @@ Check `status` for `running`, `completed`, `failed`, `stopped` or `interrupted`.
 The run view includes the following information.
 
 - `progress.completed` and `progress.total` count nodes on the run path. `nodes` includes each node's status, parents, attempts, usage and available output and handoff steps. `activeSteps` identifies running nodes and available step details. A retry can finish while downstream work remains. Check `mode.retry` for the selected node.
-- `failed` lists failed nodes and available output. `blocked` includes reasons and `blockedBy` IDs. `requests` identifies live input, approval and elicitation requests by ID, node and attempt. Handle these on the desktop.
+- `failed` lists failed nodes and available output. `blocked` includes reasons and `blockedBy` IDs. `requests` identifies live input, approval and elicitation requests by ID, node and attempt. Use [the live turn](#guide-a-live-turn-or-answer-a-question) to inspect a node's pending requests.
 - `buildDecisions` gives the child, declared need, state and reason. `activity` and `editedPaths` cover this dispatch. Reported edits come from completed tool activity.
 - `attempts` and `usage` include retained attempts from the same run across retries and resumes. Missing token counts or `estimatedUsd` mean the value is unavailable.
 

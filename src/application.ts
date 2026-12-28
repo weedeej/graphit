@@ -6,11 +6,11 @@ import { BrowserPreviews } from './browser-preview'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
 import { adoptExperiments, compareExperiments } from './comparison'
-import { steerActivity } from './codex-activity'
+import { steerActivity, steeringText } from './codex-activity'
 import type { CodexAnswer, CodexResponder } from './codex-request'
 import { desktopBuilds } from './desktop-builds'
 import { completedEdits, nodeResultEdits, resultBranch } from './experiment'
-import { ExternalTargetError, parseExternalTarget, targetUnavailable } from './external-targets'
+import { ExternalTargetError, parseExternalTarget, resolveExternalTarget, targetUnavailable } from './external-targets'
 import { gitChanges, gitFile } from './git-changes'
 import { gitCommit, gitCommitPreview, validCommitAction, validCommitRequest } from './git-commit'
 import { gitReview, type GitReviewState } from './git-review'
@@ -30,7 +30,7 @@ import { pinChoices, pinResult } from './pin-sources'
 import { canResume, runOrder, RunReadinessError } from './plan'
 import { pinsFor } from './project-pins'
 import { projectRules } from './project-rules'
-import { decisionKind, PromptRegistry } from './prompt-registry'
+import { decisionKind, PromptRegistry, sameTarget } from './prompt-registry'
 import { boundProvider, ProviderStore } from './providers'
 import { checkChatSelections } from './quick-chat'
 import { validResultNotes } from './result-evidence'
@@ -91,6 +91,8 @@ export type ChatView = {
 // For the authorized external MCP adapter only. Neither surface is a worker
 // capability. No caller-supplied role, tool name or argument can change it.
 type QuestionAnswer = CodexAnswer & { action: 'send' | 'cancel' }
+export type LiveTarget = { projectId: string } & SteerTarget
+type LiveTurnView = { steerId?: string; requests: ReturnType<PromptRegistry['liveRequests']> }
 type ModelSelection = { modelSettings: ModelSettings | null; effective: ModelSettings | null }
 type CanvasTarget = { projectId: string; canvasId: string }
 type DispatchTarget = CanvasTarget & { runId: string; dispatchId: string }
@@ -116,6 +118,9 @@ export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanva
   getNodeInputs(canvasId: string, nodeId: string): Promise<ReturnType<typeof readNodeInputs>>
   setNodeInputs(canvasId: string, nodeId: string, patch: NodeInputPatch): Promise<ReturnType<typeof readNodeInputs>>
   renameCanvas(canvasId: string, title: string): Promise<void>
+  getLiveTurn(target: LiveTarget): LiveTurnView
+  steerLive(target: LiveTarget, steerId: string, message: string, mentions: Mention[] | undefined, connectionId: string): Promise<void>
+  answerLiveQuestion(target: LiveTarget, id: number, attemptId: string, answer: QuestionAnswer | null, pins?: ChoicePin[]): Promise<void>
   answerQuestion(id: number, attemptId: string, answer: QuestionAnswer | null, pins?: ChoicePin[]): Promise<void>
 }
 
@@ -279,8 +284,8 @@ export function createApplication({
     return store.data
   }
 
-  function snapshot(data: Library): DesktopSession {
-    return structuredClone({
+  function currentSession(data: Library): DesktopSession {
+    return {
       ...data,
       live: {
         runs: Array.from(runs, ([canvasId, { dispatchId, stopping }]) => ({ canvasId, dispatchId, stopping })),
@@ -288,7 +293,10 @@ export function createApplication({
         steers: Array.from(steers, ([steerId, { target }]) => ({ steerId, target })),
         chats: Array.from(chats.values(), ({ transcript }) => transcript),
       },
-    })
+    }
+  }
+  function snapshot(data: Library) {
+    return structuredClone(currentSession(data))
   }
   function workspaceFolder() {
     const active = library().data.activeId
@@ -315,14 +323,13 @@ export function createApplication({
 
   let pendingPrompts: PromptRequest[] = []
   const prompts = new PromptRegistry((requests, changed, pending) => {
-    for (const chat of chats.values()) {
-      const matches = (request: PromptRequest) => request.chatId === chat.transcript.id
-      if (pendingPrompts.some(matches) !== requests.some(matches)) chatChanged(chat)
-    }
     pendingPrompts = requests
     if (changed.canvasId !== undefined) {
       const { canvasId, nodeId, attemptId, id: requestId } = changed
       follows.get(canvasId)?.publish({ kind: 'prompt', nodeId, attemptId, requestId, pending })
+    } else {
+      const chat = chats.get(changed.chatId)
+      if (chat) chatChanged(chat)
     }
     send('prompt', requests)
   }, (request, entries) => {
@@ -340,33 +347,90 @@ export function createApplication({
     const item = store.activity(canvasId, event, dispatchId)
     send('activity', item, canvasId)
   }
-  function logSteer(target: SteerTarget, text: string, sender?: string) {
-    const event = steerActivity(text, sender)
+  function logSteer(target: SteerTarget, text: string, sender?: string, connectionId?: string) {
+    const event = steerActivity(text, sender, connectionId)
     if ('chatId' in target) chatProgress(target.chatId, event)
     else recordActivity(target.canvasId, { ...event, nodeId: target.nodeId })
   }
-  const steers = new Map<string, { target: SteerTarget; deliver: (draft: Draft) => Promise<void> }>()
+  function activeAttempt(target: SteerTarget) {
+    if ('chatId' in target) {
+      const chat = chats.get(target.chatId)
+      if (!chat?.active?.busy || chat.active.controller.signal.aborted) return
+      const attempt = chat.transcript.turns.at(-1)?.usageAttempts?.at(-1)
+      return attempt?.status === 'running' ? attempt.attemptId : undefined
+    }
+    const { canvasId, nodeId } = target
+    const run = runs.get(canvasId)
+    if (!run || run.stopping || run.controller.signal.aborted || !store.isActive(canvasId, run.dispatchId)) return
+    const canvas = store.canvas(canvasId)
+    const node = canvas.run?.nodes.find(node => node.nodeId === nodeId)
+    const attempt = canvas.usageAttempts?.findLast(item => item.nodeId === nodeId)
+    if (node?.status === 'running' && attempt?.status === 'running' && node.attemptIds.at(-1) === attempt.attemptId) {
+      return attempt.attemptId
+    }
+  }
+
+  const steers = new Map<string, {
+    target: SteerTarget; attemptId: string; deliver: (draft: Draft, connectionId?: string) => Promise<void>
+  }>()
+  function getLiveTurn(target: LiveTarget): LiveTurnView {
+    resolveExternalTarget(currentSession(library().data), target)
+    if (!('chatId' in target || 'nodeId' in target)) throw new ExternalTargetError(targetUnavailable)
+    const attemptId = activeAttempt(target)
+    if (!attemptId) return { requests: [] }
+    const requests = prompts.liveRequests(target, attemptId)
+    if (requests.length) return { requests }
+    const current = Array.from(steers).find(([, entry]) =>
+      entry.attemptId === attemptId && sameTarget(target, entry.target))
+    return { ...(current && { steerId: current[0] }), requests }
+  }
+
+  function sendSteer(steerId: string, message: string, mentions?: Mention[], connectionId?: string) {
+    const steer = typeof steerId === 'string' && steers.get(steerId)
+    if (!steer || activeAttempt(steer.target) !== steer.attemptId) throw new ExternalTargetError('This turn is no longer running.')
+    // A question can arrive before the renderer replaces this turn's composer.
+    if (pendingPrompts.some(request => sameTarget(steer.target, request))) {
+      throw new ExternalTargetError('Resolve the pending request before steering this turn.')
+    }
+    if (typeof message !== 'string' || !message.trim()) throw new ExternalTargetError('Enter a message.')
+    if (!validRanges(message, mentions)) throw new ExternalTargetError('Invalid message mentions.')
+    return steer.deliver({ text: message, mentions: mentions ?? [] }, connectionId)
+  }
+
   function liveTurn(projectId: string, target: SteerTarget, mentions: Mention[]) {
     const source = 'canvasId' in target ? target : undefined
     const turn: Live = {
       call: live.forMentions(projectId, mentions, source),
       projectPins: () => pinsFor(store.project(projectId), source?.canvasId, source?.nodeId),
       onSteer(steer) {
+        const attemptId = activeAttempt(target)
+        if (!attemptId) return () => {}
         const unregister = source && live.register(source.canvasId, source.nodeId, steer)
         const steerId = randomUUID()
-        const deliver = async (draft: Draft) => {
-          await steer(chatPrompt(draft, store.data.canvases, projectId))
-          if (!steers.has(steerId)) return
-          logSteer(target, draft.text)
+        const deliver = async (draft: Draft, connectionId?: string) => {
+          let input = draft
+          if (connectionId) {
+            checkChatSelections(store.data, store.project(projectId), draft.mentions)
+            const text = steeringText({ text: draft.text, connectionId })
+            const shift = text.length - draft.text.length
+            input = {
+              text, mentions: draft.mentions.map(ref => ({ ...ref, start: ref.start + shift, end: ref.end + shift })),
+            }
+          }
+          await steer(chatPrompt(input, store.data.canvases, projectId))
+          if (!steers.has(steerId) || activeAttempt(target) !== attemptId) {
+            throw new Error('This turn ended before delivery was confirmed.')
+          }
+          logSteer(target, draft.text, undefined, connectionId)
           turn.developerSteering ??= []
-          turn.developerSteering.push(draft.text.trim())
+          turn.developerSteering.push(steeringText({ text: draft.text.trim(), connectionId }))
           // Only confirmed user messages can extend this turn's canvas access.
           if (draft.mentions.length) {
             mentions = mentions.concat(draft.mentions)
             turn.call = live.forMentions(projectId, mentions, source)
           }
         }
-        steers.set(steerId, { target, deliver })
+        steers.set(steerId, { target, attemptId, deliver })
         send('steer-ready', target, steerId)
         return () => {
           steers.delete(steerId)
@@ -783,7 +847,7 @@ export function createApplication({
           // injected references, tool activity, private prompt answers or errors.
           history: () => transcript.turns.filter(item => item.status === 'completed').map(item => ({
             message: item.text, reply: item.reply,
-            steering: item.activity.filter(event => event.kind === 'steer' && !event.sender).map(event => event.text),
+            steering: item.activity.filter(event => event.kind === 'steer' && !event.sender).map(steeringText),
           })),
         }),
         // Bind automatic handoff steps to this message, not the lifetime of the chat.
@@ -1115,19 +1179,7 @@ export function createApplication({
       else delete turn.resultNotes
       chatChanged(chat)
     }),
-    steer: command((steerId, message, mentions) => {
-      const steer = typeof steerId === 'string' && steers.get(steerId)
-      if (!steer) throw new Error('This turn is no longer running.')
-      // A question can arrive before the renderer replaces this turn's composer.
-      const { target } = steer
-      if (pendingPrompts.some(request => 'chatId' in target ? request.chatId === target.chatId
-        : request.canvasId === target.canvasId && request.nodeId === target.nodeId)) {
-        throw new Error('Resolve the pending request before steering this turn.')
-      }
-      if (typeof message !== 'string' || !message.trim()) throw new Error('Enter a message.')
-      if (!validRanges(message, mentions)) throw new Error('Invalid message mentions.')
-      return steer.deliver({ text: message, mentions: mentions ?? [] })
-    }),
+    steer: command((steerId, message, mentions) => sendSteer(steerId, message, mentions)),
     sendChat: command((...args) => startChat(desktopOrigin, ...args).reply),
   }
 
@@ -1227,6 +1279,19 @@ export function createApplication({
     getRun: target => followRun(target, true).read(),
     getActivity: ({ nodeId, ...target }) => structuredClone(activityView(savedCanvas(target), nodeId)),
     waitRun: async (target, options) => followRun(target).wait(options),
+    getLiveTurn: target => structuredClone(getLiveTurn(target)),
+    steerLive: command((target, steerId, message, mentions, connectionId) => {
+      if (typeof connectionId !== 'string' || !connectionId.trim() || !steerId || getLiveTurn(target).steerId !== steerId) {
+        throw new ExternalTargetError('This turn is no longer accepting guidance. Refresh the live turn.')
+      }
+      return sendSteer(steerId, message, mentions, connectionId)
+    }),
+    answerLiveQuestion: command((target, id, attemptId, answer, pins) => {
+      const request = getLiveTurn(target).requests.find(item => item.id === id && item.attemptId === attemptId)
+      if (!request) throw new ExternalTargetError('This question is no longer active. Refresh the live turn.')
+      if (request.kind !== 'input' || !request.prompt) throw new ExternalTargetError('This request must be answered in Graphit.')
+      promptReply(prompts.answerQuestion(id, attemptId, answer, pins))
+    }),
     answerQuestion: command((...args) => promptReply(prompts.answerQuestion(...args))),
   }
   function startMcpServer() {

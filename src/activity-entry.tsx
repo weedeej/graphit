@@ -69,7 +69,8 @@ export function ActivityEntry({ item, active, followUp }: ActivityEntryProps) {
   if (item.kind === 'prompt-reply') return <div className="output steer user"><strong>You answered</strong></div>
   if (item.kind === 'steer') return (
     <div className={item.sender ? 'output steer' : 'output steer user'}>
-      <strong>{item.sender ? 'Message from ' + item.sender : 'You steered'}</strong>
+      <strong>{item.sender ? 'Message from ' + item.sender
+        : item.connectionId ? 'You steered via MCP ' + item.connectionId : 'You steered'}</strong>
       <span>{item.text}</span>
     </div>
   )

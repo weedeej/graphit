@@ -4,6 +4,7 @@ import { isAbsolute, join, relative } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { withAdditions } from './additions'
 import type { BuildDecision } from './build-needs'
+import { steeringText } from './codex-activity'
 import { commitId, verifyWorktree } from './git-worktree'
 import { checkGraph, loadGraph, migrateSavedGraph, saveJson, withSnapshot } from './graph-store'
 import type { GitReviewState } from './git-review'
@@ -142,7 +143,7 @@ function validProgress(event: Progress, node: Step | undefined, activity: Activi
     handoff.steps.some(step => step.status !== 'completed'))) return false
   // Peer messages and model output cannot grant a resumed worker new permissions.
   return handoff.developerSteering?.every(text => activity.some(item =>
-    item.nodeId === event.nodeId && item.kind === 'steer' && !item.sender && item.text === text)) ?? true
+    item.nodeId === event.nodeId && item.kind === 'steer' && !item.sender && steeringText(item) === text)) ?? true
 }
 
 function settled(canvas: CanvasDoc, stop = false): CanvasDoc {
@@ -812,7 +813,7 @@ export class LibraryStore {
     if (index < 0 && item.kind === 'steer' && !item.sender) {
       const running = progress.find(p => p.nodeId === item.nodeId && p.status === 'running')
       if (running?.handoff) {
-        const developerSteering = [...(running.handoff.developerSteering ?? []), item.text]
+        const developerSteering = [...(running.handoff.developerSteering ?? []), steeringText(item)]
         this.checkpoint(id, { ...running, handoff: { ...running.handoff, developerSteering } }, dispatchId)
       }
     }

@@ -17,6 +17,7 @@ const profileWrites = new Set(['graphit_save_provider', 'graphit_delete_provider
 const httpTools = new Set([
   'graphit_list_targets', 'graphit_resolve_target',
   'graphit_open_chat', 'graphit_get_chat', 'graphit_send_chat', 'graphit_follow_chat', 'graphit_close_chat',
+  'graphit_get_live_turn', 'graphit_steer', 'graphit_answer_question',
   'graphit_get_codex_status', 'graphit_list_providers', 'graphit_list_models', 'graphit_get_settings',
   'graphit_get_model_preferences', 'graphit_set_model_preference', 'graphit_get_model_settings', 'graphit_set_model_settings',
   ...profileWrites,

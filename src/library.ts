@@ -545,8 +545,8 @@ export class LibraryStore {
     return this.addProposal(createCanvas(this.project(projectId).id, proposedGraph(input)))
   }
 
-  async proposeCanvasWithSelection(projectId: string, input: unknown) {
-    return this.proposeWithSelection(createCanvas(this.project(projectId).id, proposedGraph(input)))
+  async proposeCanvasWithSelection(projectId: string, input: unknown, includeProject?: ProjectAccess) {
+    return this.proposeWithSelection(createCanvas(this.project(projectId).id, proposedGraph(input)), includeProject)
   }
 
   proposeFollowUp(projectId: string, instruction: unknown, evidence: unknown) {
@@ -557,8 +557,13 @@ export class LibraryStore {
     return this.proposeWithSelection(resultProposal(this.project(projectId).id, instruction, evidence))
   }
 
-  private proposeWithSelection(canvas: CanvasDoc) {
-    return this.withCanvasSelection(this.project(canvas.projectId), selection => this.addProposal(canvas, selection))
+  private proposeWithSelection(canvas: CanvasDoc, includeProject?: ProjectAccess) {
+    const project = this.project(canvas.projectId)
+    requireProjectAccess(project, includeProject)
+    return this.withCanvasSelection(project, selection => {
+      requireProjectAccess(project, includeProject)
+      return this.addProposal(canvas, selection)
+    }, includeProject)
   }
 
   private addProposal(canvas: CanvasDoc, selection?: CanvasSelection) {

@@ -3,6 +3,7 @@ import type { DesktopSession } from './background'
 import type { Selection } from './canvas'
 import type { ComposerState } from './chat-composer'
 import type { CodexAnswer } from './codex-request'
+import { sameEdge } from './graph-edits'
 import { chooseCanvasModel, withModelPreferences, withoutProviderPreferences } from './model-preferences'
 import {
   activityAfterEdit, afterAgentModelChange, checkpointInputs, interruptProgress, prepareRun, retainCheckpoints, settledActivity,
@@ -86,6 +87,54 @@ function finishRun(doc: Document, before: Graph, failed = false): Document {
     progress: failed ? progress.map(interruptProgress) : progress,
     usageAttempts: interruptedUsage(doc.usageAttempts),
     showActivity: !failed && doc.showActivity && !!doc.activity.length,
+  }
+}
+
+function selectionAfterEdit(selection: Selection, graph: Graph): Selection {
+  if (selection === null) return null
+  if (typeof selection === 'string') return graph.nodes.some(node => node.id === selection) ? selection : null
+  if (selection instanceof Set) {
+    const remaining = new Set(graph.nodes.filter(node => selection.has(node.id)).map(node => node.id))
+    return remaining.size ? remaining : null
+  }
+  return graph.edges.find(edge => sameEdge(edge, selection)) ?? null
+}
+
+function updatedGroups(doc: Document, groups: CanvasGroupState[]) {
+  const visible = new Set(normalizeCanvasGroups(doc.graph, doc.groups).map(group => group.id))
+  const incoming = new Map(groups.map(group => [group.id, group]))
+  const claimed = new Set(groups.flatMap(group => group.ids))
+  const retained = doc.groups.flatMap(group => {
+    const next = incoming.get(group.id)
+    if (next) {
+      incoming.delete(group.id)
+      return { ...group, collapsed: next.collapsed }
+    }
+    // Only groups hidden by deletion can return on Undo. Regrouping takes precedence.
+    return visible.has(group.id) || group.ids.some(id => claimed.has(id)) ? [] : group
+  })
+  return [...retained, ...incoming.values()]
+}
+
+// Keep field and canvas edits undoable without rolling back a review decision.
+function reviewedDocument(doc: Document, canvas: CanvasDoc): Document {
+  const reviewed = new Map(canvas.graph.nodes.filter(node => !node.pending).map(node => [node.id, node]))
+  function keepDecision(graph: Graph): Graph {
+    const nodes = graph.nodes.map(node => {
+      const current = reviewed.get(node.id)
+      if (!current) return node
+      if (node.pending) return current
+      if (node.rejected && !current.rejected) {
+        const { rejected, ...accepted } = node
+        return accepted
+      }
+      return node
+    })
+    return { ...graph, nodes }
+  }
+  return {
+    ...doc, ...canvas, groups: doc.groups, reviewing: false,
+    past: doc.past.map(keepDecision), future: doc.future.map(keepDecision),
   }
 }
 
@@ -218,6 +267,21 @@ export function useWorkspace(initial: DesktopSession) {
     })
   }), [openCanvas])
 
+  useEffect(() => window.graphit.onCanvasEdited?.((canvas, change) => {
+    update(canvas.id, doc => {
+      if (change === 'review') return reviewedDocument(doc, canvas)
+      if (change === 'groups') {
+        // Group changes can arrive during a run. Keep live progress and drafts.
+        return { ...doc, groups: updatedGroups(doc, canvas.groups ?? []), lastInteractedAt: canvas.lastInteractedAt }
+      }
+      // Use the saved checkpoints and keep deleted group members available for Undo.
+      return {
+        ...doc, ...canvas, groups: doc.groups, past: [...doc.past, doc.graph], future: [],
+        selection: selectionAfterEdit(doc.selection, canvas.graph),
+      }
+    })
+  }), [update])
+
   async function review(doc: Document, decision: 'accept' | 'reject', nodeId?: string) {
     if (doc.busy || doc.reviewing) return
     const { id } = doc
@@ -227,25 +291,7 @@ export function useWorkspace(initial: DesktopSession) {
       await saveGraph(doc)
       warn('')
       const canvas = await window.graphit.reviewCanvas(id, decision, nodeId)
-      // Keep field and canvas edits undoable without rolling back a review decision.
-      const reviewed = new Map(canvas.graph.nodes.filter(node => !node.pending).map(node => [node.id, node]))
-      function keepDecision(graph: Graph): Graph {
-        const nodes = graph.nodes.map(node => {
-          const current = reviewed.get(node.id)
-          if (!current) return node
-          if (node.pending) return current
-          if (node.rejected && !current.rejected) {
-            const { rejected, ...accepted } = node
-            return accepted
-          }
-          return node
-        })
-        return { ...graph, nodes }
-      }
-      update(id, prev => ({
-        ...prev, ...canvas, groups: prev.groups, reviewing: false,
-        past: prev.past.map(keepDecision), future: prev.future.map(keepDecision),
-      }))
+      update(id, prev => reviewedDocument(prev, canvas))
     } catch (e) {
       update(id, prev => ({ ...prev, reviewing: false }))
       warn(message(e))

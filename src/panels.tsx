@@ -2,12 +2,12 @@ import { useId, useLayoutEffect, useRef, useState, type MouseEventHandler, type 
 import { ChevronDown, Ellipsis, Flag, NotepadText, PanelTop, Play, RotateCcw, Trash2, X } from 'lucide-react'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { Status, waitingLabel } from './canvas'
-import type { Draft } from './canvas-mentions'
 import { ChatComposer, type ComposerState } from './chat-composer'
 import { ChildNeedsEditor } from './child-needs-editor'
 import { ComparisonButton } from './comparison-view'
-import { ContextEditor, contextForMentions } from './context-editor'
+import { ContextEditor } from './context-editor'
 import { GitButton } from './git-inspector'
+import { updateNodeDraft } from './graph-edits'
 import { InspectorPopover } from './inspector-popover'
 import { useMentionPicker, type MentionSource } from './mention-picker'
 import { chooseModel, resolveModelSettings } from './model-preferences'
@@ -146,28 +146,14 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
     })
   }
 
-  function updateDraft(field: 'title' | 'instruction', draft: Draft) {
-    const updated = { ...node, [field]: draft.text }
-    const mentions = { ...node.mentions }
-    if (draft.mentions.length) mentions[field] = draft.mentions
-    else delete mentions[field]
-    if (mentions.title || mentions.instruction) updated.mentions = mentions
-    else delete updated.mentions
-    if (node.context?.detachedMentions) {
-      updated.context = contextForMentions(node.context, [...(mentions.title ?? []), ...(mentions.instruction ?? [])])
-      if (!updated.context) delete updated.context
-    }
-    update(updated, field)
-  }
-
   const options = { source, readOnly: locked, excludeNodeId: node.id }
   const title = useMentionPicker({
     ...options, draft: { text: node.title, mentions: node.mentions?.title ?? [] },
-    update: draft => updateDraft('title', draft),
+    update: draft => update(updateNodeDraft(node, 'title', draft), 'title'),
   })
   const instruction = useMentionPicker({
     ...options, draft: { text: node.instruction, mentions: node.mentions?.instruction ?? [] },
-    update: draft => updateDraft('instruction', draft),
+    update: draft => update(updateNodeDraft(node, 'instruction', draft), 'instruction'),
   })
   const preferences = source.workspace.projects.find(project => project.id === doc.projectId)?.modelPreferences
   const tools = (

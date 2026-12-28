@@ -21,7 +21,8 @@ import './card-detail.css'
 import { connectionStatuses } from './connection-status'
 import { dependencyTrace } from './dependency-trace'
 import './dependency-trace.css'
-import { executionOrder, runPath, startNodeId } from './plan'
+import { cardGap, editGraph, sameEdge, stackSpacing, type GraphEdit } from './graph-edits'
+import { runPath, startNodeId } from './plan'
 import { arrangeGraph, width, height, rowSpacing } from './layout'
 import { NodeResultPreview, nodeResultPreviewText } from './node-result-preview'
 import { RevealQuestions } from './question-overview'
@@ -30,8 +31,6 @@ const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
 const toolbarClearance = 74
 const compactClearance = 61
 const minZoom = 0.1
-const cardGap = 16
-const stackSpacing = height + 36
 export const waitingLabel = 'Waiting for input'
 const labels = {
   running: 'In progress', waiting: waitingLabel, completed: 'Completed', failed: 'Failed', stopped: 'Stopped', rejected: 'Rejected',
@@ -137,8 +136,6 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
 
 const nodeTypes = { task: Task, canvasGroup: CanvasGroup }
 const edgeTypes = { wire: Connection }
-
-export const sameEdge = (a: Edge, b: Edge) => a.source === b.source && a.target === b.target
 
 // Clicks open the inspector. A marquee selects nodes without resizing the canvas.
 export type Selection = string | Set<string> | Edge | null
@@ -418,16 +415,14 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
     }
   })
 
-  function connect(edge: Edge) {
-    if (locked || !tasks.has(edge.source) || !tasks.has(edge.target)) return
-    if (graph.edges.some((existing) => sameEdge(existing, edge))) return
-    // Wiring a disconnected task into a legacy graph must not move its implicit start.
-    const next = { ...graph, startId, edges: [...graph.edges, edge] }
+  function apply(change: GraphEdit) {
+    if (locked) return
     try {
-      executionOrder(next)
-      edit(next)
-    } catch {
-      warn('This connection would create a cycle.')
+      const next = editGraph(graph, groupState, change)
+      edit(next.graph)
+      if (next.nodeId) select(next.nodeId)
+    } catch (error) {
+      warn(error instanceof Error ? error.message : String(error))
     }
   }
 
@@ -446,15 +441,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
       x: rect.left + rect.width / 2, y: rect.top + (rect.height - toolbarClearance) / 2,
     })
     const pos = at ?? { x: center.x - width / 2, y: center.y - height / 2 }
-    while (graph.nodes.some((n) => Math.abs(n.x - pos.x) < width + cardGap && Math.abs(n.y - pos.y) < height + cardGap)) {
-      pos.y += stackSpacing
-    }
-    const id = crypto.randomUUID()
-    const step: Step = { id, title: '', instruction: '', x: Math.round(pos.x), y: Math.round(pos.y) }
-    const edges = [...graph.edges]
-    if (port) edges.push(port.outgoing ? { source: port.id, target: id } : { source: id, target: port.id })
-    edit({ ...graph, nodes: [...graph.nodes, step], edges, startId: startId ?? id })
-    select(id)
+    apply({ kind: 'add', ...pos, port })
   }
 
   return (
@@ -483,7 +470,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
         onNodeDragStop={(_, _node, moved) => {
           setDrag(undefined)
           const final = groups.positions(moved)
-          edit({ ...graph, nodes: graph.nodes.map((n) => final.has(n.id) ? { ...n, ...final.get(n.id) } : n) })
+          if (final.size) apply({ kind: 'move', positions: Array.from(final, ([nodeId, pos]) => ({ nodeId, ...pos })) })
         }}
         onEdgeClick={(_, edge) => {
           if (locked) return
@@ -491,7 +478,11 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
           select(selectable ? { source, target } : null)
         }}
         onPaneClick={() => select(null)}
-        onConnect={({ source, target }) => connect({ source, target })}
+        onConnect={({ source, target }) => {
+          if (tasks.has(source) && tasks.has(target) && !graph.edges.some(e => sameEdge(e, { source, target }))) {
+            apply({ kind: 'connect', source, target })
+          }
+        }}
         onConnectEnd={(event, state) => {
           if (state.isValid || !state.fromNode || !state.fromHandle ||
               !(event.target instanceof Element) || !event.target.classList.contains('react-flow__pane')) return

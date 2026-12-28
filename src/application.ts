@@ -16,6 +16,7 @@ import { gitReview, type GitReviewState } from './git-review'
 import { gitStage } from './git-stage'
 import { gitReviewKey, type GitReviewAction, type GitReviewFile, type GitStageAction } from './git-types'
 import { resultRevisions } from './git-worktree'
+import { editGraph, type GraphEdit } from './graph-edits'
 import { checkGraph, validModelSettings } from './graph-store'
 import { minute } from './interaction-time'
 import { LibraryStore, type ProjectAccess } from './library'
@@ -41,6 +42,7 @@ import {
 type EventArgs<Key extends Extract<keyof Graphit, `on${string}`>> = Parameters<Parameters<Required<Graphit>[Key]>[0]>
 export type ApplicationEvent =
   | ['canvas-proposed', ...EventArgs<'onCanvasProposed'>]
+  | ['canvas-edited', ...EventArgs<'onCanvasEdited'>]
   | ['canvas-renamed', ...EventArgs<'onCanvasRenamed'>]
   | ['canvas-completion', ...EventArgs<'onCanvasCompletion'>]
   | ['prompt', ...EventArgs<'onPrompt'>]
@@ -69,6 +71,8 @@ type QuestionAnswer = CodexAnswer & { action: 'send' | 'cancel' }
 export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas'> & {
   openProject(folder: string, includeProject?: ProjectAccess): Promise<{ project: Project; canvas: CanvasDoc }>
   newCanvas(projectId: string, modelSettings?: ModelSettings, includeProject?: ProjectAccess): Promise<CanvasDoc>
+  proposeCanvas(projectId: string, input: unknown, includeProject?: ProjectAccess): Promise<CanvasDoc>
+  editGraph(canvasId: string, edit: GraphEdit): Promise<{ nodeId?: string; groupId?: string }>
   renameCanvas(canvasId: string, title: string): Promise<void>
   answerQuestion(id: number, attemptId: string, answer: QuestionAnswer | null, pins?: ChoicePin[]): Promise<void>
 }
@@ -171,11 +175,7 @@ export function createApplication({
   let store: LibraryStore
   const providers = new ProviderStore(userData, safeStorage)
   const mcp = new McpHost(userData)
-  const live = new LiveCanvases(() => store.data.canvases, logSteer, async (projectId, input) => {
-    const canvas = await store.proposeCanvasWithSelection(projectId, input)
-    send('canvas-proposed', canvas)
-    return canvas
-  })
+  const live = new LiveCanvases(() => store.data.canvases, logSteer, proposeCanvas())
   type ActiveRun = { controller: AbortController; dispatchId: string; stopping: boolean }
   const runs = new Map<string, ActiveRun>()
   type ChatSession = {
@@ -636,6 +636,20 @@ export function createApplication({
     }
   }
 
+  function proposeCanvas(includeProject?: ProjectAccess) {
+    return command(async (projectId: string, input: unknown) => {
+      const canvas = await store.proposeCanvasWithSelection(projectId, input, includeProject)
+      send('canvas-proposed', canvas)
+      return canvas
+    })
+  }
+
+  function reviewCanvas(...[id, decision, nodeId]: Parameters<Graphit['reviewCanvas']>) {
+    const canvas = store.canvas(id)
+    if (runs.has(canvas.id)) throw new Error('Wait for this canvas to finish running before editing it.')
+    return store.reviewCanvas(canvas.id, decision, nodeId)
+  }
+
   function save(...[graph, id, groups]: Parameters<Graphit['save']>) {
     checkGraph(graph)
     const canvas = store.canvas(id)
@@ -677,11 +691,7 @@ export function createApplication({
       return previews.open(store.projectFolder(projectId), source, { html })
     }),
     closeBrowserPreview: command(url => previews.close(url)),
-    reviewCanvas: command((id, decision, nodeId) => {
-      const canvas = store.canvas(id)
-      if (runs.has(canvas.id)) throw new Error('Wait for this canvas to finish running before editing it.')
-      return store.reviewCanvas(canvas.id, decision, nodeId)
-    }),
+    reviewCanvas: command(reviewCanvas),
     setTabs: command((tabs, activeId) => store.setTabs(tabs, activeId)),
     setCanvasCompleted: command((id, completed) => {
       const canvas = store.setCanvasCompleted(id, completed)
@@ -837,6 +847,21 @@ export function createApplication({
       desktopEvents.publish('canvas-proposed', canvas, store.project(canvas.projectId))
       return canvas
     },
+    proposeCanvas: (id, input, includeProject) => proposeCanvas(includeProject)(id, input),
+    reviewCanvas: command((...args) => {
+      const canvas = reviewCanvas(...args)
+      desktopEvents.publish('canvas-edited', canvas, 'review')
+      return canvas
+    }),
+    editGraph: command((id, edit) => {
+      const canvas = store.canvas(id)
+      const { graph, groups } = canvas
+      const { graph: next, groups: frames, ...result } = editGraph(graph, groups ?? [], edit)
+      save(next, id, frames)
+      if (canvas.graph !== graph) desktopEvents.publish('canvas-edited', canvas, 'graph')
+      else if (canvas.groups !== groups) desktopEvents.publish('canvas-edited', canvas, 'groups')
+      return result
+    }),
     renameCanvas: command((id, title) => {
       const canvas = store.canvas(id)
       if (canvas.graph.title === title) return

@@ -85,6 +85,36 @@ Opening an absolute local folder reuses its existing project. Only **All project
 
 Canvas summaries include `projectId`, `canvasId`, display `name`, saved `title`, `completed`, `pending` and `lastInteractedAt` when available. Each single `canvas` result also contains the saved `graph` and `groups`.
 
+## Edit a graph
+
+For direct authoring, call `graphit_create_canvas` and edit the blank Start Node using `canvas.graph.startId`, or choose a saved canvas. Include its `projectId` and `canvasId` in every call below. Each successful change returns the updated `canvas` alongside `connectionId`.
+
+| Tool | Additional arguments | Effect |
+| --- | --- | --- |
+| `graphit_get_node` | `nodeId` | Returns `projectId`, `canvasId` and the saved `node`, including review flags. |
+| `graphit_add_node` | `x`, `y`, optional `title`, `instruction`, `port` | Returns the new `nodeId`. For a connected node, supply `port` as `{ id, outgoing }`. Use `true` to connect from the existing node and `false` to connect to it. |
+| `graphit_edit_node` | `nodeId`, `title` or `instruction` or both | Replaces the supplied fields. Use an empty string to clear a field. |
+| `graphit_move_nodes` | `positions` | Moves each `{ nodeId, x, y }` in the array to absolute canvas coordinates. |
+| `graphit_remove_nodes` | `nodeIds` | Removes the selected nodes and their connections. |
+| `graphit_connect_nodes` | `source`, `target` | Connects the source node ID to the target node ID. |
+| `graphit_disconnect_nodes` | `source`, `target` | Removes that directed connection. |
+| `graphit_set_start_node` | `nodeId` | Sets the Start Node. |
+| `graphit_group_nodes` | `nodeIds` | Groups ungrouped nodes and returns the new `groupId`. |
+| `graphit_set_group_collapsed` | `groupId`, `collapsed` | Use `true` to collapse the group or `false` to expand it. |
+| `graphit_ungroup_nodes` | `groupId` | Removes the group and keeps the nodes. |
+
+Graphit applies the desktop's graph validation, running canvas restrictions and checkpoint rules. For example, cycles are invalid and changes to task instructions can invalidate saved results downstream.
+
+## Propose and review a canvas
+
+To submit work for review, call `graphit_propose_canvas` with `projectId`, `title`, `nodes` and `edges`. Give each node a unique local `id`, a `title` and an `instruction`. Connect the nodes from a single start using `{ source, target }` edges with those local IDs. For a single node use `edges: []`.
+
+Optional node `needs` entries contain `kind`, `producerIds` naming direct parents and `reason`. For `artifact` or `runtime`, also supply `target`. For `source`, omit it.
+
+The returned `canvas` contains newly assigned IDs. All nodes are pending. Inspect them with `graphit_get_canvas` or `graphit_get_node`. Pending work cannot run, and pending node content and graph structure stay locked during review.
+
+Call `graphit_review_canvas` with `projectId`, `canvasId` and `decision` set to `accept` or `reject`. Supply a saved `nodeId` to review that node, or omit it to decide all remaining pending nodes. A canvas decision preserves earlier decisions. To reconsider a rejection, accept that node individually. Review returns the updated `canvas` without starting a run.
+
 ## Troubleshooting
 
 - If the connection fails, check that the Graphit profile is running and copy the current URL again. Graphit saves the operating system's chosen port in `mcp-server.json` in that profile and reuses it when available. If the port is occupied, Graphit obtains a new one. Network changes can also change the address. For LAN clients, check firewall access from the local subnet.
@@ -96,10 +126,10 @@ Canvas summaries include `projectId`, `canvasId`, display `name`, saved `title`,
 
 The [desktop host](../src/mcp-host.ts) authenticates each request before passing it to the [server](../src/external-mcp.ts). Its `ExternalConnection` provides a nonblank `connectionId` and a synchronous `authorize({ connectionId, tool, projectId })` callback. Graphit requires an explicit `true` for tool discovery and invocation, then checks each project before returning data. Client metadata and arguments grant no access.
 
-External clients cannot manage keys, answer approvals or invoke internal agent tools. The `graphit_request_user_input` fallback belongs to node and Quick Chat agents. MCP authorization keys grant no additional permissions to those agents.
+External clients can review canvas proposals within their grants. They cannot manage keys, answer agent approval requests or invoke internal agent tools. The `graphit_request_user_input` fallback belongs to node and Quick Chat agents. MCP authorization keys grant no additional permissions to those agents.
 
 Run the [HTTP client checks](../tests/external-mcp-http.test.mjs) and [isolated checks](../tests/external-mcp.test.mjs) from the repository root. The [stdio test host](../tests/external-mcp-host.mjs) always creates a temporary example profile and accepts no profile arguments.
 
 ```sh
-node --test tests/external-mcp-http.test.mjs tests/external-mcp.test.mjs
+node --test tests/external-mcp-http.test.mjs tests/external-mcp-graph.test.mjs tests/external-mcp.test.mjs
 ```

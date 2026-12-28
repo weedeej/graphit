@@ -9,10 +9,11 @@ import '@xyflow/react/dist/style.css'
 import './editor.css'
 import './shell.css'
 import type { DesktopSession } from './background'
-import { Canvas, sameEdge, Status, waitingLabel, type Selection } from './canvas'
+import { Canvas, Status, waitingLabel, type Selection } from './canvas'
 import { CanvasCompletionAction } from './canvas-menu'
 import { cardActivity } from './card-activity'
 import { CodexPromptForm, promptInput } from './codex-dialog'
+import { editGraph, RequiredProducerError } from './graph-edits'
 import { CanvasModelSettingsButton } from './model-settings'
 import { Sidebar, Tabs, useChats } from './navigation'
 import { ActivityPanel, Inspector } from './panels'
@@ -193,31 +194,16 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
 
   function remove() {
     if (!selection || structureLocked) return
-    const target = typeof selection === 'string' ? new Set([selection])
-      : selection instanceof Set ? new Set(selection) : selection
-    if (target instanceof Set) {
-      for (const node of graph.nodes) {
-        if (node.additionOf && target.has(node.additionOf)) target.add(node.id)
-      }
+    try {
+      const target = typeof selection === 'string' ? new Set([selection]) : selection
+      const next = editGraph(graph, doc.groups, target instanceof Set
+        ? { kind: 'remove', nodeIds: [...target] } : { kind: 'disconnect', ...target })
+      edit(next.graph)
+      select(null)
+    } catch (error) {
+      if (error instanceof RequiredProducerError) select(error.childId)
+      warn(message(error))
     }
-    const next = {
-      ...graph,
-      nodes: target instanceof Set ? graph.nodes.filter(n => !target.has(n.id)) : graph.nodes,
-      edges: graph.edges.filter(e => target instanceof Set
-        ? !target.has(e.source) && !target.has(e.target)
-        : !sameEdge(e, target)),
-    }
-    const child = next.nodes.find(node => node.needs?.some(need => target instanceof Set
-      ? need.producerIds.some(id => target.has(id))
-      : node.id === target.target && need.producerIds.includes(target.source)))
-    if (child) {
-      select(child.id)
-      warn('Update this node’s needs before removing the producer or its connection.')
-      return
-    }
-    if (next.startId && target instanceof Set && target.has(next.startId)) delete next.startId
-    edit(next)
-    select(null)
   }
 
   useEffect(() => {
@@ -361,7 +347,7 @@ function Editor({ doc, project, workspace, choose, viewports }: EditorProps) {
             activity={doc.activity.filter(item => item.nodeId === selected.id)}
             close={() => select(null)} remove={pending ? undefined : remove}
             start={!pending && startNodeId(graph) !== selected.id
-              ? singleClick(() => edit({ ...graph, startId: selected.id })) : undefined}
+              ? singleClick(() => edit(editGraph(graph, doc.groups, { kind: 'start', nodeId: selected.id }).graph)) : undefined}
             retry={results.has(selected.id) || retryAfterModelChange(doc.run, selected.id) ? () => run({ retry: selected.id }) : undefined}
             update={(updated, field) => {
               const nodes = graph.nodes.map(node => node === selected ? updated : node)

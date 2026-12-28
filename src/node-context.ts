@@ -43,6 +43,17 @@ export function sameRef(a: ContextRef, b: ContextRef): boolean {
   return a.id === b.id && a.nodeId === b.nodeId
 }
 
+export function compactContext(context: ContextLinks) {
+  const entries = Object.entries(context).filter(([, value]) => Array.isArray(value) ? value.length : value)
+  return entries.length ? Object.fromEntries(entries) as ContextLinks : undefined
+}
+
+// A new mention of a previously removed target starts attached.
+export function contextForMentions(context: ContextLinks | undefined, mentions: Mention[]) {
+  if (!context?.detachedMentions) return context
+  return compactContext({ ...context, detachedMentions: context.detachedMentions.filter(ref => mentions.some(m => sameRef(ref, m))) })
+}
+
 export function isDetached(mention: ContextRef, context?: ContextLinks) {
   return !!context?.detachedMentions?.some(ref => sameRef(ref, mention))
 }

@@ -3,6 +3,7 @@ import { useStore, type Edge, type Node, type XYPosition } from '@xyflow/react'
 import {
   collapsedGroupHeight, groupHandles, groupHeaderHeight, groupPadding, type CanvasGroupNode,
 } from './canvas-group-node'
+import { editGroups } from './graph-edits'
 import { height, width } from './layout'
 import type { CanvasGroupState } from './shared'
 
@@ -33,12 +34,8 @@ export function useCanvasGroups<N extends Node, E extends Edge>(
   const parent = new Map(active.flatMap(group => group.members.map(node => [node.id, group] as const)))
   const selected = nodes.filter(node => node.selected)
   const groupSelection = selected.length > 1 && selected.every(node => !parent.has(node.id))
-    ? () => {
-      const group = { id: crypto.randomUUID(), ids: selected.map(node => node.id), collapsed: false }
-      // A previous group may have lost members to deletion. Don't revive an
-      // overlapping parent if those tasks return through undo.
-      setGroups([...groups.filter(g => !g.ids.some(id => group.ids.includes(id))), group])
-    } : undefined
+    ? () => setGroups(editGroups(nodes, groups, { kind: 'group', nodeIds: selected.map(node => node.id) }).groups)
+    : undefined
 
   function collapsedParent(id: string) {
     const group = parent.get(id)
@@ -86,8 +83,8 @@ export function useCanvasGroups<N extends Node, E extends Edge>(
       style: { pointerEvents: 'none' },
       data: {
         label, collapsed, hasSelection, handles,
-        onToggle: () => setGroups(groups.map(g => g.id === id ? { ...g, collapsed: !g.collapsed } : g)),
-        onUngroup: () => setGroups(groups.filter(g => g.id !== id)),
+        onToggle: () => setGroups(editGroups(nodes, groups, { kind: 'collapse', groupId: id, collapsed: !collapsed }).groups),
+        onUngroup: () => setGroups(editGroups(nodes, groups, { kind: 'ungroup', groupId: id }).groups),
       },
     }
   })

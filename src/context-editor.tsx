@@ -3,24 +3,15 @@ import { ChevronRight, Layers, Link2, Link2Off, LockKeyhole, PanelTop, Plus, Wor
 import { resolveReference, type Draft } from './canvas-mentions'
 import { InspectorPopover } from './inspector-popover'
 import { mentionOptions, type MentionSource } from './mention-picker'
-import { activeMentions, sameRef, selectedPins, sendsOutput, type ContextLinks, type ContextRef } from './node-context'
+import { activeMentions, compactContext, sameRef, selectedPins, sendsOutput, type ContextLinks, type ContextRef } from './node-context'
 import { sourceName } from './pin-editor'
 import { runPath, upstreamOf } from './plan'
 import { pinsFor, type ProjectPin } from './project-pins'
-import type { CanvasDoc, Mention, Step } from './shared'
+import type { CanvasDoc, Step } from './shared'
 import { message } from './workspace'
 import './context-editor.css'
 
-function compact(context: ContextLinks) {
-  const entries = Object.entries(context).filter(([, value]) => Array.isArray(value) ? value.length : value)
-  return entries.length ? Object.fromEntries(entries) as ContextLinks : undefined
-}
-
-// A new mention of a previously removed target starts attached.
-export function contextForMentions(context: ContextLinks | undefined, mentions: Mention[]) {
-  if (!context?.detachedMentions) return context
-  return compact({ ...context, detachedMentions: context.detachedMentions.filter(ref => mentions.some(m => sameRef(ref, m))) })
-}
+export { contextForMentions } from './node-context'
 
 function toggle(ids: string[] = [], id: string) {
   return ids.includes(id) ? ids.filter(value => value !== id) : [...ids, id]
@@ -97,7 +88,7 @@ function ContextFields({ source, node, doc, draft, value, disabled, onChange }: 
   }, [projectId])
 
   function edit(patch: ContextLinks) {
-    if (!disabled) onChange(compact({ ...value, ...patch }))
+    if (!disabled) onChange(compactContext({ ...value, ...patch }))
   }
 
   const applicable = pinsFor({ pins }, doc?.id, node?.id)

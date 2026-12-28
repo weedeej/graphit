@@ -24,7 +24,7 @@ async function appServer() {
   const send = packet => console.log(JSON.stringify(packet))
   const threadId = 'thread', turnId = 'turn'
   const event = (method, data, id) => send({ method, id, params: { threadId, turnId, ...data } })
-  let page
+  let page, structured
   for await (const line of input) {
     const { method, id, params, result } = JSON.parse(line)
     if (id === undefined) continue
@@ -32,13 +32,15 @@ async function appServer() {
       require('node:fs').writeFileSync('tools.json', JSON.stringify(params.dynamicTools.map(tool => tool.name)))
       send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
     } else if (method === 'turn/start') {
+      structured = !!params.outputSchema
       send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
       event('item/tool/requestUserInput', { questions: [{ id: 'page', question: 'Which page?' }] }, 'question')
     } else if (id === 'question') {
       page = result.answers.page.answers[0]
       event('item/commandExecution/requestApproval', { command: 'git status' }, 'approval')
     } else if (id === 'approval') {
-      const text = page + ': ' + result.decision
+      const output = page + ': ' + result.decision
+      const text = structured ? JSON.stringify({ status: 'completed', output, additions: [] }) : output
       event('item/completed', { item: { id: 'reply', type: 'agentMessage', phase: 'final_answer', text } })
       event('turn/completed', { turn: { id: turnId, status: 'completed' } })
     } else send({ id, result: {} })
@@ -89,6 +91,93 @@ test('external and desktop edits use the same saved library and reject invalid c
   assert.deepEqual(external.snapshot().tabs, [original])
   assert.equal((await external.openProject(folder)).canvas.id, id)
   assert.deepEqual((await desktop.load()).tabs, [original, id])
+})
+
+test('external edits respect desktop runs and retire dependent checkpoints on the selected canvas', async t => {
+  const { application: { desktop, external }, saved } = fixture(t)
+  const { activeId, projects: [{ id: projectId }] } = desktop.snapshot()
+  const { id, graph: { startId } } = await desktop.newCanvas(projectId)
+  await desktop.setTabs([activeId], activeId)
+  const edits = []
+  desktop.subscribe((channel, canvas, change) => {
+    if (channel === 'canvas-edited') edits.push({ canvas, change })
+  })
+  const changeTask = { kind: 'edit', nodeId: startId, instruction: 'Draft a page.' }
+  await external.editGraph(id, changeTask)
+  const { nodeId } = await external.editGraph(id, {
+    kind: 'add', port: { id: startId, outgoing: true }, x: 0, y: 0, instruction: 'Proofread the draft.',
+  })
+  const graph = saved(id).graph
+  assert.deepEqual(graph.edges, [{ source: startId, target: nodeId }])
+  const request = desktop.run(graph, id, 'run')
+  const pending = () => desktop.snapshot().live.prompts[0]
+  await t.waitFor(() => assert.equal(pending()?.nodeId, startId), { timeout: 30_000 })
+  const revise = { ...changeTask, instruction: 'Draft another page.' }
+  await assert.rejects(external.editGraph(id, revise), /finish running/)
+  await assert.rejects(external.reviewCanvas(id, 'reject'), /finish running/)
+  const { groupId } = await external.editGraph(id, { kind: 'group', nodeIds: [startId, nodeId] })
+  assert.equal(edits.at(-1).change, 'groups')
+  assert.equal(edits.at(-1).canvas.groups[0].id, groupId)
+  for (const task of [startId, nodeId]) {
+    await t.waitFor(() => assert.equal(pending()?.nodeId, task), { timeout: 30_000 })
+    const question = pending()
+    await desktop.answerPrompt(question.id, question.attemptId, { action: 'send', values: { page: 'Contact' } })
+    await t.waitFor(() => assert.equal(pending()?.prompt.title, 'Allow command?'), { timeout: 30_000 })
+    await desktop.answerPrompt(pending().id, pending().attemptId, { action: 'decline', values: {} })
+  }
+  await request
+  const completed = saved(id).progress
+  assert.deepEqual(completed.map(step => step.status), ['completed', 'completed'])
+  await external.editGraph(id, { kind: 'move', positions: [{ nodeId, x: 80, y: 50 }] })
+  assert.deepEqual(saved(id).progress, completed)
+  await external.editGraph(id, revise)
+  assert.deepEqual(saved(id).progress, [])
+  assert.deepEqual(saved(id).run.nodes.map(step => step.status), ['stale', 'stale'])
+  assert.equal(edits.at(-1).change, 'graph')
+  assert.equal(edits.at(-1).canvas.id, id)
+  assert.deepEqual(edits.at(-1).canvas.progress, [])
+  assert.deepEqual(desktop.snapshot().tabs, [activeId])
+  assert.equal(desktop.snapshot().activeId, activeId)
+})
+
+test('external proposals require current project access and stay pending until reviewed', async t => {
+  const { application: { desktop, external }, saved } = fixture(t)
+  const { activeId, projects: [{ id: projectId }] } = desktop.snapshot()
+  const input = {
+    title: 'Publish', nodes: [
+      { id: 'write', title: 'Write', instruction: 'Draft a page.' },
+      { id: 'check', title: 'Check', instruction: 'Proofread the draft.' },
+    ], edges: [{ source: 'write', target: 'check' }],
+  }
+  const events = []
+  desktop.subscribe((channel, ...args) => {
+    if (channel === 'canvas-proposed' || channel === 'canvas-edited') events.push([channel, ...args])
+  })
+  await desktop.setModelPreference(projectId, 'lastCanvas', { model: 'draft' })
+  let authorized = true
+  const revoked = external.proposeCanvas(projectId, input, () => authorized)
+  authorized = false
+  await assert.rejects(revoked, /unavailable/i)
+  assert.deepEqual(events, [])
+  assert.deepEqual(desktop.snapshot().tabs, [activeId])
+  await desktop.setModelPreference(projectId, 'lastCanvas')
+  const proposal = await external.proposeCanvas(projectId, input, id => id === projectId)
+  const { id, graph } = proposal
+  assert.deepEqual(events, [['canvas-proposed', proposal]])
+  assert.equal(desktop.snapshot().activeId, activeId)
+  assert.ok(saved(id).graph.nodes.every(node => node.pending))
+  await assert.rejects(external.run(graph, id, 'run'), /pending/i)
+  await assert.rejects(external.editGraph(id, { kind: 'remove', nodeIds: [graph.startId] }), /pending/i)
+  const partial = await external.reviewCanvas(id, 'reject', graph.startId)
+  assert.equal(partial.graph.nodes[0].rejected, true)
+  assert.equal(partial.graph.nodes[1].pending, true)
+  assert.deepEqual(events.at(-1), ['canvas-edited', partial, 'review'])
+  const accepted = await external.reviewCanvas(id, 'accept')
+  assert.equal(accepted.graph.nodes[0].rejected, true)
+  assert.ok(!accepted.graph.nodes.some(node => node.pending))
+  assert.deepEqual(events.at(-1), ['canvas-edited', accepted, 'review'])
+  await desktop.reviewCanvas(id, 'accept', graph.startId)
+  assert.ok(!saved(id).graph.nodes.some(node => node.rejected || node.pending))
 })
 
 test('subscribers see completion before a reversal requested by another subscriber', async t => {

@@ -44,6 +44,11 @@ const graphit: Graphit = {
     ipcRenderer.on('canvas-proposed', receive)
     return () => ipcRenderer.removeListener('canvas-proposed', receive)
   },
+  onCanvasEdited(callback) {
+    const receive = (_event: IpcRendererEvent, ...args: Parameters<typeof callback>) => callback(...args)
+    ipcRenderer.on('canvas-edited', receive)
+    return () => ipcRenderer.removeListener('canvas-edited', receive)
+  },
   onCanvasRenamed(callback) {
     const receive = (_event: IpcRendererEvent, id: string, title: string, lastInteractedAt?: number) =>
       callback(id, title, lastInteractedAt)

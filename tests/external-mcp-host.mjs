@@ -25,7 +25,11 @@ export const expectedTools = [
   'graphit_create_canvas', 'graphit_get_canvas', 'graphit_get_project', 'graphit_get_project_rules',
   'graphit_list_projects', 'graphit_list_targets', 'graphit_open_project', 'graphit_rename_canvas',
   'graphit_resolve_target', 'graphit_set_canvas_completed',
-]
+  'graphit_get_node', 'graphit_add_node', 'graphit_edit_node', 'graphit_move_nodes', 'graphit_remove_nodes',
+  'graphit_connect_nodes', 'graphit_disconnect_nodes', 'graphit_set_start_node',
+  'graphit_group_nodes', 'graphit_ungroup_nodes', 'graphit_set_group_collapsed',
+  'graphit_propose_canvas', 'graphit_review_canvas',
+].sort()
 
 export function isolatedHost() {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-mcp-')))

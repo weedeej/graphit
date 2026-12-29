@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { subagents, type Agent, type AgentEvent, type AgentNames, type AgentThread } from './codex-subagents'
 import { fileEvidence, type GitEvidence } from './git-evidence'
 import { looksSensitive } from './project-pins'
-import type { Activity, ChatProgress } from './shared'
+import type { Activity, ChatProgress, Timing } from './shared'
 
 type Entry = Omit<Activity, 'nodeId'>
 type Change = { path: string; diff?: string; kind?: { type: string; move_path?: string | null; movePath?: string | null } }
@@ -12,6 +12,9 @@ type Item = AgentEvent & {
   id: string
   text?: string
   phase?: string | null
+  delivery?: string
+  questions?: unknown[] | null
+  durationMs?: number | null
   moderation?: { moderated?: boolean; display?: { mode: string } | null } | null
   command?: string
   commandActions?: { type: string; path?: string }[]
@@ -28,7 +31,9 @@ type Notification = {
   itemId?: string
   delta?: string
   changes?: Change[]
-  turn?: { items?: Item[]; status?: string; rootTurnId?: string }
+  status?: { type: string; activeFlags?: string[] }
+  turn?: { items?: Item[]; status?: string; rootTurnId?: string; startedAt?: number | null
+    completedAt?: number | null; durationMs?: number | null }
 }
 type Source = { cwd?: string; workerTurn?: string; rootThread?: string; rootTurn?: string }
 
@@ -38,7 +43,7 @@ export function visibleMessage(item: Item) {
 }
 
 export function redact(text: string) {
-  const sensitive = /(?:\b[\w-]*(?:password|token|api[_-]?key|secret|authorization|cookie)["']?\s*[:=]|\bbearer\s+|\bsk-)[^\n]*/gi
+  const sensitive = /(?:\b[\w-]*(?:password|token|api[_-]?key|secret|authorization|cookie)["']?\s*[:=]\s*|\bbearer\s+|\bsk-)[^\n]*/gi
   return text.replace(sensitive, '[redacted]')
 }
 
@@ -80,16 +85,16 @@ function fileEdits(changes?: Change[]) {
 }
 
 function agentEdit(changes: Change[]) {
-  for (const change of changes) {
-    if (typeof change?.path !== 'string' || /[\p{Cc}\p{Cf}]/u.test(change.path)) continue
+  const safe = changes.filter(change => {
+    if (typeof change?.path !== 'string' || /[\p{Cc}\p{Cf}]/u.test(change.path)) return false
     const name = basename(change.path)
-    if (!name.trim() || name === '.' || name === '..' || looksSensitive(name) || redact(name) !== name) continue
-    return fileEdits([change]) + (changes.length > 1 ? '…' : '')
-  }
+    return name.trim() && name !== '.' && name !== '..' && !looksSensitive(name) && redact(name) === name
+  })
+  if (safe.length) return fileEdits(safe)
 }
 
 function editPath(file: unknown, cwd?: string) {
-  if (typeof file !== 'string' || !file || file.includes('\0')) return
+  if (typeof file !== 'string' || !file || /[\p{Cc}\p{Cf}]/u.test(file) || looksSensitive(file) || redact(file) !== file) return
   // Never resolve against Graphit's process directory or a drive's implicit cwd.
   if (parse(file).root && !isAbsolute(file)) return
   if (cwd && isAbsolute(cwd) && (sep !== '\\' || parse(cwd).root.length > 1)) return resolve(cwd, file)
@@ -111,50 +116,109 @@ function toolName(item: Item) {
   }
 }
 
-function entryId(id: string, worker?: string) {
-  return worker ? worker + ':' + id : id
+function milliseconds(value?: number | null) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
-// Show the latest complete thought. Stop at the first structured block,
-// even if a closing fence hasn't arrived yet.
-function agentNote(text: string, done: boolean) {
-  const [prose] = text.split(/```|~~~|\{|^[ \t]*(?:\[|<|::|>)/m, 1)
-  const visible = redact(prose)
-  if (looksSensitive(visible)) return
-  const notes = visible.split(/\r?\n|(?<=[.!?])\s+|(?<=[。！？])/)
-  if (!done && !/[.!?。！？]\s*$/.test(prose)) notes.pop()
-  return notes.findLast(note => note.trim() && note.trim() !== '[redacted]')?.trim().replace(/\s+/g, ' ')
+// Prefer reported tool times. Some providers only send live start and end
+// events, others send just a summary with no usable timing at all.
+function toolTiming(item: Item, previous: Entry | undefined, running: boolean): Timing {
+  let startedAt = milliseconds(item.startedAtMs) ?? previous?.startedAt
+  if (running) return { startedAt: startedAt ?? Date.now() }
+  const duration = milliseconds(item.durationMs)
+  let endedAt = milliseconds(item.completedAtMs)
+  if (duration !== undefined) {
+    if (endedAt !== undefined && milliseconds(item.startedAtMs) === undefined) startedAt = endedAt - duration
+    if (startedAt !== undefined) endedAt ??= startedAt + duration
+    else {
+      endedAt ??= previous?.endedAt ?? Date.now()
+      startedAt = endedAt - duration
+    }
+  }
+  if (startedAt === undefined || startedAt < 0) return {}
+  endedAt ??= previous?.endedAt ?? Date.now()
+  return Number.isSafeInteger(endedAt) && endedAt >= startedAt ? { startedAt, endedAt } : {}
+}
+
+function publicProse(text: string, done: boolean) {
+  const visible = redact(text)
+  if (looksSensitive(visible)) return '[redacted]'
+  // URL userinfo, cloud keys and JWTs can span deltas. Don't display their
+  // incomplete values before the credential detector can recognize them.
+  return done ? visible : visible.replace(/\/\/[^\s/?#]*$|\b(?:AKIA|ASIA)[A-Z0-9]*$|\beyJ[\w.-]*$/, '[redacted]')
 }
 
 // Each notification replaces the row with the same item ID. Never stream unclassified
 // agent text: the node's structured final result uses the same delta event as commentary.
-export function activityFeed(emit: (event: Entry) => void, names: AgentNames = new Map()) {
+export function activityFeed(emit: (event: Entry) => void, names: AgentNames = new Map(),
+  provisional?: (text: string) => string) {
   const commentary = new Map<string, string>()
   const latest = new Map<string, Entry>()
   const workers = subagents(publish, names)
   const hidden = new Set<string>()
+  const questions = new Set<string>()
   const reported = new Set<string>()
+  const workerItems = new Map<string, string>()
+
+  function entryId(id: string, worker?: string, threadId?: string) {
+    if (!worker) return id
+    // Worker item IDs are local to a turn. Keep protocol thread IDs out of logs.
+    const key = JSON.stringify([threadId, worker, id])
+    if (!workerItems.has(key)) workerItems.set(key, randomUUID())
+    return workerItems.get(key)!
+  }
 
   function publish(event: Entry) {
     const previous = latest.get(event.id)
     if (isDeepStrictEqual(previous, event)) return
     latest.set(event.id, event)
+    if (event.subagent?.lifecycle && event.status !== 'running') stopTools(event.subagent.id, event.endedAt)
     emit(event)
+  }
+
+  // A terminal worker or parent event can arrive without a tool completion.
+  // End its timer without implying success or authorizing an edit.
+  function stopTools(agentId?: string, endedAt = Date.now()) {
+    for (const entry of latest.values()) {
+      if (entry.kind !== 'tool' || entry.subagent?.lifecycle || entry.status !== 'running' ||
+          (agentId && entry.subagent?.id !== agentId)) continue
+      const { status, ...stopped } = entry
+      if (entry.startedAt !== undefined && endedAt >= entry.startedAt) stopped.endedAt = endedAt
+      publish(stopped)
+    }
+  }
+
+  function attribute(text: string, agent?: Agent) {
+    return agent ? { text: 'Subagent ' + agent.name + ' · ' + text, subagent: workers.metadata(agent) } : { text }
+  }
+
+  function tool(id: string, item: Item, status: Entry['status'], text: string, agent?: Agent,
+    edits?: Pick<Entry, 'editedPaths' | 'gitEvidence'>) {
+    if (looksSensitive(text) || redact(text) !== text || /[\p{Cc}\p{Cf}]/u.test(text)) text = '[redacted]'
+    publish({ id, kind: 'tool', status, ...attribute(text, agent), ...edits,
+      ...toolTiming(item, latest.get(id), status === 'running') })
   }
 
   function message(id: string, text: string, agent?: Agent, done = false) {
     if (typeof text !== 'string' || !text.trim() || text.trimStart().startsWith('{')) return
+    if (!done && provisional) text = provisional(text)
     if (agent) {
-      const note = agentNote(text, done)
-      if (!note || (agent.notes.has(note) && agent.notes.get(note) !== id)) return
-      agent.notes.set(note, id)
-      publish({ id, kind: 'commentary', text: 'Subagent ' + agent.name + ' · ' + note })
+      // Stop before structured output even if the closing fence hasn't arrived.
+      const [prose] = text.split(/```|~~~|\{|^[ \t]*(?:\[|<|::|>)/m, 1)
+      const note = publicProse(prose, done).trim()
+      if (!note || (agent.notes.has(note) && agent.notes.get(note) !== id)) {
+        const previous = latest.get(id)
+        if (done && previous) publish({ ...previous, text: '' })
+        return
+      }
+      if (done) agent.notes.set(note, id)
+      publish({ id, kind: 'commentary', ...attribute(note, agent) })
       return
     }
-    publish({ id, kind: 'commentary', text: redact(text) })
+    publish({ id, kind: 'commentary', text: publicProse(text, done) })
   }
 
-  function completedEdit(item: Item, source?: Source, agent?: Agent) {
+  function completedEdit(id: string, item: Item, source?: Source, agent?: Agent) {
     if (item?.type !== 'fileChange' || typeof item.id !== 'string' || !item.id || item.status !== 'completed' ||
         (item.exitCode != null && item.exitCode !== 0) || !Array.isArray(item.changes)) return
     const paths = new Set<string>()
@@ -173,85 +237,112 @@ export function activityFeed(emit: (event: Entry) => void, names: AgentNames = n
     // name is still useful, but a relative path cannot authorize Git review.
     const summary = agent && agentEdit(item.changes)
     if (!paths.size && !summary) return
-    const id = entryId(item.id, source?.workerTurn)
-    const text = agent ? 'Subagent ' + agent.name + ' · ' + (summary ?? 'Edit files') : fileEdits(item.changes)
-    publish({ id, kind: 'tool', text, status: 'completed', ...(paths.size > 0 && { editedPaths: [...paths] }),
-      ...(gitEvidence.length > 0 && { gitEvidence }) })
+    tool(id, item, 'completed', agent ? summary ?? 'Edit files' : fileEdits(item.changes), agent, {
+      ...(paths.size > 0 && { editedPaths: [...paths] }), ...(gitEvidence.length > 0 && { gitEvidence }),
+    })
     return true
   }
 
-  return (method: string, params: Notification, source?: Source) => {
-    const { item, itemId, delta, changes } = params
-    if (method === 'thread/started' && params.thread && source?.rootThread) {
-      workers.thread(params.thread, source.rootThread)
-      return
-    }
-    const worker = source?.workerTurn
-    if (worker && params.threadId && names.get(params.threadId) === null) return
-    const linked = !!source?.rootTurn && params.turn?.rootTurnId === source.rootTurn
-    const agent = worker && params.threadId
-      ? workers.worker(params.threadId, linked, method === 'turn/started') : undefined
-    if (agent && method === 'turn/started') workers.update(agent, 'started')
-    // A summary may be the only report of an edit or a lifecycle change.
-    if (method === 'turn/completed') {
-      if (Array.isArray(params.turn?.items)) for (const entry of params.turn.items) {
-        if (completedEdit(entry, source, agent) || !entry?.id || (worker && !agent)) continue
-        const id = entryId(entry.id, worker)
-        if (!reported.has(id)) workers.observe(entry, id, params.threadId, source?.rootThread)
+  function observe(item: Item, done: boolean, params: Notification, source?: Source, agent?: Agent, summary = false) {
+    if (!item?.id) return
+    const id = entryId(item.id, source?.workerTurn, params.threadId)
+    const previous = latest.get(id)
+    // A later summary can omit the exit code or patch, or contain an older
+    // snapshot. Keep the terminal result, accepting more precise timing.
+    if (reported.has(id) && item.type !== 'agentMessage') {
+      if (!done || item.status === 'inProgress') return
+      if ((!previous || (previous.status === 'completed' && !previous.editedPaths)) &&
+          completedEdit(id, item, source, agent)) return
+      if (previous?.kind === 'tool' && !previous.subagent?.lifecycle) {
+        publish({ ...previous, ...toolTiming(item, previous, false) })
       }
-      if (agent) workers.update(agent, params.turn?.status)
       return
     }
-    const done = method === 'item/completed'
-    if (done && item && completedEdit(item, source, agent)) return
-    if (worker && !agent) return
-    const localId = item?.id ?? itemId
-    if (!localId) return
-    const id = entryId(localId, worker)
-    if (method === 'item/agentMessage/delta' && itemId && delta && commentary.has(id)) {
-      const text = commentary.get(id)! + delta
-      commentary.set(id, text)
-      message(id, text, agent)
-    }
-    if (!worker && method === 'item/fileChange/patchUpdated' && itemId && changes) {
-      publish({ id: itemId, kind: 'tool', text: fileEdits(changes), status: 'running' })
-    }
-    if ((!done && method !== 'item/started') || !item?.id) return
+    if (done && item.type !== 'agentMessage') reported.add(id)
+    if (done && completedEdit(id, item, source, agent)) return
+    if (source?.workerTurn && !agent) return
     if (item.type === 'collabAgentToolCall' || item.type === 'subAgentActivity') {
-      if (done) reported.add(id)
       workers.observe(item, id, params.threadId, source?.rootThread)
       return
     }
     if (item.type === 'agentMessage') {
+      if (agent && done) workers.stream(agent, id, false)
       const text = item.text || commentary.get(id) || ''
       if (done) commentary.delete(id)
-      if (agent && !visibleMessage(item)) {
+      if (!visibleMessage(item)) {
         hidden.add(id)
         commentary.delete(id)
-        if (latest.has(id)) publish({ id, kind: 'commentary', text: '' })
+        if (previous) publish({ ...previous, text: '' })
       }
       if (hidden.has(id)) return
-      if (item.phase !== 'commentary' || !visibleMessage(item)) return
-      if (!done) commentary.set(id, text)
+      if (item.questions?.length) questions.add(id)
+      if (questions.has(id)) {
+        if (agent && done && item.delivery === 'async' && !reported.has(id)) {
+          reported.add(id)
+          workers.question(agent, id)
+        }
+        return
+      }
+      // Async delivery can also carry the worker's private final answer.
+      if (item.phase !== 'commentary' && !(item.delivery === 'async' && item.phase == null)) return
+      if (summary && reported.has(id)) return
+      if (done) reported.add(id)
+      else commentary.set(id, text)
       message(id, text, agent, done)
       return
     }
-    if (worker) return
-    const text = toolName(item)
+    // A proposal or a failed patch isn't evidence of a file edit.
+    if (summary && item.status === 'inProgress') return
+    const text = agent && item.type === 'fileChange' ? 'Edit files' : toolName(item)
     if (!text) return
     const failed = ['failed', 'declined', 'interrupted'].includes(item.status ?? '') || !!item.exitCode
-    publish({ id, kind: 'tool', text, status: failed ? 'failed' : done ? 'completed' : 'running' })
+    tool(id, item, failed ? 'failed' : done ? 'completed' : 'running', text, agent)
+  }
+
+  return (method: string, params: Notification, source?: Source) => {
+    const { thread, threadId, turn, item, itemId, delta, changes } = params
+    if (method === 'session/finished') {
+      workers.finish()
+      stopTools()
+      return
+    }
+    if (method === 'thread/started' && thread && source?.rootThread) return workers.thread(thread, source.rootThread)
+    if (method === 'thread/status/changed' && threadId && params.status) return workers.status(threadId, params.status)
+    const worker = source?.workerTurn
+    if (worker && threadId && names.get(threadId) === null) return
+    const linked = !!source?.rootTurn && turn?.rootTurnId === source.rootTurn
+    const agent = worker && threadId ? workers.worker(threadId, linked, method === 'turn/started') : undefined
+    if (agent && method === 'turn/started') workers.update(agent, 'started', turn)
+    // Some providers send a summary instead of individual completion events.
+    if (method === 'turn/completed') {
+      // A worker first seen in the summary never had an observed start.
+      // Record its actual outcome before any summary entries need metadata.
+      if (agent && !agent.state) workers.update(agent, turn?.status, turn)
+      if (Array.isArray(turn?.items)) for (const entry of turn.items) observe(entry, true, params, source, agent, true)
+      if (agent) workers.update(agent, turn?.status, turn)
+      return
+    }
+    if (item && (method === 'item/started' || method === 'item/completed')) {
+      return observe(item, method === 'item/completed', params, source, agent)
+    }
+    if (!itemId || (worker && !agent)) return
+    const id = entryId(itemId, worker, threadId)
+    if (method === 'item/agentMessage/delta' && delta && commentary.has(id)) {
+      const text = commentary.get(id)! + delta
+      commentary.set(id, text)
+      if (agent) workers.stream(agent, id, true)
+      message(id, text, agent)
+    }
+    if (method === 'item/fileChange/patchUpdated' && changes && !reported.has(id)) {
+      tool(id, { id, type: 'fileChange' }, 'running', agent ? 'Edit files' : fileEdits(changes), agent)
+    }
   }
 }
 
 // A chat turn also has a provisional reply. Only the completed message supplies
 // the authoritative text, including for older providers that omit the phase.
-export function chatFeed(emit?: (event: ChatProgress) => void, names?: AgentNames) {
-  const shownCommentary = new Set<string>()
-  const activity = emit && activityFeed(event => {
-    if (event.kind === 'commentary') shownCommentary.add(event.id)
-    emit(event)
-  }, names)
+export function chatFeed(emit?: (event: ChatProgress) => void, names?: AgentNames, provisional?: (text: string) => string) {
+  const activity = emit && activityFeed(emit, names, provisional)
   const hidden = new Set<string>()
   let reply: { id: string; text: string } | undefined
 
@@ -260,11 +351,8 @@ export function chatFeed(emit?: (event: ChatProgress) => void, names?: AgentName
     const { item, itemId, delta } = params
     const id = item?.id ?? itemId
     const blocked = (item?.type === 'agentMessage' && !visibleMessage(item)) || (id != null && hidden.has(id))
-    if (blocked && id) {
-      hidden.add(id)
-      if (shownCommentary.delete(id)) emit?.({ id, kind: 'commentary', text: '' })
-    }
-    if (!blocked) activity?.(method, params, source)
+    if (blocked && id) hidden.add(id)
+    activity?.(method, params, source)
     if (method === 'item/agentMessage/delta' && delta && !blocked && reply && itemId === reply.id) {
       reply.text += delta
       emit?.({ kind: 'answer', text: reply.text })

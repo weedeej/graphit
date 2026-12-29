@@ -95,6 +95,8 @@ The view includes `connectionId`, `projectId`, `chatId`, `revision`, `turn` (zer
 
 The view also includes `usage` for the entire chat and `attempts` with the one-based turn, provider, model, token counts and Standard API estimate in `estimatedUsd` when known. Missing totals correspond to Unknown in the desktop Usage panel.
 
+Each turn has its own [timing and subagent activity](#timing-and-subagent-activity). Use the turn's `activity` array to follow its workers.
+
 Omit `modelSettings` to continue with the chat's choice. For `mentions`, send an array of [mention ranges](#inspect-and-change-node-inputs) in the message. The `context` object accepts `references`, `detachedMentions` and `excludedPins` using the same formats as node inputs. Omitting `context` keeps linked references and pin exclusions. Send `{}` to clear them. Mentions and detachments apply only to the submitted message.
 
 ## Guide a live turn or answer a question
@@ -239,6 +241,12 @@ The run view includes the following information.
 
 The waits return `events` in revision order. Their `kind` can be `run-started`, `progress`, `activity`, `usage`, `build-decisions`, `prompt`, `run-stopping` or `run-ended`. Repeated updates to an activity entry or usage attempt share a single latest event. Read its current content in the returned view using `entryId` or `attemptId`.
 
+### Timing and subagent activity
+
+The dispatch, nodes, attempts, Quick Chat turns and timed activity entries report `startedAt` and `endedAt` in Unix milliseconds when available. Subtract the start from the end for the elapsed time. For active work with a known start, use the current time until an end arrives. Older records can lack timing. A retry starts a new dispatch and retains earlier attempts with their own timestamps.
+
+Group a worker's public activity by `subagent.id` within its parent node or chat turn and `attemptId`. Workers can share a `name`. The row with `subagent.lifecycle: true` carries the worker's timing, current `subagent.state` (`running`, `waiting`, `blocked`, `completed`, `failed` or `stopped`) and `subagent.streaming` indicator. Use the other rows for individual public updates and tool timings.
+
 ## Edit a graph
 
 For direct authoring, call `graphit_create_canvas` and edit the blank Start Node using `canvas.graph.startId`, or choose a saved canvas. Include its `projectId` and `canvasId` in every call below. Each successful change returns the updated `canvas` alongside `connectionId`.
@@ -300,6 +308,8 @@ Call `graphit_review_canvas` with `projectId`, `canvasId` and `decision` set to 
 ## Results, notes and follow-ups
 
 Call `graphit_get_result` with `projectId` and either `canvasId` and `nodeId` or `chatId` and a one-based `turn`. Supply `attemptId` to require a particular attempt. The result includes the IDs, `status`, `source` label, original `output`, formatted text in `rendered`, `notes`, `sources` and `previews`. Available evidence includes `checks`, `failedChecks`, `editedPaths`, `resultRevisions`, `additions` and any `resultEvidence` carried by the node.
+
+Results include the selected node or turn's [timing](#timing-and-subagent-activity). Each check retains its own timing, `attemptId` and `subagent` details when recorded.
 
 A node can have evidence with `status: null` and `output: ""` before a follow-up runs or after an instruction edit clears its result. You can still propose a follow-up on a listed failed check.
 

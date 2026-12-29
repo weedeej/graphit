@@ -35,20 +35,21 @@ type Task = TaskCheckout & {
 }
 
 function startUsage(nodeId: string, settings?: ModelSettings, emit?: Task['onUsage'], stepIndex?: number) {
+  const startedAt = Date.now()
   let attempt: UsageAttempt = {
-    attemptId: randomUUID(), nodeId, status: 'running', model: settings?.model, provider: settings?.provider,
+    attemptId: randomUUID(), nodeId, startedAt, status: 'running', model: settings?.model, provider: settings?.provider,
     ...(stepIndex !== undefined && { stepIndex }),
   }
   emit?.(attempt)
   return {
-    attemptId: attempt.attemptId,
+    attemptId: attempt.attemptId, startedAt,
     update(snapshot: UsageSnapshot) {
       if (attempt.status !== 'running') return
       attempt = { ...attempt, ...snapshot }
       emit?.(attempt)
     },
     finish(status: Progress['status']) {
-      attempt = { ...attempt, status }
+      attempt = { ...attempt, status, endedAt: Date.now() }
       return attempt
     },
   }
@@ -72,13 +73,14 @@ export async function runTask(task: Task): Promise<Progress> {
   const { workspace, node, dispatch, signal, resume, checkpoint } = task
   const nodeId = node.id
   if (signal.aborted || dispatch?.signal.aborted) return { nodeId, status: 'stopped' }
+  const startedAt = Date.now()
   let worktree: ReturnType<typeof worktreeBoundary> | undefined
   try {
     if (task.verifyExperiment) {
       try {
         worktree = worktreeBoundary(workspace)
       } catch (error) {
-        const event: Progress = { nodeId, status: 'failed', ...(resume && { handoff: resume }),
+        const event: Progress = { nodeId, status: 'failed', startedAt, endedAt: Date.now(), ...(resume && { handoff: resume }),
           output: error instanceof Error ? error.message : String(error) }
         checkpoint?.(event)
         return event
@@ -86,7 +88,7 @@ export async function runTask(task: Task): Promise<Progress> {
     }
     const runtime = task.admitRuntime?.()
     if (runtime === false || signal.aborted || dispatch?.signal.aborted) return { nodeId, status: 'stopped' }
-    return await executeTask(task, worktree, runtime)
+    return await executeTask(task, startedAt, worktree, runtime)
   } catch (error) {
     // A checkpoint write may throw. Prevent new dispatches in that run.
     dispatch?.abort()
@@ -95,7 +97,7 @@ export async function runTask(task: Task): Promise<Progress> {
 }
 
 async function executeTask(
-  task: Task, worktree: ReturnType<typeof worktreeBoundary> | undefined, runtime?: NodeRuntime,
+  task: Task, startedAt: number, worktree: ReturnType<typeof worktreeBoundary> | undefined, runtime?: NodeRuntime,
 ): Promise<Progress> {
   const {
     node, workspace, prompt, signal, respond, live = {}, resolveProvider, onActivity, onUsage, checkpoint,
@@ -115,8 +117,11 @@ async function executeTask(
   let chat: ReturnType<typeof createChat> | undefined
   const steering = () => [...(resume?.developerSteering ?? []), ...(live.developerSteering ?? [])]
   function publish(event: Progress, attempt?: UsageAttempt) {
-    checkpoint?.(event, attempt)
-    return event
+    // Handoffs span several turns, each with its own usage and tool interval.
+    const progress = { ...event, startedAt, ...(event.status !== 'running' && { endedAt: attempt?.endedAt ?? Date.now() }) }
+    if (checkpoint) checkpoint(progress, attempt)
+    else if (attempt) onUsage?.(attempt)
+    return progress
   }
   function failed(error: unknown): Progress {
     return signal.aborted ? { nodeId, status: 'stopped' }
@@ -142,7 +147,7 @@ async function executeTask(
       live.respond = (method, params, requestSignal) => respond(method, params, requestSignal, scope)
       // Codex item IDs can repeat on each new thread, including within a single node.
       const activity: Task['onActivity'] = onActivity && (item =>
-        onActivity({ ...item, id: usage.attemptId + ':' + item.id }, 'codex'))
+        onActivity({ ...item, attemptId: usage.attemptId, id: usage.attemptId + ':' + item.id }, 'codex'))
       const options = { settings, live, onUsage: usage.update }
       invokingWorker = !!runtime
       event = chat && !live.step
@@ -163,10 +168,7 @@ async function executeTask(
       const lostWorker = invokingWorker && !signal.aborted && !dispatch?.signal.aborted && admitRuntime?.() !== runtime
       event = lostWorker ? { nodeId, status: 'stopped' } : failed(error)
     }
-    const attempt = usage.finish(event.status)
-    // Quick Chat has no graph checkpoint to carry the final usage snapshot.
-    if (!checkpoint) onUsage?.(attempt)
-    return { event, attempt }
+    return { event, attempt: usage.finish(event.status) }
   }
 
   let handoff: WorkHandoff
@@ -203,7 +205,7 @@ async function executeTask(
     return messages.length ? { ...handoff, developerSteering: messages.map(text => redact(text.trim())) } : handoff
   }
   function save(attempt?: UsageAttempt) {
-    checkpoint?.({ nodeId, status: 'running', handoff: snapshot() }, attempt)
+    publish({ nodeId, status: 'running', handoff: snapshot() }, attempt)
   }
   function result(status: Progress['status']): Progress {
     const turns = [handoff, ...handoff.steps]
@@ -232,7 +234,7 @@ async function executeTask(
     })
     const usage = startUsage(nodeId, settings, onUsage, index)
     const { attemptId } = usage
-    const activity = { kind: 'tool' as const, id: attemptId, text: redact(focus) }
+    const activity = { kind: 'tool' as const, id: attemptId, attemptId, startedAt: usage.startedAt, text: redact(focus) }
     onActivity?.({ ...activity, status: 'running' })
     handoff = { ...handoff, steps: handoff.steps.with(index, { focus, attemptId, status: 'running' }) }
     save()
@@ -240,9 +242,9 @@ async function executeTask(
       () => handoff.steps.some((step, i) => i !== index && step.status !== 'completed'))
     const { output, additions } = event
     handoff = { ...handoff, steps: handoff.steps.with(index, { focus, attemptId, status: event.status, output, additions }) }
-    onActivity?.(event.status === 'stopped' ? { ...activity, text: 'Stopped ' + activity.text }
-      : { ...activity, status: event.status })
-    if (!chat && output) onActivity?.({ kind: 'commentary', id: randomUUID(), text: redact(output) })
+    onActivity?.({ ...activity, endedAt: attempt.endedAt, ...(event.status === 'stopped'
+      ? { text: 'Stopped ' + activity.text } : { status: event.status }) })
+    if (!chat && output) onActivity?.({ kind: 'commentary', id: randomUUID(), attemptId, text: redact(output) })
     if (event.status !== 'completed' || handoff.steps.every(step => step.status === 'completed')) {
       const final = result(event.status)
       if (event.resultRevisions) final.resultRevisions = event.resultRevisions

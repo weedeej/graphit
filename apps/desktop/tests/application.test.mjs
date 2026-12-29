@@ -19,7 +19,7 @@ compileFunction(outputFiles[0].text, ['module', 'require'])(service, createRequi
 const { createApplication } = service.exports
 const commonTools = ['graphit_canvas_progress', 'graphit_propose_canvas', 'graphit_request_user_input', 'graphit_steer_node']
 
-async function appServer() {
+async function appServer(withWorkers) {
   const input = require('node:readline').createInterface({ input: process.stdin })
   const send = packet => console.log(JSON.stringify(packet))
   const threadId = 'thread', turnId = 'turn'
@@ -34,6 +34,17 @@ async function appServer() {
     } else if (method === 'turn/start') {
       structured = !!params.outputSchema
       send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
+      if (withWorkers) {
+        event('item/started', { item: { type: 'commandExecution', id: 'cmd', command: 'git status' } })
+        for (const worker of ['alice', 'bob']) {
+          event('item/completed', { item: { id: worker, type: 'subAgentActivity',
+            kind: 'started', agentThreadId: worker, agentPath: '/root/review' } })
+          send({ method: 'turn/started', params: { threadId: worker, turn: { id: 'child', status: 'inProgress' } } })
+          const source = { threadId: worker, turnId: 'child' }
+          event('item/started', { ...source, item: { type: 'agentMessage', id: 'note', phase: 'commentary' } })
+          event('item/agentMessage/delta', { ...source, itemId: 'note', delta: 'Checking the draft.' })
+        }
+      }
       event('item/tool/requestUserInput', { questions: [{ id: 'page', question: 'Which page?' }] }, 'question')
     } else if (id === 'question') {
       page = result.answers.page.answers[0]
@@ -47,12 +58,12 @@ async function appServer() {
   }
 }
 
-async function fixture(t, updates) {
+async function fixture(t, updates, withWorkers = false) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-application-')))
   const userData = join(root, 'profile'), sourceRoot = join(root, 'project')
   mkdirSync(userData)
   mkdirSync(sourceRoot)
-  writeFileSync(join(sourceRoot, 'app-server'), '(' + appServer.toString() + ')()')
+  writeFileSync(join(sourceRoot, 'app-server'), '(' + appServer.toString() + ')(' + withWorkers + ')')
   const open = () => createApplication({ userData, sourceRoot, updates, safeStorage: { isEncryptionAvailable: () => false } })
   let application = open()
   function restart() {
@@ -71,6 +82,61 @@ async function fixture(t, updates) {
   const tools = () => existsSync(registrations) ? JSON.parse(readFileSync(registrations, 'utf8')).sort() : undefined
   return { application, restart, root, saved, tools }
 }
+
+test('desktop run timing and same-name worker logs survive stop, resume and reopen', async t => {
+  const { application: { desktop }, saved, restart } = await fixture(t, undefined, true)
+  const { canvases: [{ graph, id }] } = desktop.snapshot()
+  graph.nodes[0].instruction = 'Check the draft.'
+  const pending = () => desktop.snapshot().live.prompts[0]
+  const activity = new Map()
+  let start, progress
+  desktop.subscribe((channel, event) => {
+    if (channel === 'run-started') start = event
+    if (channel === 'progress') progress = event
+    if (channel === 'activity') activity.set(event.id, event)
+  })
+  const workers = () => [...activity.values()].filter(row => row.subagent?.lifecycle)
+  for (const mode of ['run', 'resume']) {
+    const result = desktop.run(graph, id, mode)
+    await t.waitFor(() => assert.equal(pending()?.canvasId, id), { timeout: 30_000 })
+    const question = pending()
+    const live = [...activity.values()].filter(row => row.attemptId === question.attemptId)
+    const agents = live.filter(row => row.subagent?.lifecycle)
+    assert.deepEqual(agents.map(row => row.subagent.name), ['review', 'review'])
+    assert.ok(agents.every(row => row.subagent.streaming && row.subagent.state === 'running'))
+    assert.deepEqual(live.filter(row => row.kind === 'commentary').map(row => row.subagent.id),
+      agents.map(row => row.subagent.id))
+    assert.equal(start.startedAt, saved(id).run.startedAt)
+    assert.ok(start.startedAt <= progress.startedAt && progress.endedAt === undefined)
+    const tool = live.find(row => row.kind === 'tool' && !row.subagent)
+    for (const row of [...agents, tool]) {
+      assert.ok(row.startedAt >= progress.startedAt && row.endedAt === undefined)
+    }
+    if (mode === 'run') await desktop.stop(id)
+    else {
+      await desktop.answerPrompt(question.id, question.attemptId, { action: 'send', values: { page: 'Contact' } })
+      await t.waitFor(() => assert.equal(pending()?.prompt.title, 'Allow command?'), { timeout: 30_000 })
+      await desktop.answerPrompt(pending().id, pending().attemptId, { action: 'decline', values: {} })
+    }
+    const run = await result
+    assert.equal(run.status, mode === 'run' ? 'stopped' : 'completed')
+    assert.equal(run.dispatchId, start.dispatchId)
+    assert.ok(progress.endedAt <= run.endedAt)
+    for (const row of [...agents, tool]) {
+      const final = activity.get(row.id)
+      assert.equal(final.startedAt, row.startedAt)
+      assert.ok(final.endedAt >= row.startedAt && final.endedAt <= run.endedAt)
+    }
+    assert.ok(workers().every(row => !row.subagent.streaming && row.subagent.state === 'stopped'))
+    assert.deepEqual(saved(id).activity, JSON.parse(JSON.stringify([...activity.values()])))
+  }
+  assert.equal(new Set(workers().map(row => row.subagent.id)).size, 4)
+  const persisted = saved(id)
+  const reopened = restart().desktop.snapshot().canvases[0]
+  assert.deepEqual(reopened.activity, persisted.activity)
+  assert.equal(reopened.run.endedAt, persisted.run.endedAt)
+  assert.equal(reopened.progress[0].endedAt, progress.endedAt)
+})
 
 test('Updates leave a live canvas and its pending decision intact, even with its tab closed', async t => {
   const offer = { currentVersion: '1.0.0', availableVersion: '1.0.1' }

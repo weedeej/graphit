@@ -205,7 +205,8 @@ export function createExternalMcpServer(
   tool('graphit_open_chat', 'write', 'Open the project’s temporary Quick Chat on the desktop, reusing an open chat.',
     { projectId: id }, (target, scope) => chat(target, scope, () => application.openQuickChat(target.projectId)))
 
-  tool('graphit_get_chat', 'read', 'Read an open Quick Chat, including turns, current reply, settings, pins, usage and revision.',
+  tool('graphit_get_chat', 'read',
+    'Read an open Quick Chat, including turn timing, subagent activity, current reply, settings, pins, usage and revision.',
     chatIds, (target, scope) => chat(target, scope, () => application.getQuickChat(target.projectId, target.chatId)))
 
   tool('graphit_send_chat', 'write',
@@ -510,13 +511,13 @@ export function createExternalMcpServer(
   }
 
   tool('graphit_get_run', 'read',
-    'Read run and node progress, active steps, outstanding requests, blocked and failed work, activity, edits, builds and usage. ' +
+    'Read run and node progress, timing, active steps, outstanding requests, blocked and failed work, activity including subagents, edits, builds and usage. ' +
     'Omit both runId and dispatchId for the latest dispatch or supply both to require an exact match.',
     { ...canvasIds, runId: nonblank.optional(), dispatchId: nonblank.optional() },
     (target, scope) => observe(target, scope, () => application.getRun(target)))
 
   tool('graphit_get_activity', 'read',
-    'Read the canvas Activity log, reported edits and usage across runs. Supply nodeId for a single node’s history.',
+    'Read the canvas Activity log, including subagents, timing, reported edits and usage across runs. Supply nodeId for a single node’s history.',
     { ...canvasIds, nodeId: id.optional() },
     (target, scope) => observe(target, scope, () => application.getActivity(target)))
 
@@ -544,7 +545,7 @@ export function createExternalMcpServer(
     })
 
   tool('graphit_get_result', 'read',
-    'Read output, rendered text, notes, evidence, sources and previews. Supply projectId with canvasId and nodeId or with chatId and one-based turn. ' +
+    'Read output, timing, rendered text, notes, evidence, sources and previews. Supply projectId with canvasId and nodeId or with chatId and one-based turn. ' +
     'An optional attemptId must match the latest attempt. Supply a passage to list sources for that selection.',
     { ...resultIds, passage: passage.optional() }, ({ passage, ...ids }, scope) => externalResult(application, ids, scope).view(passage))
 

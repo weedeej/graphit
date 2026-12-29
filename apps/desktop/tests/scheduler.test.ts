@@ -62,7 +62,7 @@ type Turn = Prompt & {
   lookup: (nodeId: string) => Promise<ToolReply>
   refreshBuilds: (args?: unknown) => Promise<ToolReply>
   refreshPeers: (args?: unknown) => Promise<ToolReply>
-  comment: (text: string) => void
+  comment: (text: string, worker?: boolean) => void
   handoff: (args: unknown) => Promise<ToolReply>
   patch: (file: ReturnType<typeof change>, options?: { status?: string; worker?: boolean }) => void
   requestPatch: (file: ReturnType<typeof change>) => Promise<unknown>
@@ -135,10 +135,19 @@ function harness(t: TestContext, canvas = graph, options: {
         },
         refreshBuilds: (args = {}) => call('graphit_build_decisions', args),
         refreshPeers: (args = {}) => call('graphit_parallel_tasks', args),
-        comment(text) {
-          send({ method: 'item/completed', params: { threadId, turnId, item: {
+        comment(text, worker) {
+          if (worker) {
+            send({ method: 'thread/started', params: { thread: {
+              id: 'worker', parentThreadId: threadId, agentNickname: 'Ada',
+            } } })
+            send({ method: 'turn/started', params: { threadId: 'worker', turn: { id: turnId, status: 'inProgress' } } })
+          }
+          send({ method: 'item/completed', params: { threadId: worker ? 'worker' : threadId, turnId, item: {
             id: 'note', type: 'agentMessage', phase: 'commentary', text,
           } } })
+          if (worker) send({ method: 'turn/completed', params: {
+            threadId: 'worker', turn: { id: turnId, status: 'completed' },
+          } })
         },
         handoff: args => call('graphit_handoff', args),
         patch(file, { status = 'completed', worker } = {}) {
@@ -407,6 +416,9 @@ test('follow-up evidence stays separate from the assignment and private to its o
 })
 
 test('a simple task stays intact in one fresh ephemeral thread and one usage attempt', async t => {
+  const startedAt = Date.now()
+  let now = startedAt
+  t.mock.method(Date, 'now', () => now)
   const { history, threads, events, usage, run } = harness(t, {
     title: review.title, nodes: [review.nodes[1]], edges: [],
   })
@@ -417,6 +429,7 @@ test('a simple task stays intact in one fresh ephemeral thread and one usage att
   assert.equal(turn.step, undefined)
   assert.ok(!turn.tools.includes('graphit_handoff'))
   assert.equal((await turn.handoff(handoff)).success, false)
+  now++
   turn.finish()
   await done
   assert.equal(history.length, 1)
@@ -425,7 +438,9 @@ test('a simple task stays intact in one fresh ephemeral thread and one usage att
   assert.equal(new Set(usage.map(event => event.attemptId)).size, 1)
   assert.ok(usage.every(event => event.nodeId === 'report' && event.stepIndex === undefined))
   assert.equal(usage.at(-1)?.status, 'completed')
-  assert.deepEqual(events.at(-1), { nodeId: 'report', status: 'completed', output: 'Result Report', additions: [] })
+  assert.deepEqual(events.at(-1), {
+    nodeId: 'report', status: 'completed', output: 'Result Report', additions: [], startedAt, endedAt: now,
+  })
 })
 
 test('handoff refuses unapproved work and a failed source cannot start workers', async t => {
@@ -451,6 +466,9 @@ test('handoff refuses unapproved work and a failed source cannot start workers',
 })
 
 test('handoff closes the source, runs fresh steps under the approved node and holds its dependents', async t => {
+  const startedAt = Date.now()
+  let now = startedAt
+  t.mock.method(Date, 'now', () => now)
   const canvas = structuredClone(review)
   canvas.nodes.unshift({ id: 'scope', title: 'Scope', instruction: 'Locate entry points.', x: 0, y: 0 })
   canvas.edges.unshift({ source: 'scope', target: 'check' })
@@ -468,6 +486,7 @@ test('handoff closes the source, runs fresh steps under the approved node and ho
   assert.ok((await source.handoff(handoff)).success)
   assert.equal(history.length, 1)
   assert.ok(events.every(event => !event.handoff))
+  now++
   source.finish()
   const outputs = ['Guide checked', 'Script verified']
   for (const [index, focus] of handoff.steps.entries()) {
@@ -485,6 +504,9 @@ test('handoff closes the source, runs fresh steps under the approved node and ho
     assert.ok(!worker.tools.includes('graphit_handoff'))
     assert.equal((await worker.handoff(handoff)).success, false)
     assert.equal(events.at(-1)?.handoff?.steps[index].status, 'running')
+    assert.equal(events.at(-1)?.startedAt, startedAt)
+    assert.equal(events.at(-1)?.endedAt, undefined)
+    now++
     worker.finish('completed', outputs[index])
   }
   await drain()
@@ -504,6 +526,11 @@ test('handoff closes the source, runs fresh steps under the approved node and ho
   assert.deepEqual(attempts.map(a => [a.stepIndex, a.model, a.inputTokens]),
     [[undefined, 'docs', 1], [0, 'docs', 2], [1, 'docs', 3]])
   const completed = events.find(event => event.nodeId === 'check' && event.status === 'completed')
+  assert.equal(completed?.startedAt, startedAt)
+  assert.equal(completed?.endedAt, now)
+  assert.deepEqual(attempts.map(a => [a.startedAt, a.endedAt]), [
+    [startedAt, startedAt + 1], [startedAt + 1, startedAt + 2], [startedAt + 2, now],
+  ])
   assert.deepEqual(completed?.handoff?.steps, handoff.steps.map((focus, index) => ({
     focus, status: 'completed', output: outputs[index], attemptId: attempts[index + 1].attemptId, additions: [],
   })))
@@ -512,6 +539,12 @@ test('handoff closes the source, runs fresh steps under the approved node and ho
   }
   const notes = activity.filter(item => item.nodeId === 'check' && item.text.startsWith('Checking '))
   assert.equal(new Set(notes.map(item => item.id)).size, handoff.steps.length)
+  assert.deepEqual(notes.map(item => item.attemptId), attempts.slice(1).map(a => a.attemptId))
+  for (const { attemptId, startedAt, endedAt } of attempts.slice(1)) {
+    const markers = activity.filter(item => item.kind === 'tool' && item.attemptId === attemptId)
+    assert.deepEqual(markers.map(item => [item.status, item.startedAt, item.endedAt]),
+      [['running', startedAt, undefined], ['completed', startedAt, endedAt]])
+  }
 })
 
 test('resuming after a saved step keeps each finished attempt with its result and never replays it', async t => {
@@ -770,6 +803,45 @@ async function peerSnapshot(turn: Turn): Promise<Prompt['parallelTasks']> {
   assert.equal(reply.success, true)
   return JSON.parse(reply.contentItems[0].text).parallelTasks
 }
+
+test('same-name workers on parallel nodes and retries keep their own attempt and parent commentary', async t => {
+  const { run, turns, usage, activity, events } = harness(t)
+  const done = run('resume', [checkpoints[0]])
+  await drain()
+  const left = turns.get('left')!, right = turns.get('right')!
+  left.comment('Reviewing the left branch.')
+  left.comment('Checking the guide.', true)
+  right.comment('Checking the script.', true)
+  await drain()
+  const [peer] = await peerSnapshot(right)
+  assert.equal(peer.commentary, 'Reviewing the left branch.')
+  left.finish('failed')
+  right.finish()
+  await done
+
+  const retry = run({ retry: 'left' }, [checkpoints[0], ...events.filter(e => e.status !== 'running')])
+  await drain()
+  turns.get('left')!.comment('Checking the guide again.', true)
+  turns.get('left')!.finish()
+  await retry
+  const workers = activity.filter(a => a.subagent && a.kind === 'commentary')
+  assert.equal(workers.length, 3)
+  assert.ok(workers.every(a => a.subagent?.name === 'Ada'))
+  assert.equal(new Set(workers.map(a => a.subagent?.id)).size, workers.length)
+  assert.equal(new Set(workers.map(a => a.attemptId)).size, workers.length)
+  for (const [text, nodeId, status] of [
+    ['Checking the guide.', 'left', 'failed'],
+    ['Checking the script.', 'right', 'completed'],
+    ['Checking the guide again.', 'left', 'completed'],
+  ]) {
+    const row = workers.find(a => a.text.endsWith(text))
+    assert.equal(row?.nodeId, nodeId)
+    const { attemptId, subagent } = row!
+    assert.ok(usage.some(u => u.nodeId === nodeId && u.attemptId === attemptId && u.status === status))
+    assert.ok(activity.some(a => a.attemptId === attemptId && a.nodeId === nodeId &&
+      a.subagent?.lifecycle && a.subagent.id === subagent?.id && a.subagent.state === 'completed'))
+  }
+})
 
 test('overlapping branches see assignments and refresh progress before edits, including in handoff steps', async t => {
   const canvas = structuredClone(graph)

@@ -178,7 +178,7 @@ export async function runGraph(
       admitRuntime, resultRevisions, verifyExperiment,
       onActivity(activity, source) {
         if (source === 'codex' && peers.length) {
-          if (activity.kind === 'commentary') commentary.set(nodeId, activity.text)
+          if (activity.kind === 'commentary' && !activity.subagent) commentary.set(nodeId, activity.text)
           if (activity.kind === 'tool' && activity.status === 'completed' && activity.editedPaths?.length) {
             const paths = edited.get(nodeId) ?? new Set<string>()
             for (const path of activity.editedPaths) paths.add(peerText(relative(workspace, path)))

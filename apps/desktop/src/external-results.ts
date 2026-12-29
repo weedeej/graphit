@@ -8,9 +8,11 @@ import { previewChoices } from './preview-choices'
 import { pinKinds, pinScopes } from './project-pins'
 import { parseReply, renderedReply } from './reply-markdown'
 import { validPreviewTarget, validResultNotes, type PassageNote, type ResultEvidence, type ResultNote } from './result-evidence'
+import { activityMetadata, timingView } from './run-view'
 import type { ResultOrigin } from './shared'
 import { selectedSources, sourceTargets } from './source-targets'
 import { canSteerPin, codeSelection, reviewSelection, selectionSensitivity, sourceName, type SteeringSelection } from './steering-selection'
+import { activityBody } from './subagent-activity'
 
 const nonblank = z.string().regex(/\S/)
 export const resultIds = {
@@ -68,7 +70,7 @@ function lookup(session: DesktopSession, { turn, attemptId, output, ...ids }: Re
     if (!reply) throw new ExternalTargetError(targetUnavailable)
     return {
       ids: { projectId, chatId, turn } as const, source: 'Quick Chat · Turn ' + turn, status: reply.status,
-      output: reply.reply, notes: reply.resultNotes ?? [], resultRevisions: reply.resultRevisions ?? [],
+      ...timingView(reply), output: reply.reply, notes: reply.resultNotes ?? [], resultRevisions: reply.resultRevisions ?? [],
       latest: reply.usageAttempts?.at(-1), activity: reply.activity, additions: [], resultEvidence: null,
     }
   }
@@ -86,7 +88,7 @@ function lookup(session: DesktopSession, { turn, attemptId, output, ...ids }: Re
   }
   return {
     ids: { projectId, canvasId, nodeId } as const, source: nodeResultLabel(canvas, node, session.canvases),
-    status: event?.status ?? null, output: event?.output ?? '', notes: event?.resultNotes ?? [],
+    ...timingView(event), status: event?.status ?? null, output: event?.output ?? '', notes: event?.resultNotes ?? [],
     resultRevisions: event?.resultRevisions ?? [], additions: event?.additions ?? [], resultEvidence: node.resultEvidence ?? null,
     latest: canvas.usageAttempts?.findLast(attempt => attempt.nodeId === nodeId), activity,
   }
@@ -110,9 +112,12 @@ export function externalResult(application: ResultApplication, input: ResultInpu
   const { ids, latest, activity, ...result } = read()
   const { status, output, notes, source } = result
   const settled = !!output.trim() && status !== null && status !== 'waiting' && status !== 'running' && latest?.status !== 'running'
-  const checks = activity.flatMap(({ id, kind, text, status }) =>
-    kind === 'tool' && status && text.trim() && (status === 'failed' || text.startsWith('Run ')) ? [{ id, text, status }] : [])
-  const failedChecks = checks.filter(item => item.status === 'failed').map(({ id, text }) => ({ id, text }))
+  const checks = activity.flatMap(item => {
+    const { id, kind, text, status } = item
+    return kind === 'tool' && status && text.trim() && (status === 'failed' || activityBody(item).startsWith('Run '))
+      ? [{ id, text, status, ...activityMetadata(item) }] : []
+  })
+  const failedChecks = checks.filter(item => item.status === 'failed').map(({ status, ...check }) => check)
   const parsed = settled ? parseReply(output) : []
   const choices = settled ? previewChoices(output, parsed) : []
   const sources = sourceTargets(output, undefined, parsed)

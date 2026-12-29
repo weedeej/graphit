@@ -398,7 +398,7 @@ export function createApplication({
   function recordActivity(canvasId: string, event: Activity, dispatchId = runs.get(canvasId)?.dispatchId) {
     if (!dispatchId || !store.isActive(canvasId, dispatchId)) return
     const item = store.activity(canvasId, event, dispatchId)
-    send('activity', item, canvasId)
+    if (item) send('activity', item, canvasId)
   }
   function logSteer(target: SteerTarget, text: string, sender?: string, connectionId?: string) {
     const event = steerActivity(text, sender, connectionId)
@@ -508,6 +508,13 @@ export function createApplication({
     const { canvasId, dispatchId, status, buildDecisions } = run
     send('build-decisions', first ? run : { canvasId, dispatchId, status, buildDecisions })
   }
+  function sendSettledActivity(canvas: CanvasDoc, previous: Activity[]) {
+    // A checkpoint can close open tools and subagents before the rest of the graph finishes.
+    if (canvas.activity === previous) return
+    canvas.activity.forEach((item, index) => {
+      if (item !== previous[index]) send('activity', item, canvas.id)
+    })
+  }
   function startRun(origin: symbol, graph: Graph, id: string, requestedMode: RunMode,
     request?: { key: string; connectionId: string }, base?: CanvasBase) {
     const canvas = store.canvas(id)
@@ -530,8 +537,8 @@ export function createApplication({
     follows.set(canvasId, new RunFollow(canvas, () => ({
       stopping: run.stopping, prompts: prompts.metadata(canvasId),
     })))
-    if (origin === externalOrigin) desktopEvents.publish('run-started', canvas.run!, canvas.progress)
-    else externalEvents.publish('run-started', canvas.run!, canvas.progress)
+    desktopEvents.publish('run-started', canvas.run!, canvas.progress, origin === desktopOrigin)
+    if (origin !== externalOrigin) externalEvents.publish('run-started', canvas.run!, canvas.progress)
     return { runId, dispatchId, completion: executeRun(origin, canvas, run, plan) }
   }
 
@@ -544,15 +551,18 @@ export function createApplication({
     const active = () => !controller.signal.aborted && store.isActive(canvasId, dispatchId)
     const emit = (event: Progress, attempt?: UsageAttempt) => {
       if (!active()) return
-      const before = canvas.graph
+      const { graph: before, activity } = canvas
       const changedGraph = store.checkpoint(canvasId, event, dispatchId, attempt)
       if (changedGraph) recordGraphChange(canvas, before, canvas.groups, run.connectionId)
+      sendSettledActivity(canvas, activity)
       if (attempt) send('usage', attempt, canvasId)
       send('progress', event, canvasId, changedGraph)
     }
     const onUsage = (event: UsageAttempt) => {
       if (!active()) return
+      const { activity } = canvas
       store.usage(canvasId, event, dispatchId)
+      sendSettledActivity(canvas, activity)
       send('usage', event, canvasId)
     }
     const onActivity = (event: Activity) => recordActivity(canvasId, event, dispatchId)
@@ -705,8 +715,10 @@ export function createApplication({
     try {
       const canvas = store.canvas(canvasId)
       if (!store.isActive(canvasId, dispatchId) && !stopping) return
+      const { activity } = canvas
       if (!stopping) {
         store.interrupt(canvasId, dispatchId)
+        sendSettledActivity(canvas, activity)
         return sendBuildDecisions(canvas.run)
       }
       const running = new Set(canvas.progress.filter(p => p.status === 'running').map(p => p.nodeId))
@@ -714,6 +726,7 @@ export function createApplication({
       const before = canvas.graph
       store.stop(canvasId, dispatchId)
       if (canvas.graph !== before) recordGraphChange(canvas, before, canvas.groups, connectionId)
+      sendSettledActivity(canvas, activity)
       sendBuildDecisions(canvas.run)
       // The aborted runner can no longer publish. Send only the changes saved by Stop.
       for (const attempt of canvas.usageAttempts ?? []) {
@@ -787,6 +800,12 @@ export function createApplication({
     if (!chat?.active?.busy) return
     const { turns } = chat.transcript
     const index = turns.length - 1
+    // Handoff steps already carry their attempt. A retained chat thread can
+    // reuse the same Codex item IDs on every message.
+    if ('id' in event && !event.attemptId) {
+      const attemptId = activeAttempt({ chatId })
+      if (attemptId) event = { ...event, attemptId, id: attemptId + ':' + event.id }
+    }
     turns[index] = applyChatProgress(turns[index], event)
     chatChanged(chat)
     send('chat-progress', event, chatId)
@@ -943,12 +962,14 @@ export function createApplication({
     if (hasSelection) transcript.settings = settings
     // Keep the original ranges and detached mentions for the reconnecting editor.
     transcript.submitted = { draft: { text: message, mentions }, context }
-    transcript.turns.push({ text: message.trim(), activity: [], reply: '', status: 'waiting' })
+    const startedAt = Date.now()
+    transcript.turns.push({ text: message.trim(), activity: [], reply: '', status: 'waiting', startedAt })
     const chat = state.active ??= { controller: new AbortController(), busy: false }
     chat.busy = true
     chatTurns++
     chatChanged(state)
     if (external) desktopEvents.publish('chat-session', { kind: 'start', chat: transcript, project: store.project(projectId) })
+    else send('chat-progress', { kind: 'timing', startedAt }, chatId)
     return { state, reply: executeChat(state, chat, transcript.submitted) }
   }
 
@@ -958,10 +979,11 @@ export function createApplication({
     const { draft: { text: message, mentions }, context } = submitted
     const end = (status: 'completed' | 'error', reply: string) => {
       if (chats.get(chatId) !== state) return
-      const current = transcript.turns.at(-1)!
-      current.status = status
-      current.reply = reply
+      const timing = { kind: 'timing' as const, endedAt: Date.now() }
+      const index = transcript.turns.length - 1
+      transcript.turns[index] = { ...applyChatProgress(transcript.turns[index], timing), status, reply }
       chatChanged(state)
+      send('chat-progress', timing, chatId)
       send('chat-ended', chatId, status, reply)
     }
     const { controller } = chat

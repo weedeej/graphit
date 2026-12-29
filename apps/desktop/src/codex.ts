@@ -10,7 +10,7 @@ import { askQuestions, type CodexResponder } from './codex-request'
 import type { AgentNames } from './codex-subagents'
 import { canvasInstructions, canvasTools, type CanvasCall, type Steer } from './live-canvases'
 import { PatchScope } from './patch-scope'
-import type { ProjectPin } from './project-pins'
+import { looksSensitive, type ProjectPin } from './project-pins'
 import { graphitCheckout, sharedGraphitRule, type GraphitSource } from './project-rules'
 import type { ResolveProvider } from './providers'
 import { additionKey, cyberAccessPrograms, isManagedProvider, type Activity, type Addition, type ChatProgress,
@@ -144,6 +144,10 @@ const inputTool = {
   },
 }
 
+function showCall(item?: { type: string; namespace?: string; tool?: string }) {
+  return item?.type !== 'dynamicToolCall' || item.namespace != null || item.tool !== inputTool.name
+}
+
 const handoffTool = {
   type: 'function' as const,
   name: 'graphit_handoff',
@@ -249,6 +253,14 @@ function openServer(cwd: string) {
   const request = (method: string, params: object) => send({ id: method, method, params })
   let nextId = 0
   const steers = new Map<number, { turnId: string; resolve: () => void; reject: (error: Error) => void }>()
+  const workerReads = new Map<number, { threadId: string; parent: string }>()
+  function readWorker(threadId: string, parent: string) {
+    // Native spawns can omit thread/started even while delivering the child's
+    // live events. Fetch its name and working directory without any turns.
+    const id = ++nextId
+    workerReads.set(id, { threadId, parent })
+    send({ id, method: 'thread/read', params: { threadId, includeTurns: false } })
+  }
   function steer(threadId: string, turnId: string, message: string) {
     return new Promise<void>((resolve, reject) => {
       const id = ++nextId
@@ -267,8 +279,18 @@ function openServer(cwd: string) {
   async function* messages(optionalCatalog?: () => boolean) {
     for await (const line of input) {
       const packet = JSON.parse(line)
-      // Only steering uses numeric client IDs. A response can arrive after its turn ended.
+      // Replies to concurrent requests can arrive after their turn ended.
       if (!packet.method && typeof packet.id === 'number') {
+        const worker = workerReads.get(packet.id)
+        if (worker) {
+          workerReads.delete(packet.id)
+          const thread = packet.result?.thread
+          const parent = thread?.parentThreadId ?? thread?.source?.subAgent?.thread_spawn?.parent_thread_id
+          if (!packet.error && thread?.id === worker.threadId && parent === worker.parent) {
+            yield { method: 'thread/started', params: { thread } }
+          }
+          continue
+        }
         const pending = steers.get(packet.id)
         if (!pending) continue
         steers.delete(packet.id)
@@ -286,6 +308,7 @@ function openServer(cwd: string) {
     if (failure) throw failure
   }
   function endTurn() {
+    workerReads.clear()
     for (const pending of steers.values()) pending.reject(new Error('The turn ended before Codex confirmed delivery.'))
     steers.clear()
   }
@@ -296,7 +319,7 @@ function openServer(cwd: string) {
     child.stdout.resume()
     child.stdin.end()
   }
-  return { child, send, request, steer, endTurn, initialize, messages, close }
+  return { child, send, request, steer, readWorker, endTurn, initialize, messages, close }
 }
 
 type CatalogModel = {
@@ -429,13 +452,26 @@ type ChatOptions = {
   history?: () => ChatExchange[]
 }
 
+function publicActivity(event: Omit<Activity, 'nodeId'>, clean: (text: string) => string) {
+  const { subagent, editedPaths, gitEvidence, ...rest } = event
+  // Evidence authorizes review at the exact path. Omit a sensitive path
+  // together with its evidence instead of substituting an actionable path.
+  const paths = editedPaths?.filter(path => clean(path) === path && !looksSensitive(path))
+  const evidence = gitEvidence?.filter(entry => paths?.includes(entry.path))
+  return { ...rest, text: clean(event.text),
+    ...(paths?.length && { editedPaths: paths }), ...(evidence?.length && { gitEvidence: evidence }),
+    ...(subagent && { subagent: { ...subagent, name: clean(subagent.name) } }) }
+}
+
 export async function runNode(
   cwd: string, prompt: string, signal: AbortSignal, respond: CodexResponder,
   { onActivity, ...turn }: NodeOptions = {},
 ): Promise<Result> {
-  const session = openSession({ cwd, signal, respond, kind: 'node' })
+  const agentNames: AgentNames = new Map()
+  const session = openSession({ cwd, signal, respond, kind: 'node', agentNames })
   try {
-    const notify = onActivity && activityFeed(event => onActivity({ ...event, text: session.withoutCredentials(event.text) }))
+    const notify = onActivity && activityFeed(event => onActivity(publicActivity(event, session.withoutCredentials)),
+      agentNames, text => session.withoutCredentials(text, true))
     return parseResult(await session.send(prompt, { ...turn, notify }))
   } finally {
     session.close()
@@ -455,14 +491,15 @@ export function createChat(
   let session = open()
   const withoutCredentials = (text: string) => session.withoutCredentials(text)
   const progress = (event: ChatProgress) => {
-    onProgress?.('text' in event ? { ...event, text: withoutCredentials(event.text) } : event)
+    onProgress?.('id' in event ? publicActivity(event, session.withoutCredentials)
+      : 'text' in event ? { ...event, text: withoutCredentials(event.text) } : event)
   }
   return {
     progress, withoutCredentials,
     close: () => session.close(),
     async send(message: string, turn: TurnOptions = {}) {
       const options = { ...turn, resolveProvider: turn.resolveProvider ?? resolveProvider,
-        notify: chatFeed(progress, agentNames) }
+        notify: chatFeed(progress, agentNames, text => session.withoutCredentials(text, true)) }
       let reply: string
       try {
         reply = await session.send(message, options)
@@ -495,11 +532,15 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
   const server = openServer(cwd)
   const { child, send, request } = server
   const session = new AbortController()
-  const pending = new Map<RequestId, { controller: AbortController; threadId: unknown; turnId: unknown }>()
+  const pending = new Map<RequestId, {
+    controller: AbortController; threadId: unknown; turnId: unknown; activeFlag?: string
+  }>()
   // Workers have their own turn IDs. Remember which ones ended with an earlier chat message.
   const retired = new Set<string>()
   const requestTurns = new Set<string>()
+  const workerTurns = new Map<string, string>()
   const workerFolders = new Map<string, string>()
+  const workerFlags = new Map<string, Set<string>>()
   const patches = new PatchScope((path, source) => {
     const live = turn?.live
     if (!live?.verifyExperiment) return
@@ -545,12 +586,14 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
   function clearRequests() {
     for (const { controller } of pending.values()) controller.abort()
     pending.clear()
+    workerTurns.clear()
+    workerFlags.clear()
     patches.clear()
     for (const key of requestTurns) retired.add(key)
     requestTurns.clear()
   }
   // A gateway may echo credentials in errors or replies that become chat history.
-  function withoutCredentials(text: string) {
+  function withoutCredentials(text: string, streaming = false) {
     const headers = provider?.headers ?? configured?.options?.http_headers
     const key = provider?.apiKey ?? configured?.options?.experimental_bearer_token
     if (!headers && !key) return text
@@ -560,7 +603,18 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
     })
     if (key) secrets.push(key)
     for (const secret of secrets.sort((a, b) => b.length - a.length)) {
-      if (secret) text = text.replaceAll(secret, '[redacted]')
+      if (!secret) continue
+      text = text.replaceAll(secret, '[redacted]')
+      // A credential can span many packets. Withhold a matching suffix
+      // until the next packet disambiguates it or the item ends.
+      if (streaming) {
+        for (let i = Math.max(0, text.length - secret.length + 1); i < text.length; i++) {
+          if (text[i] === secret[0] && secret.startsWith(text.slice(i))) {
+            text = text.slice(0, i)
+            break
+          }
+        }
+      }
     }
     return text
   }
@@ -573,6 +627,7 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
     signal.removeEventListener('abort', stop)
     session.abort()
     turn?.unregister?.()
+    try { turn?.notify?.('session/finished', {}) } catch { /* Preserve the original failure. */ }
     turn?.reject(closed)
     turn = undefined
     clearRequests()
@@ -632,9 +687,28 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
     }
   }
 
+  // Some servers announce the same wait through both a thread flag and a
+  // request. A second outstanding request must keep this worker paused.
+  function workerStatus(source: unknown, status?: { type: string; activeFlags?: string[] }, resolved?: string) {
+    if (typeof source !== 'string' || source === threadId || !turn?.notify) return
+    if (status) workerFlags.set(source, new Set(status.activeFlags))
+    if (resolved) workerFlags.get(source)?.delete(resolved)
+    const activeFlags = [...(workerFlags.get(source) ?? [])]
+    for (const request of pending.values()) {
+      if (request.threadId === source && request.activeFlag && !request.controller.signal.aborted) {
+        activeFlags.push(request.activeFlag)
+      }
+    }
+    turn.notify('thread/status/changed', { threadId: source, status: { type: status?.type ?? 'active', activeFlags } })
+  }
+
   async function reply(id: RequestId, method: string, params: Record<string, unknown>) {
     const controller = new AbortController()
-    pending.set(id, { controller, threadId: params.threadId ?? threadId, turnId: params.turnId })
+    const source = params.threadId ?? threadId
+    const activeFlag = method === 'item/tool/requestUserInput' || method === 'mcpServer/elicitation/request'
+      ? 'waitingOnUserInput' : method.endsWith('Approval') ? 'waitingOnApproval' : undefined
+    pending.set(id, { controller, threadId: source, turnId: params.turnId, activeFlag })
+    if (activeFlag) workerStatus(source)
     try {
       const result = method === 'item/tool/call'
         ? await callTool(params, controller.signal) : await turn!.respond(method, params, controller.signal)
@@ -644,7 +718,10 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
         send({ id, error: { code: -32603, message: error instanceof Error ? error.message : String(error) } })
       }
     } finally {
-      if (pending.get(id)?.controller === controller) pending.delete(id)
+      if (pending.get(id)?.controller === controller) {
+        pending.delete(id)
+        if (activeFlag && !controller.signal.aborted) workerStatus(source, undefined, activeFlag)
+      }
     }
   }
 
@@ -708,6 +785,7 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
       }
     }
     if (kind === 'chat' && !turn.answer?.trim()) throw new Error('Codex returned no reply.')
+    turn.notify?.('session/finished', {})
     turn.unregister?.()
     baseline = turn.usage?.totals ?? {}
     turn.resolve(kind === 'chat' ? withoutCredentials(turn.answer) : turn.answer)
@@ -792,7 +870,7 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
           request('config/read', { cwd })
           continue
         }
-        if (id === 'config/read' && turn && kind === 'chat' && !provider) {
+        if (id === 'config/read' && turn && !provider) {
           // Named and default providers are owned by Codex. Keep only the
           // selected route in memory and check it before reusing its thread.
           const config = result.config
@@ -805,7 +883,7 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
             startTurn()
             continue
           }
-          configured = next
+          configured = kind === 'chat' ? next : { options: next.options }
         }
         if (id === 'config/read' && turn) {
           // Native subagents follow the live parent unless Codex has explicit [agents] defaults.
@@ -873,7 +951,7 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
         }
         continue
       }
-      const turnId = params?.turnId ?? params?.turn?.id
+      const turnId = params?.turn?.id ?? params?.turnId
       if (id !== undefined) {
         // A late packet must never replace a live decision with the same server ID.
         const existing = pending.get(id)
@@ -881,7 +959,8 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
         if (method !== 'item/tool/call') {
           const source = params?.threadId ?? threadId
           const key = turnId && JSON.stringify([source, turnId])
-          if (!turn || turn.waiting || !threadId || (key && retired.has(key)) ||
+          const active = workerTurns.get(source)
+          if (!turn || turn.waiting || !threadId || (key && (retired.has(key) || (active && active !== key))) ||
               (source === threadId && turn.id && turnId && turnId !== turn.id)) {
             send({ id, error: { code: -32603, message: 'This turn is no longer running.' } })
             continue
@@ -899,7 +978,7 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
           if (changes) requestParams = { ...params, changes }
         }
         // Continue reading while the user decides. Codex can resolve a question on its own.
-        void reply(id, method, requestParams ?? {})
+        void reply(id, method, requestParams ?? {}).catch(close)
         continue
       }
       if (method === 'serverRequest/resolved') {
@@ -907,6 +986,7 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
         if (request && (!params.threadId || request.threadId === params.threadId) &&
             (!turnId || (request.turnId ?? turn?.id) === turnId)) {
           request.controller.abort()
+          if (request.activeFlag) workerStatus(request.threadId, undefined, request.activeFlag)
         }
         continue
       }
@@ -919,6 +999,25 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
       if (turn?.waiting) continue
       if (key && retired.has(key)) continue
       if (turn?.id && params?.threadId === threadId && turnId && turnId !== turn.id) continue
+      if (params?.threadId !== threadId && key && turn) {
+        const root = params.turn?.rootTurnId
+        if (root && ((turn.id && root !== turn.id) || retired.has(JSON.stringify([threadId, root])))) {
+          retired.add(key)
+          continue
+        }
+        const active = workerTurns.get(params.threadId)
+        if (method === 'turn/started') workerTurns.set(params.threadId, key)
+        else if (active && active !== key) continue
+      }
+      if (turn?.notify && threadId && method === 'item/completed' && params?.item?.type === 'collabAgentToolCall' &&
+          params.item.tool === 'spawnAgent' && params.item.status === 'completed' &&
+          (params.threadId === threadId || agentNames?.get(params.threadId)) &&
+          params.item.senderThreadId === params.threadId && Array.isArray(params.item.receiverThreadIds)) {
+        for (const child of params.item.receiverThreadIds) {
+          if (typeof child === 'string' && child && child !== threadId && child !== params.threadId &&
+              !workerFolders.has(child)) server.readWorker(child, params.threadId)
+        }
+      }
       // Check worker patches before retiring their turn, even without an activity feed.
       if (turn && threadId && params && (params.item?.type === 'fileChange' ||
           method === 'item/fileChange/patchUpdated' || method === 'turn/completed')) {
@@ -926,16 +1025,18 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
         patches.observe(method, params)
       }
       if (params?.threadId !== threadId) {
-        const root = params?.turn?.rootTurnId
-        if (key && root && turn?.id && root !== turn.id) retired.add(key)
+        if (method === 'thread/status/changed' && params?.status) workerStatus(params.threadId, params.status)
         if (turn && threadId && params?.threadId && key && !retired.has(key) &&
             (method === 'turn/started' || method === 'turn/completed' || method === 'item/started' ||
-              method === 'item/completed' || method === 'item/agentMessage/delta')) {
+              method === 'item/completed' || method === 'item/agentMessage/delta' ||
+              method === 'item/fileChange/patchUpdated')) {
           requestTurns.add(key)
           turn.notify?.(method, params, { cwd: workerFolders.get(params.threadId), workerTurn: key,
             rootThread: threadId, rootTurn: turn.id })
         }
         if (method !== 'turn/completed') continue
+        workerTurns.delete(params.threadId)
+        workerFlags.delete(params.threadId)
         if (key) retired.add(key)
         for (const request of pending.values()) {
           if (request.threadId === params.threadId && (!request.turnId || !turnId || request.turnId === turnId)) {
@@ -955,7 +1056,7 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
       }
       const item = params?.item
       // The prompt and its answer indicator already represent this interaction.
-      if (item?.type === 'dynamicToolCall' && item.namespace == null && item.tool === inputTool.name) continue
+      if (!showCall(item)) continue
       if (item?.type === 'agentMessage') {
         if (item.delivery === 'async') {
           if (item.questions?.length) {
@@ -968,7 +1069,10 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
         // Don't stream or save a provisional final reply while awaiting input.
         if (item.phase !== 'commentary' && turn.questions && [...turn.questions.values()].some(Boolean)) continue
       }
-      const answer = turn.notify?.(method, params, { cwd: initial.cwd, rootThread: threadId })
+      const summary = method === 'turn/completed' && Array.isArray(params.turn?.items)
+        ? { ...params, turn: { ...params.turn, items: params.turn.items.filter(showCall) } }
+        : params
+      const answer = turn.notify?.(method, summary, { cwd: initial.cwd, rootThread: threadId })
       if (typeof answer === 'string') turn.answer = answer
       if (kind === 'node' && method === 'item/completed' &&
           params.item.type === 'agentMessage' && params.item.phase !== 'commentary') {

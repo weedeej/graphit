@@ -55,6 +55,30 @@ async function appServer() {
       record(node)
       turnId = String(++turn)
       send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
+      if (prompt === 'Private review' || prompt === 'Private failure') {
+        const item = { type: 'webSearch', id: 'search' }
+        const report = { id: 'report', type: 'agentMessage', phase: 'commentary' }
+        event('item/started', { item })
+        const workers = ['left', 'right'].map(threadId => ({ threadId, turnId: 'worker-' + turnId }))
+        for (const worker of workers) {
+          event('thread/started', { thread: { id: worker.threadId, parentThreadId: threadId, agentNickname: 'Ada' } })
+          event('turn/started', { ...worker, turn: { id: worker.turnId, status: 'inProgress' } })
+          event('item/started', { ...worker, item: report })
+          event('item/agentMessage/delta', { ...worker, itemId: report.id, delta: 'Checking totals.' })
+          event('item/completed', { ...worker, item: { id: 'reason', type: 'reasoning', summary: ['Private reasoning'] } })
+        }
+        if (prompt === 'Private failure') {
+          event('turn/completed', { turn: { id: turnId, status: 'failed' } })
+          continue
+        }
+        event('item/tool/requestUserInput', { questions: [{ id: 'field', question: 'Which invoice?' }] }, 'ask')
+        await input.next()
+        event('item/completed', { item })
+        for (const worker of workers) {
+          event('item/completed', { ...worker, item: { ...report, text: 'Totals checked.' } })
+          event('turn/completed', { ...worker, turn: { id: worker.turnId, status: 'completed' } })
+        }
+      }
       if (prompt === 'Private proposal') {
         event('item/tool/call', {
           callId: 'proposal', tool: 'graphit_propose_canvas', arguments: {
@@ -139,6 +163,7 @@ async function fixture(t) {
   const handlers = new Map()
   const app = Object.assign(new EventEmitter(), {
     commandLine: { getSwitchValue: name => name === 'user-data-dir' ? profile : '' },
+    getVersion: () => require('../package.json').version,
     setPath() {}, getPath: () => profile, requestSingleInstanceLock: () => true, whenReady: async () => {},
     quit() { this.emit('before-quit'); this.emit('quit') },
   })
@@ -226,6 +251,72 @@ test('only the live Graphit window and its current main frame can save a canvas'
   }
   assert.deepEqual(saved(id), before)
   assert.equal((await invoke('load')).canvases.find(doc => doc.id === id).graph.title, 'original')
+})
+
+test('Quick Chat retains turn, tool and same-name worker timing across reconnects and reused thread IDs', async t => {
+  const { window, invoke, chat, connect, answer, checkPrivate } = await fixture(t)
+  const progress = []
+  window.webContents.mainFrame.send = (channel, event, chatId) => {
+    if (channel === 'chat-progress' && chatId === 'chat') progress.push(event)
+  }
+  const before = Date.now()
+  const reply = chat('Private review')
+  await waitForWorker(t, async () => assert.ok((await invoke('connect')).live.prompts.length))
+  const { chats, prompts } = (await connect()).live
+  const [active] = chats[0].turns
+  const [attempt] = active.usageAttempts
+  assert.ok(before <= active.startedAt && active.startedAt <= attempt.startedAt)
+  assert.equal(active.endedAt, undefined)
+  assert.equal(progress.find(item => item.kind === 'timing').startedAt, active.startedAt)
+  const workers = active.activity.filter(row => row.subagent?.lifecycle)
+  const workerIds = workers.map(row => row.subagent.id)
+  assert.equal(new Set(workerIds).size, 2)
+  assert.ok(workers.every(row => row.subagent.name === 'Ada' && row.subagent.state === 'running'))
+  assert.ok(workers.every(row => row.subagent.streaming))
+  const notes = active.activity.filter(row => row.kind === 'commentary')
+  assert.deepEqual(new Set(notes.map(row => row.subagent.id)), new Set(workerIds))
+  assert.ok(notes.every(row => row.startedAt === undefined && row.endedAt === undefined))
+  const tools = active.activity.filter(row => row.kind === 'tool')
+  assert.ok(tools.some(row => !row.subagent))
+  assert.ok(tools.every(row => row.startedAt >= attempt.startedAt && row.endedAt === undefined))
+  await answer(prompts[0])
+  assert.equal(await reply, 'Private reply')
+  const [done] = (await connect()).live.chats[0].turns
+  assert.equal(done.startedAt, active.startedAt)
+  assert.equal(progress.find(item => item.kind === 'timing' && item.endedAt !== undefined).endedAt, done.endedAt)
+  assert.ok(done.usageAttempts[0].endedAt <= done.endedAt && done.endedAt <= Date.now())
+  assert.ok(done.activity.every(row => row.attemptId === attempt.attemptId))
+  for (const tool of tools) {
+    const row = done.activity.find(row => row.id === tool.id)
+    assert.equal(row.startedAt, tool.startedAt)
+    assert.ok(row.startedAt <= row.endedAt && row.endedAt <= done.endedAt)
+    if (tool.subagent) {
+      assert.equal(row.subagent.id, tool.subagent.id)
+      assert.equal(row.subagent.state, 'completed')
+      assert.ok(!row.subagent.streaming)
+    }
+  }
+
+  await assert.rejects(chat('Private failure'), /failed/)
+  const [previous, failed] = (await connect()).live.chats[0].turns
+  assert.deepEqual(previous, done)
+  assert.ok(done.endedAt <= failed.startedAt && failed.startedAt <= failed.endedAt)
+  assert.notEqual(failed.usageAttempts[0].attemptId, attempt.attemptId)
+  const stopped = failed.activity.filter(row => row.kind === 'tool')
+  assert.equal(stopped.length, tools.length)
+  for (const row of stopped) {
+    assert.equal(row.attemptId, failed.usageAttempts[0].attemptId)
+    assert.ok(!done.activity.some(prior => prior.id === row.id))
+    assert.ok(row.startedAt <= row.endedAt && row.endedAt <= failed.usageAttempts[0].endedAt)
+    if (row.subagent) {
+      assert.ok(!workerIds.includes(row.subagent.id))
+      assert.equal(row.subagent.state, 'stopped')
+      assert.ok(!row.subagent.streaming)
+    }
+  }
+  assert.doesNotMatch(JSON.stringify([progress, done.activity, failed.activity]), /Private reasoning|Private answer/)
+  await invoke('close-chat', 'chat')
+  checkPrivate()
 })
 
 test('Quick Chat queues updates until the renderer is ready and finishes each turn on the event stream', async t => {

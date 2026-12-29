@@ -5,6 +5,7 @@ import {
   hasPending, type Activity, type CanvasDoc, type Graph, type ModelPreferences, type ModelSettings, type Progress,
   type RunMode, type Step,
 } from './shared'
+import { subagentActive } from './subagent-activity'
 
 export function taskGraph(graph: Graph): Graph {
   const nodes = graph.nodes.filter(node => node.additionOf === undefined)
@@ -84,13 +85,38 @@ export function activityAfterEdit(graph: Graph, activity: Activity[]): Activity[
   return activity.filter(item => tasks.has(item.nodeId))
 }
 
-export function settledActivity(activity: Activity[]): Activity[] {
-  return activity.map(item => item.status === 'running' ? { ...item, status: undefined } : item)
+// A worker may disappear before its last update. Close only the affected
+// attempt, preserving finished rows and the event-time state on its messages.
+export function settledActivity<T extends Omit<Activity, 'nodeId'>>(
+  activity: T[], endedAt?: number, include?: (item: T) => boolean,
+): T[] {
+  let result = activity
+  for (const [index, item] of activity.entries()) {
+    const agent = item.subagent
+    const active = agent?.lifecycle && subagentActive(agent.state)
+    if ((!active && item.status !== 'running') || (include && !include(item))) continue
+    const next = { ...item }
+    if (active) {
+      next.subagent = { id: agent.id, name: agent.name, state: 'stopped', lifecycle: true }
+      next.text = 'Subagent ' + agent.name + ' · Stopped'
+      next.status = 'completed'
+    } else {
+      delete next.status
+    }
+    // A provider's clock can be ahead of the desktop that stopped it.
+    if (item.startedAt !== undefined && item.endedAt === undefined && endedAt !== undefined && endedAt >= item.startedAt) {
+      next.endedAt = endedAt
+    }
+    if (result === activity) result = activity.slice()
+    result[index] = next
+  }
+  return result
 }
 
-export function interruptProgress(event: Progress): Progress {
+export function interruptProgress(event: Progress, endedAt?: number): Progress {
   if (event.status !== 'running') return event
   const stopped: Progress = { ...event, status: 'stopped' }
+  if (event.startedAt !== undefined && endedAt !== undefined && endedAt >= event.startedAt) stopped.endedAt = endedAt
   if (event.handoff) {
     const { handoff } = event
     const finished = [handoff, ...handoff.steps.filter(step => step.status === 'completed')]

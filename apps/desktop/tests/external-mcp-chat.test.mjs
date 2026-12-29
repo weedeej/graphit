@@ -17,6 +17,9 @@ function appServer() {
   let turn = 0
   const event = (method, data, id) => write({ method, id, params: { threadId, turnId: String(turn), ...data } })
   const reply = { id: 'reply', type: 'agentMessage', phase: 'final_answer' }
+  const review = kind => event('item/completed', { item: {
+    type: 'subAgentActivity', id: kind, kind, agentThreadId: 'reviewer', agentPath: '/root/Ada',
+  } })
   function finish(text) {
     event('item/completed', { item: { ...reply, text } })
     event('turn/completed', { turn: { id: String(turn), status: 'completed' } })
@@ -28,7 +31,10 @@ function appServer() {
       return write({ id, result: { thread: { id: threadId }, modelProvider: params.modelProvider ?? 'openai',
         model: params.model ?? 'gpt-5.4-mini', cwd: process.cwd() } })
     }
-    if (id === 'question') return finish('Page ' + result.answers.page.answers[0])
+    if (id === 'question') {
+      review('completed')
+      return finish('Page ' + result.answers.page.answers[0])
+    }
     if (method !== 'turn/start') return write({ id, result: {} })
     write({ id, result: { turn: { id: String(++turn), status: 'inProgress' } } })
     const input = params.input.map(item => item.text)
@@ -38,6 +44,7 @@ function appServer() {
     }
     if (params.outputSchema) return finish(JSON.stringify({ status: 'completed', output: 'Palette reference', additions: [] }))
     if (input[0] === 'Hold') {
+      review('started')
       event('item/completed', { item: { ...reply, id: 'note', phase: 'commentary', text: 'Checking' } })
       event('item/started', { item: reply })
       event('item/agentMessage/delta', { itemId: reply.id, delta: 'Page ' })
@@ -158,6 +165,14 @@ test('the desktop and HTTP clients share active messages, partial replies, quest
   assert.equal(waiting.turns[0].reply, 'Page ')
   assert.ok(waiting.turns[0].activity.some(item => item.text === 'Checking'))
   assert.deepEqual(waiting.turns, JSON.parse(JSON.stringify(desktop.snapshot().live.chats[0].turns)))
+  const worker = turn => turn.activity.find(item => item.subagent?.lifecycle)
+  const active = worker(waiting.turns[0])
+  assert.equal(active.subagent.state, 'running')
+  assert.equal(active.attemptId, waiting.attempts[0].attemptId)
+  for (const item of [waiting.turns[0], active, waiting.attempts[0]]) {
+    assert.ok(Number.isFinite(item.startedAt))
+    assert.equal(item.endedAt, undefined)
+  }
   await reader.denied(send, { ...target, message: 'Conflict' }, /current reply/)
   await assert.rejects(desktop.sendChat(target.chatId, projectId, 'Conflict'), /current reply/)
   const { id, attemptId } = desktop.snapshot().live.prompts[0]
@@ -166,10 +181,17 @@ test('the desktop and HTTP clients share active messages, partial replies, quest
   const finished = await reader.settled(await progress)
   assert.equal(finished.turns[0].reply, 'Page Contact')
   assert.equal(finished.turns[0].status, 'completed')
+  assert.deepEqual(finished.turns, JSON.parse(JSON.stringify(desktop.snapshot().live.chats[0].turns)))
+  const done = worker(finished.turns[0])
+  assert.equal(done.subagent.id, active.subagent.id)
+  assert.equal(done.subagent.state, 'completed')
+  for (const item of [finished.turns[0], done, finished.attempts[0]]) assert.ok(item.endedAt >= item.startedAt)
   const desktopReply = desktop.sendChat(target.chatId, projectId, 'Hold')
   const second = await reader.settled(await reader.next(finished))
   assert.equal(second.turn, 2)
   assert.equal(second.needsInput, true)
+  assert.deepEqual(second.turns[0], finished.turns[0])
+  assert.notEqual(worker(second.turns[1]).attemptId, active.attemptId)
   const request = desktop.snapshot().live.prompts[0]
   await desktop.answerPrompt(request.id, request.attemptId, { action: 'send', values: { page: 'Home' } })
   assert.equal(await desktopReply, 'Page Home')

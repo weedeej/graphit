@@ -39,7 +39,26 @@ function appServer(output, addition) {
     const event = (method, data) => send({ method, params: { threadId, turnId, ...data } })
     const complete = item => event('item/completed', { item })
     send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
-    complete({ id: 'test', type: 'commandExecution', command: 'npm test -- hidden-argument', status: 'failed', exitCode: 1 })
+    const test = { id: 'test', type: 'commandExecution', command: 'npm test -- hidden-argument' }
+    event('item/started', { item: { ...test, status: 'inProgress' } })
+    complete({ ...test, status: 'failed', exitCode: 1 })
+    if (params.input[0].text === 'Second') {
+      const worker = { type: 'subAgentActivity', agentThreadId: 'worker', agentPath: '/root/Ada' }
+      complete({ ...worker, id: 'begin', kind: 'started' })
+      complete({ ...worker, id: 'end', kind: 'failed' })
+    }
+    if (params.input[0].text === 'Worker checks') {
+      const worker = { threadId: 'worker', turnId: 'child' }
+      event('thread/started', { thread: { id: worker.threadId, parentThreadId: threadId, agentNickname: 'Ada' } })
+      event('turn/started', { ...worker, turn: { id: worker.turnId, status: 'inProgress' } })
+      event('item/started', { ...worker, item: { ...test, status: 'inProgress' } })
+      event('item/completed', { ...worker, item: { ...test, status: 'completed', exitCode: 0 } })
+      // An unrelated parent tool can have the same display text.
+      complete({ id: 'other', type: 'dynamicToolCall', tool: 'Subagent Ada · Run npm test', status: 'completed' })
+      return event('item/started', { ...worker, item: {
+        id: 'lint', type: 'commandExecution', command: 'npm run lint -- hidden-argument', status: 'inProgress',
+      } })
+    }
     if (params.input[0].text === 'Hold') return
     if (params.input[0].text === 'Fail') return event('turn/completed', {
       turn: { id: turnId, status: 'failed', error: { message: 'Could not inspect the page.' } },
@@ -177,6 +196,8 @@ test('result evidence and saved annotations belong to one node attempt even afte
   assert.equal(view.source, 'Report · Pages')
   assert.equal(view.status, 'completed')
   assert.equal(view.output, canvas().progress[0].output)
+  assert.equal(view.startedAt, canvas().progress[0].startedAt)
+  assert.equal(view.endedAt, canvas().progress[0].endedAt)
   assert.ok(view.rendered.startsWith('Review the footer.'))
   assert.equal(view.attemptId, exact.attemptId)
   assert.deepEqual(view.additions, [addition])
@@ -184,8 +205,11 @@ test('result evidence and saved annotations belong to one node attempt even afte
   assert.deepEqual(view.resultRevisions, canvas().progress[0].resultRevisions ?? [])
   assert.equal(view.resultEvidence, null)
   const failure = canvas().activity.find(entry => entry.status === 'failed')
-  assert.deepEqual(view.failedChecks, [{ id: failure.id, text: 'Run npm test' }])
-  assert.ok(view.checks.some(item => item.id === failure.id && item.status === 'failed'))
+  assert.ok(failure.endedAt >= failure.startedAt)
+  const failed = { id: failure.id, text: 'Run npm test', attemptId: exact.attemptId,
+    startedAt: failure.startedAt, endedAt: failure.endedAt }
+  assert.deepEqual(view.failedChecks, [failed])
+  assert.deepEqual(view.checks.find(item => item.id === failure.id), { ...failed, status: 'failed' })
   assert.ok(!JSON.stringify(view).includes('hidden-argument'))
 
   // Desktop selections include visible paragraph breaks excluded from the DOM range length.
@@ -204,6 +228,7 @@ test('result evidence and saved annotations belong to one node attempt even afte
   const current = await call(get, target)
   assert.equal(current.output, output)
   assert.notEqual(current.attemptId, exact.attemptId)
+  assert.ok(current.startedAt >= view.endedAt)
   assert.deepEqual(current.notes, [])
   assert.ok(current.failedChecks.every(item => item.id !== failure.id))
   await denied(get, { ...target, attemptId: exact.attemptId })
@@ -228,6 +253,8 @@ test('result evidence and saved annotations belong to one node attempt even afte
   await call('graphit_edit_node', { ...target, instruction: 'Review the footer again.' })
   const cleared = await call(get, target)
   assert.equal(cleared.status, null)
+  assert.equal(cleared.startedAt, undefined)
+  assert.equal(cleared.endedAt, undefined)
   assert.equal(cleared.output, '')
   assert.equal(cleared.attemptId, current.attemptId)
   assert.deepEqual(cleared.failedChecks, current.failedChecks)
@@ -251,6 +278,8 @@ test('Quick Chat feedback stays with the selected turn and cannot create a resul
   const turns = () => desktop.snapshot().live.chats[0].turns
   assert.equal(view.source, 'Quick Chat · Turn 1')
   assert.equal(view.attemptId, turns()[0].usageAttempts.at(-1).attemptId)
+  assert.equal(view.startedAt, turns()[0].startedAt)
+  assert.equal(view.endedAt, turns()[0].endedAt)
   assert.equal(view.output, output)
   const exact = { ...first, output, attemptId: view.attemptId }
   await denied(get, { ...chat, turn: 0 })
@@ -259,7 +288,14 @@ test('Quick Chat feedback stays with the selected turn and cannot create a resul
   await denied(create, { ...exact, ...draft, confirm: true })
   assert.deepEqual((await call(save, { ...exact, notes: [plain] })).notes, [plain])
   assert.deepEqual(turns()[0].resultNotes, [plain])
-  assert.deepEqual((await call(get, second)).notes, [])
+  const next = await call(get, second)
+  assert.deepEqual(next.notes, [])
+  const worker = turns()[1].activity.find(item => item.subagent?.lifecycle)
+  assert.equal(worker.subagent.state, 'failed')
+  assert.deepEqual(next.failedChecks.find(item => item.id === worker.id), {
+    id: worker.id, text: worker.text, subagent: worker.subagent, attemptId: next.attemptId,
+    startedAt: worker.startedAt, endedAt: worker.endedAt,
+  })
   assert.deepEqual((await call(get, target)).notes, [])
   await desktop.saveChatResultNotes(chat.chatId, 1, output, [rendered])
   assert.deepEqual((await call(get, second)).notes, [rendered])
@@ -345,6 +381,24 @@ test('follow-ups preserve selected evidence and review decisions separately from
   }
 })
 
+test('HTTP result checks match running and completed worker commands in desktop activity', async t => {
+  const { desktop, projectId, call } = await fixture(t)
+  const { chatId } = await call('graphit_open_chat', { projectId })
+  const chat = { projectId, chatId }
+  await call('graphit_send_chat', { ...chat, message: 'Worker checks' })
+  const activity = () => desktop.snapshot().live.chats[0].turns[0].activity
+  await t.waitFor(() => assert.ok(activity().some(item => item.text === 'Subagent Ada · Run npm run')), { timeout: 30_000 })
+  const view = await call(get, { ...chat, turn: 1 })
+  const workers = activity().filter(item => item.subagent && !item.subagent.lifecycle)
+  assert.deepEqual(workers.map(item => item.status), ['completed', 'running'])
+  assert.ok(activity().some(item => !item.subagent && item.text === workers[0].text))
+  const parent = activity().find(item => item.status === 'failed')
+  assert.deepEqual(view.checks, [parent, ...workers].map(({ kind, ...check }) => check))
+  assert.deepEqual(view.failedChecks.map(item => item.id), [parent.id])
+  assert.doesNotMatch(JSON.stringify(view), /hidden-argument/)
+  await call('graphit_close_chat', chat)
+})
+
 test('a failed check is available during a live reply but unsettled output cannot be annotated', async t => {
   const { desktop, projectId, call, denied } = await fixture(t)
   const { chatId } = await call('graphit_open_chat', { projectId })
@@ -357,6 +411,8 @@ test('a failed check is available during a live reply but unsettled output canno
   const target = { ...chat, turn: 1 }
   const view = await call(get, target)
   assert.equal(view.status, 'waiting')
+  assert.equal(view.startedAt, desktop.snapshot().live.chats[0].turns[0].startedAt)
+  assert.equal(view.endedAt, undefined)
   const exact = { ...target, attemptId: view.attemptId, output: view.output }
   const [failure] = view.failedChecks
   await denied(save, { ...exact, notes: [] })

@@ -3,8 +3,22 @@ import { completedEdits } from './experiment'
 import { ExternalTargetError, targetUnavailable } from './external-targets'
 import { checkResume, prepareRun, runPath, RunReadinessError, startNodeId } from './plan'
 import type { PendingDecision, RunState } from './run-state'
-import type { Activity, CanvasDoc, RunMode, Step, UsageAttempt, WorkHandoff } from './shared'
+import type { Activity, CanvasDoc, RunMode, Step, Subagent, Timing, UsageAttempt, WorkHandoff } from './shared'
 import { chatUsage, nodeUsage, summarizeUsage, uniqueAttempts } from './usage'
+
+// Keep a revision stable while clocks advance on each client.
+export function timingView({ startedAt, endedAt }: Timing = {}) {
+  return { ...(startedAt !== undefined && { startedAt }), ...(endedAt !== undefined && { endedAt }) }
+}
+
+function subagentView({ id, name, state, streaming, lifecycle }: Subagent) {
+  return { id, name, state, streaming, lifecycle }
+}
+
+export function activityMetadata(item: Omit<Activity, 'nodeId'>) {
+  const { attemptId, subagent } = item
+  return { attemptId, ...timingView(item), ...(subagent && { subagent: subagentView(subagent) }) }
+}
 
 function logView(entries: Activity[]) {
   const paths = new Set<string>()
@@ -13,7 +27,7 @@ function logView(entries: Activity[]) {
     const editedPaths = completedEdits(item)
     for (const path of editedPaths) paths.add(path)
     return { nodeId, id, kind, text, sender, status, ...(connectionId && { connectionId }),
-      ...(editedPaths.length && { editedPaths }) }
+      ...activityMetadata(item), ...(editedPaths.length && { editedPaths }) }
   })
   return { activity, editedPaths: [...paths] }
 }
@@ -21,7 +35,7 @@ function logView(entries: Activity[]) {
 function attemptView(attempt: UsageAttempt) {
   const { nodeId, attemptId, status, stepIndex, provider, model, modelUsage } = attempt
   return {
-    nodeId, attemptId, status, stepIndex, provider, model,
+    nodeId, attemptId, status, stepIndex, provider, model, ...timingView(attempt),
     ...(Array.isArray(modelUsage) && { models: modelUsage.map(part => part?.model) }),
     ...summarizeUsage([attempt]),
   }
@@ -144,7 +158,7 @@ export function runView(canvas: CanvasDoc, live: { stopping: boolean; prompts: P
     const event = checkpoints.get(nodeId)
     const records = attemptIds.map(id => byAttempt.get(id)!)
     return {
-      nodeId, title: tasks.get(nodeId)!.title, parents: [...parents], status,
+      nodeId, title: tasks.get(nodeId)!.title, parents: [...parents], status, ...timingView(event),
       output: event?.output, handoff: event?.handoff && handoffView(event.handoff),
       attemptIds: [...attemptIds], attempts: records.map(attemptView), usage: summarizeUsage(records),
     }
@@ -165,7 +179,7 @@ export function runView(canvas: CanvasDoc, live: { stopping: boolean; prompts: P
   const failed = nodes.filter(node => node.status === 'failed').map(({ nodeId, output }) => ({ nodeId, output }))
   return {
     projectId, canvasId, runId, dispatchId, mode: typeof mode === 'object' ? { retry: mode.retry } : mode,
-    status, stopping: !terminal && live.stopping, terminal,
+    status, stopping: !terminal && live.stopping, terminal, ...timingView(run),
     progress: { completed: nodes.filter(node => node.status === 'completed').length, total: nodes.length },
     nodes, activeSteps, blocked: blockedWork(runPath(run.graph), tasks, run), failed, requests,
     buildDecisions: agentBuildDecisions(run.buildDecisions ?? []),

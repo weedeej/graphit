@@ -8,6 +8,9 @@ import { runGraph } from '../src/runner'
 import type { Graph, Progress, UsageAttempt } from '../src/shared'
 
 test('usage stays with each attempt and extra work stays out of downstream results', async t => {
+  const startedAt = Date.now()
+  let now = startedAt
+  t.mock.method(Date, 'now', () => now)
   const graph: Graph = {
     title: 'Changes',
     nodes: ['first', 'separate', 'next', 'previous'].map(id => ({
@@ -51,6 +54,7 @@ test('usage stays with each attempt and extra work stays out of downstream resul
       reply({ id, result: responses[method] ?? {} })
       if (method !== 'turn/start') return
       prompts.push(JSON.parse(params.input[0].text))
+      now++
       if (results[0]?.status !== 'failed') {
         reply({ method: 'thread/tokenUsage/updated', params: { threadId, tokenUsage: { total: { inputTokens: 42 } } } })
       }
@@ -77,9 +81,17 @@ test('usage stays with each attempt and extra work stays out of downstream resul
   assert.ok(first.every(event => event.attemptId === first[0].attemptId))
   assert.ok(next.every(event => event.attemptId === next[0].attemptId))
   assert.notEqual(first[0].attemptId, next[0].attemptId)
-  assert.deepEqual(progress.filter(event => event.status !== 'running'), [
-    { nodeId: 'first', status: 'completed', output: 'Done', additions: [addition] },
-    { nodeId: 'next', status: 'failed', output: 'Blocked after editing', additions: [addition] },
+  assert.ok(first.every(event => event.startedAt === startedAt))
+  assert.ok(next.every(event => event.startedAt === startedAt + 1))
+  assert.ok(usage.every(event => event.status !== 'running' || event.endedAt === undefined))
+  assert.equal(first.at(-1)?.endedAt, startedAt + 1)
+  assert.equal(next.at(-1)?.endedAt, startedAt + 2)
+  assert.deepEqual(progress, [
+    { nodeId: 'first', status: 'running', startedAt },
+    { nodeId: 'first', status: 'completed', output: 'Done', additions: [addition], startedAt, endedAt: startedAt + 1 },
+    { nodeId: 'next', status: 'running', startedAt: startedAt + 1 },
+    { nodeId: 'next', status: 'failed', output: 'Blocked after editing', additions: [addition],
+      startedAt: startedAt + 1, endedAt: startedAt + 2 },
   ])
   assert.deepEqual(prompts[0].graphPosition, {
     startId: 'first', parents: [], siblings: [], children: ['next'],
@@ -96,7 +108,9 @@ test('usage stays with each attempt and extra work stays out of downstream resul
 
   const retry = new AbortController()
   const retried: UsageAttempt[] = []
-  await runGraph(graph, process.cwd(), () => {}, retry.signal, async () => assert.fail('Unexpected Codex request'), {
+  const retryProgress: Progress[] = []
+  const retryStart = ++now
+  await runGraph(graph, process.cwd(), e => retryProgress.push(e), retry.signal, async () => assert.fail('Unexpected Codex request'), {
     mode: { retry: 'next' }, progress: progress.filter(event => event.status !== 'running'),
     onUsage(event) {
       retried.push(event)
@@ -107,4 +121,10 @@ test('usage stays with each attempt and extra work stays out of downstream resul
   assert.equal(retried.at(-1)?.nodeId, 'next')
   assert.equal(retried.at(-1)?.status, 'stopped')
   assert.equal(retried.at(-1)?.inputTokens, 42)
+  assert.equal(retried.at(-1)?.startedAt, retryStart)
+  assert.equal(retried.at(-1)?.endedAt, now)
+  assert.deepEqual(retryProgress, [
+    { nodeId: 'next', status: 'running', startedAt: retryStart },
+    { nodeId: 'next', status: 'stopped', startedAt: retryStart, endedAt: now },
+  ])
 })

@@ -165,6 +165,179 @@ test('an agent default masks a canvas change until the effective agent setting c
   assert.deepEqual(recovered.begin(id, 'resume'), retained)
 })
 
+test('Stop freezes live clocks and a retry keeps the prior workers and their original durations', t => {
+  const { store, id, open } = setup(t)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const nodeId = 'files'
+  store.begin(id, 'run')
+  const { dispatchId, startedAt } = store.canvas(id).run!
+  assert.equal(startedAt, now)
+  const first = { nodeId, attemptId: 'first', status: 'running' as const, startedAt: ++now }
+  store.checkpoint(id, { nodeId, status: 'running', startedAt: now }, dispatchId, first)
+  const worker = { ...first, id: 'one', kind: 'tool' as const, text: 'Subagent Helper · Started', startedAt: ++now,
+    subagent: { id: 'one', name: 'Helper', state: 'running' as const, lifecycle: true as const, streaming: true } }
+  store.activity(id, worker, dispatchId)
+  const other = { ...worker, id: 'two', startedAt: ++now, subagent: { ...worker.subagent, id: 'two' } }
+  store.activity(id, other, dispatchId)
+  const tool = { ...first, id: 'read', kind: 'tool' as const, text: 'Read file', startedAt: ++now }
+  store.activity(id, tool, dispatchId)
+  const finished = store.activity(id, {
+    ...other, status: 'completed', text: 'Subagent Helper · Completed', endedAt: ++now,
+    subagent: { id: 'two', name: 'Helper', state: 'completed', lifecycle: true },
+  }, dispatchId)
+  const stoppedAt = ++now
+  store.stop(id, dispatchId)
+  now++
+  const reopened = open()
+  const stopped = structuredClone(reopened.canvas(id))
+  assert.equal(stopped.run?.startedAt, startedAt)
+  assert.equal(stopped.run?.endedAt, stoppedAt)
+  assert.equal(stopped.progress[0].endedAt, stoppedAt)
+  assert.equal(stopped.usageAttempts?.[0].endedAt, stoppedAt)
+  assert.deepEqual(stopped.activity.map(row => row.endedAt), [stoppedAt, finished!.endedAt, stoppedAt])
+  assert.deepEqual(stopped.activity[1], finished)
+  assert.deepEqual(stopped.activity[0].subagent, { id: 'one', name: 'Helper', state: 'stopped', lifecycle: true })
+  assert.equal(stopped.activity[2].status, undefined)
+
+  reopened.begin(id, { retry: nodeId })
+  const retry = reopened.canvas(id).run!
+  assert.equal(retry.startedAt, now)
+  assert.equal(retry.endedAt, undefined)
+  const attempt = { ...first, attemptId: 'retry', startedAt: ++now }
+  reopened.checkpoint(id, { nodeId, status: 'running', startedAt: now }, retry.dispatchId, attempt)
+  reopened.activity(id, { ...worker, attemptId: attempt.attemptId, startedAt: ++now }, retry.dispatchId)
+  const endedAt = ++now
+  reopened.checkpoint(id, { ...completed(nodeId), startedAt: attempt.startedAt, endedAt }, retry.dispatchId,
+    { ...attempt, status: 'completed', endedAt })
+  assert.equal(reopened.canvas(id).activity.at(-1)?.endedAt, endedAt)
+  now++
+  reopened.interrupt(id, retry.dispatchId)
+  const saved = open().canvas(id)
+  assert.deepEqual(saved.activity.slice(0, -1), stopped.activity)
+  assert.notEqual(saved.activity.at(-1)?.id, stopped.activity[0].id)
+  assert.equal(saved.activity.at(-1)?.attemptId, attempt.attemptId)
+  assert.equal(saved.activity.at(-1)?.endedAt, endedAt)
+  assert.equal(saved.progress[0].endedAt, endedAt)
+  assert.equal(saved.run?.endedAt, now)
+})
+
+test('an unexpected exit restores worker state changes and public activity without counting time offline', t => {
+  const { store, id, open } = setup(t)
+  store.begin(id, 'run')
+  const nodeId = 'files'
+  const startedAt = Date.now()
+  const attempt = { nodeId, startedAt, status: 'running' as const, attemptId: 'first' }
+  store.checkpoint(id, { nodeId, status: 'running', startedAt }, undefined, attempt)
+  const subagent = { id: 'agent', name: 'Helper', state: 'running' as const }
+  const worker = { ...attempt, kind: 'tool' as const, id: subagent.id, text: 'Subagent Helper · Started' }
+  store.activity(id, { ...worker, subagent: { ...subagent, lifecycle: true, streaming: true } })
+  const message = store.activity(id, { nodeId, id: 'first:msg', attemptId: attempt.attemptId, kind: 'commentary',
+    subagent, text: 'Reviewing the guide.' })
+  const waiting = { ...subagent, lifecycle: true as const, state: 'waiting' as const }
+  store.activity(id, { ...worker, subagent: waiting })
+  store.activity(id, { ...worker, subagent: { ...waiting, name: 'Reviewer' } })
+
+  const saved = open().canvas(id)
+  assert.equal(saved.run?.status, 'interrupted')
+  assert.equal(saved.run?.endedAt, undefined)
+  assert.equal(saved.progress[0].endedAt, undefined)
+  assert.equal(saved.usageAttempts?.[0].endedAt, undefined)
+  const [child, note] = saved.activity
+  assert.equal(child.startedAt, startedAt)
+  assert.equal(child.endedAt, undefined)
+  assert.equal(child.subagent?.state, 'stopped')
+  assert.equal(child.subagent?.name, 'Reviewer')
+  assert.equal(child.subagent?.streaming, undefined)
+  assert.deepEqual(note, message)
+  assert.deepEqual(open().canvas(id), saved)
+})
+
+test('a corrected worker completion time survives exit before the parent finishes', t => {
+  const { store, id, open } = setup(t)
+  store.begin(id, 'run')
+  const nodeId = 'files'
+  const startedAt = Date.now()
+  const attemptId = 'first'
+  store.usage(id, { nodeId, attemptId, startedAt, status: 'running' })
+  const worker = { nodeId, attemptId, id: 'agent', kind: 'tool' as const, status: 'completed' as const,
+    subagent: { id: 'agent', name: 'Helper', state: 'completed' as const, lifecycle: true as const },
+    text: 'Subagent Helper · Completed' }
+  store.activity(id, worker)
+  const corrected = store.activity(id, { ...worker, startedAt, endedAt: Date.now() })
+  assert.deepEqual(open().canvas(id).activity, [corrected])
+})
+
+test('withdrawn worker commentary stays removed after an unexpected exit', t => {
+  const { store, id, open } = setup(t)
+  store.begin(id, 'run')
+  const attempt = { nodeId: 'files', attemptId: 'first' }
+  store.usage(id, { ...attempt, status: 'running' })
+  const note = { ...attempt, id: 'message', kind: 'commentary' as const,
+    subagent: { id: 'agent', name: 'Helper', state: 'running' as const } }
+  store.activity(id, { ...note, text: 'Provisional message.' })
+  store.usage(id, { ...attempt, status: 'running', inputTokens: 1 })
+  store.activity(id, { ...note, text: '' })
+  assert.deepEqual(store.canvas(id).activity, [])
+  assert.deepEqual(open().canvas(id).activity, [])
+})
+
+test('Stop keeps a reported tool start without recording a negative duration under clock skew', t => {
+  const { store, id, open } = setup(t)
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  store.begin(id, 'run')
+  store.activity(id, { nodeId: 'files', kind: 'tool', id: 'read', text: 'Read guide', status: 'running', startedAt: now + 1 })
+  store.stop(id)
+  const [tool] = store.canvas(id).activity
+  assert.equal(tool.startedAt, now + 1)
+  assert.equal(tool.endedAt, undefined)
+  assert.deepEqual(open().canvas(id).activity, [tool])
+})
+
+test('a handoff ends outstanding tools and ignores late updates from the previous attempt', t => {
+  const { store, id, open } = setup(t)
+  store.begin(id, 'run')
+  const nodeId = 'files'
+  const startedAt = Date.now()
+  const progress = { nodeId, startedAt, status: 'running' as const }
+  const source = { ...progress, attemptId: 'source' }
+  store.checkpoint(id, progress, undefined, source)
+  const tool = { ...source, id: 'read', kind: 'tool' as const, text: 'Read guide' }
+  store.activity(id, tool)
+  const endedAt = Date.now()
+  store.checkpoint(id, progress, undefined, { ...source, status: 'completed', endedAt })
+  const step = { ...progress, attemptId: 'step', stepIndex: 0 }
+  store.usage(id, step)
+  store.activity(id, { ...tool, attemptId: step.attemptId })
+  store.activity(id, { ...tool, text: 'Late update' })
+  const [previous, current] = store.canvas(id).activity
+  assert.equal(previous.text, tool.text)
+  assert.equal(previous.endedAt, endedAt)
+  assert.equal(previous.status, undefined)
+  assert.equal(current.status, 'running')
+  assert.equal(current.endedAt, undefined)
+  store.stop(id)
+  const saved = open().canvas(id)
+  assert.deepEqual(saved.activity.map(row => row.attemptId), [source.attemptId, step.attemptId])
+  assert.deepEqual(saved.activity.map(row => row.endedAt), [endedAt, saved.run?.endedAt])
+})
+
+test('unusable optional timing and worker metadata leave the saved activity and result available', t => {
+  const { store, id, open, save } = setup(t)
+  const entry = { nodeId: 'files', kind: 'tool' as const, id: 'tool', text: 'Read guide' }
+  const start = Date.now()
+  const result = completed(entry.nodeId)
+  save({
+    ...store.canvas(id), progress: [{ ...result, startedAt: start, endedAt: start - 1 }],
+    activity: [{ ...entry, startedAt: -1, subagent: { id: '', name: 'Helper', state: 'completed' } }],
+  })
+  const saved = open().canvas(id)
+  assert.deepEqual(saved.progress, [result])
+  assert.deepEqual(saved.activity, [entry])
+  assert.deepEqual(open().canvas(id), saved)
+})
+
 test('an older canvas without a run record resumes from completed results and keeps past usage', t => {
   const { store, id, open, save } = setup(t)
   const { projectId } = store.canvas(id)

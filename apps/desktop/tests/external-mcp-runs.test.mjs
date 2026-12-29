@@ -24,7 +24,15 @@ function appServer() {
   const send = packet => console.log(JSON.stringify(packet))
   const threadId = 'thread', turnId = 'turn'
   const event = (method, data, id) => send({ method, id, params: { threadId, turnId, ...data } })
+  const reviewers = []
+  const note = { id: 'comment', type: 'agentMessage', phase: 'commentary' }
+  const command = { id: 'test', type: 'commandExecution', command: 'npm test -- private-argument' }
   function finish(output, status = 'completed') {
+    for (const { worker, update } of reviewers) {
+      event('item/completed', { ...worker, item: { ...note, text: update } })
+      event('turn/completed', { ...worker, turn: { id: worker.turnId, status: 'completed' } })
+    }
+    if (reviewers.length) event('item/completed', { item: { ...command, status: 'completed' } })
     const text = JSON.stringify({ status, output, additions: [] })
     event('item/completed', { item: { id: 'reply', type: 'agentMessage', phase: 'final_answer', text } })
     event('turn/completed', { turn: { id: turnId, status: 'completed' } })
@@ -46,6 +54,19 @@ function appServer() {
       event('item/completed', { item: { id: 'patch', type: 'fileChange', status: 'completed', changes } })
     }
     if (currentNode.id === 'check') {
+      if (currentNode.instruction === 'Delegate checks') {
+        event('item/started', { item: { ...command, status: 'inProgress' } })
+        for (const subject of ['layout', 'links']) {
+          const worker = { threadId: subject, turnId: 'child' }
+          const update = 'Checking ' + subject + '.'
+          reviewers.push({ worker, update })
+          event('thread/started', { thread: { id: subject, agentNickname: 'Ada', parentThreadId: threadId } })
+          event('turn/started', { ...worker, turn: { id: worker.turnId, status: 'inProgress' } })
+          event('item/completed', { ...worker, item: { type: 'reasoning', id: 'details', content: ['private reasoning'] } })
+          event('item/started', { ...worker, item: { ...note, text: '' } })
+          event('item/agentMessage/delta', { ...worker, itemId: note.id, delta: update })
+        }
+      }
       event('item/completed', { item: { id: 'note', type: 'agentMessage', phase: 'commentary', text: 'Checking draft' } })
       return event('item/tool/requestUserInput', { questions: [{ id: 'outcome', question: 'Outcome?' }] }, 'question')
     }
@@ -288,6 +309,11 @@ test('failed work blocks children, Retry runs one node, then Resume matches a co
   const current = await call(get, target)
   assert.deepEqual(dispatch(current), dispatch(retried))
   assert.equal(current.terminal, false)
+  const [previous, active] = current.nodes.find(node => node.nodeId === 'check').attempts
+  assert.deepEqual(previous, failure.nodes.find(node => node.nodeId === 'check').attempts[0])
+  assert.notEqual(active.attemptId, previous.attemptId)
+  assert.ok(active.startedAt >= previous.endedAt)
+  assert.equal(active.endedAt, undefined)
   assert.ok(current.activity.some(event => event.nodeId === 'check'))
   assert.ok(current.activity.every(event => event.nodeId !== 'draft'))
   assert.ok((await call(activity, target)).activity.some(event => event.nodeId === 'draft'))
@@ -317,7 +343,68 @@ test('failed work blocks children, Retry runs one node, then Resume matches a co
   const local = desktop.run(graph, target.canvasId, 'run')
   await check('completed')
   assert.equal((await local).status, 'completed')
-  assert.deepEqual((await settled('completed')).progress, complete.progress)
+  const fresh = await settled('completed')
+  const results = ({ startedAt, endedAt, ...result }) => {
+    assert.ok(Number.isFinite(startedAt) && endedAt >= startedAt)
+    return result
+  }
+  assert.deepEqual(fresh.progress.map(results), complete.progress.map(results))
+  assert.ok(fresh.progress.every(event => event.startedAt >= complete.run.endedAt))
+})
+
+test('HTTP reads preserve timing and distinguish concurrent subagents across live and saved activity', async t => {
+  const { host, target, call, client, connect, credentials, canvas, check } = await fixture(t, { Connection: 'close' })
+  const plan = structuredClone(graph)
+  plan.nodes[1].instruction = 'Delegate checks'
+  const local = host.desktop.run(plan, target.canvasId, 'run', { graph })
+  await check()
+  const live = await call(get, target)
+  const subject = { ...target, nodeId: 'check' }
+  const node = view => view.nodes.find(item => item.nodeId === subject.nodeId)
+  const rows = view => view.activity.filter(item => item.nodeId === subject.nodeId)
+  const workers = view => rows(view).filter(item => item.subagent?.lifecycle)
+  const tool = view => rows(view).find(item => item.text === 'Run npm test')
+  const desktop = canvas()
+  const attempt = node(live).attempts[0]
+  assert.equal(live.startedAt, desktop.run.startedAt)
+  assert.equal(node(live).startedAt, desktop.progress.find(item => item.nodeId === subject.nodeId).startedAt)
+  assert.equal(attempt.startedAt, desktop.usageAttempts.find(item => item.attemptId === attempt.attemptId).startedAt)
+  // The pending node and the completed edit without a start have no measured duration.
+  assert.equal(live.nodes.find(item => item.nodeId === 'publish').startedAt, undefined)
+  assert.equal(live.activity.find(item => item.editedPaths?.length).startedAt, undefined)
+  assert.deepEqual(rows(live), JSON.parse(JSON.stringify(rows(desktop))))
+  assert.deepEqual((await call(activity, subject)).activity, rows(live))
+  assert.doesNotMatch(JSON.stringify(live), /private|gitEvidence/)
+  assert.deepEqual(workers(live).map(item => item.subagent.name), ['Ada', 'Ada'])
+  const identities = workers(live).map(item => item.subagent.id)
+  assert.equal(new Set(identities).size, 2)
+  for (const worker of workers(live)) {
+    assert.equal(worker.attemptId, attempt.attemptId)
+    assert.equal(worker.subagent.state, 'running')
+    assert.equal(worker.subagent.streaming, true)
+    assert.ok(rows(live).some(item => item.subagent?.id === worker.subagent.id && item.kind === 'commentary'))
+  }
+  for (const item of [live, node(live), attempt, ...workers(live), tool(live)]) {
+    assert.ok(Number.isFinite(item.startedAt))
+    assert.equal(item.endedAt, undefined)
+  }
+  await check('completed')
+  await local
+  const done = await call(follow, { ...dispatch(live), afterRevision: live.revision })
+  assert.equal(done.endedAt, canvas().run.endedAt)
+  assert.deepEqual(rows(done), JSON.parse(JSON.stringify(rows(canvas()))))
+  assert.deepEqual(workers(done).map(item => item.subagent.id), identities)
+  assert.ok(workers(done).every(item => item.subagent.state === 'completed' && !item.subagent.streaming))
+  for (const item of [done, node(done), node(done).attempts[0], ...workers(done), tool(done)]) {
+    assert.ok(item.endedAt >= item.startedAt)
+  }
+  await client.close()
+  host.restart()
+  const reader = await connect(credentials)
+  const saved = await reader.call(get, dispatch(live))
+  assert.equal(saved.endedAt, done.endedAt)
+  assert.deepEqual(node(saved), node(done))
+  assert.deepEqual((await reader.call(activity, subject)).activity, rows(done))
 })
 
 test('a scoped external client can stop exactly the dispatch started by the desktop', async t => {

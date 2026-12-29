@@ -135,7 +135,7 @@ export type WorkHandoff = {
     additions?: Addition[]
   }[]
 }
-export type Progress = {
+export type Progress = Timing & {
   nodeId: string
   status: 'running' | 'completed' | 'failed' | 'stopped'
   output?: string
@@ -156,7 +156,7 @@ export type UsageSnapshot = ModelUsage & {
   // After a reroute, these deltas partition the attempt totals above.
   modelUsage?: ModelUsage[]
 }
-export type UsageAttempt = UsageSnapshot & {
+export type UsageAttempt = UsageSnapshot & Timing & {
   attemptId: string
   nodeId: string
   stepIndex?: number
@@ -171,13 +171,29 @@ export function updateUsage(attempts: UsageAttempt[] = [], event: UsageAttempt) 
   return next
 }
 
-export function interruptedUsage(attempts?: UsageAttempt[]) {
-  return attempts?.map<UsageAttempt>(a => a.status === 'running' ? { ...a, status: 'stopped' } : a)
+export function interruptedUsage(attempts?: UsageAttempt[], endedAt?: number) {
+  return attempts?.map<UsageAttempt>(a => a.status === 'running' ? {
+    ...a, status: 'stopped', ...(a.startedAt !== undefined && endedAt !== undefined && { endedAt }),
+  } : a)
 }
 
-export type Activity = {
+// Unix milliseconds. Older records may have no observed start or end.
+export type Timing = { startedAt?: number; endedAt?: number }
+export type SubagentState = 'running' | 'waiting' | 'blocked' | 'completed' | 'failed' | 'stopped'
+export type Subagent = {
+  // Generated per worker in the parent turn. Display names can repeat.
+  id: string
+  name: string
+  state: SubagentState
+  streaming?: boolean
+  // The lifecycle row holds the current state and timing. Other rows are snapshots.
+  lifecycle?: true
+}
+export type Activity = Timing & {
   nodeId: string
   id: string
+  attemptId?: string
+  subagent?: Subagent
   kind: 'commentary' | 'tool' | 'steer' | 'prompt-reply'
   text: string
   // Peer advice has a sender. External user guidance has a connection ID.
@@ -189,6 +205,7 @@ export type Activity = {
 }
 export type ChatProgress = Omit<Activity, 'nodeId'> | { kind: 'answer'; text: string }
   | { kind: 'usage'; attempt: UsageAttempt }
+  | ({ kind: 'timing' } & Timing)
 export type ChatSessionEvent =
   | { kind: 'open' | 'start'; chat: import('./background').LiveChat; project: Project }
   | { kind: 'close'; chatId: string }
@@ -372,7 +389,7 @@ export interface Graphit {
   onProgress(callback: (event: Progress, canvasId: string, graph?: Graph) => void): () => void
   onActivity(callback: (event: Activity, canvasId: string) => void): () => void
   onBuildDecisions?(callback: (update: BuildPublication) => void): () => void
-  onRunStarted?(callback: (run: RunState, progress: Progress[]) => void): () => void
+  onRunStarted?(callback: (run: RunState, progress: Progress[], local?: boolean) => void): () => void
   onRunStopping?(callback: (canvasId: string, dispatchId: string) => void): () => void
   onRunEnded?(callback: (canvasId: string, dispatchId: string, error?: string, run?: RunState) => void): () => void
   onChatSession?(callback: (event: ChatSessionEvent) => void): () => void

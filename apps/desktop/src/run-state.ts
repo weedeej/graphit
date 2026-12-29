@@ -7,7 +7,7 @@ import { checkpointInputs, interruptProgress, prepareRun, retainCheckpoints, run
 import { referenceKey, referencesMatch } from './run-references'
 import {
   hasPending, validModelPreferences, type CanvasDoc, type Graph, type ModelPreferences, type ModelSettings,
-  type Progress, type RunMode, type UsageAttempt,
+  type Progress, type RunMode, type Timing, type UsageAttempt,
 } from './shared'
 
 // Prompt contents, answers and grants belong only to the live provider session.
@@ -30,7 +30,7 @@ type RunNode = {
 
 // The editable canvas can diverge from the approved inputs. Keep checkpoints
 // and usage in their existing canvas collections, linked by node and attempt.
-export type RunState = {
+export type RunState = Timing & {
   id: string
   dispatchId: string
   canvasId: string
@@ -182,7 +182,7 @@ export function beginRun(doc: CanvasDoc, mode: RunMode, folder: string, docs: Ca
     return node
   })
   const run: RunState = {
-    id: prior?.id ?? randomUUID(), dispatchId: randomUUID(), status: 'running',
+    id: prior?.id ?? randomUUID(), dispatchId: randomUUID(), status: 'running', startedAt: Date.now(),
     canvasId: doc.id, projectId: doc.projectId, folder, mode: structuredClone(mode), graph,
     nodes, pendingDecisions: [],
   }
@@ -229,7 +229,7 @@ export function advanceRun(doc: CanvasDoc, docs: CanvasDoc[], nodeId: string, ev
   return { ...run, nodes }
 }
 
-export function settleRun(run: RunState, stop: boolean): RunState {
+export function settleRun(run: RunState, stop: boolean, endedAt?: number): RunState {
   const retry = typeof run.mode === 'object' ? run.mode.retry : undefined
   const scheduled = run.nodes.filter(node => retry === undefined || node.nodeId === retry)
   const complete = !run.pendingDecisions.length && scheduled.every(node => node.status === 'completed')
@@ -247,6 +247,7 @@ export function settleRun(run: RunState, stop: boolean): RunState {
   })
   return {
     ...run,
+    ...(run.startedAt !== undefined && endedAt !== undefined && { endedAt }),
     status: stop ? 'stopped' : complete ? 'completed' : failed ? 'failed' : 'interrupted',
     pendingDecisions: stop ? [] : run.pendingDecisions,
     ...(run.buildDecisions && { buildDecisions }),

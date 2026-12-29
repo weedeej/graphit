@@ -27,7 +27,7 @@ import {
   interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferenceScope,
   validModelSettings, type Activity, type CanvasDoc, type Experiment, type Graph, type Library,
   type ModelPreferences, type ModelPreferenceScope, type ModelSettings, type OpenedProject, type Progress, type Project,
-  type RunMode, type Step, type UsageAttempt,
+  type RunMode, type Step, type Timing, type UsageAttempt,
 } from './shared'
 
 type CanvasSelection = Pick<Graph, 'modelSettings'>
@@ -144,14 +144,17 @@ function validProgress(event: Progress, node: Step | undefined, activity: Activi
     item.nodeId === event.nodeId && item.kind === 'steer' && !item.sender && steeringText(item) === text)) ?? true
 }
 
-function settled(canvas: CanvasDoc, stop = false): CanvasDoc {
+// An explicit finish has a single observed end for any work still open.
+// Reopening an interrupted save cannot establish when the worker stopped.
+function settled(canvas: CanvasDoc, stop = false, endedAt?: number): CanvasDoc {
+  const activity = settledActivity(canvas.activity, endedAt)
   if (canvas.run?.status !== 'running' && !canvas.progress.some(p => p.status === 'running') &&
-    !canvas.activity.some(a => a.status === 'running') && !canvas.usageAttempts?.some(a => a.status === 'running')) {
+    activity === canvas.activity && !canvas.usageAttempts?.some(a => a.status === 'running')) {
     return canvas
   }
   let graph = canvas.graph
   const progress = canvas.progress.map(event => {
-    const next = interruptProgress(event)
+    const next = interruptProgress(event, endedAt)
     // Stop replaces the runner's final result. Reopening must never add cards.
     if (stop && event.status === 'running' && event.handoff && next.additions?.length) {
       graph = withAdditions(graph, event.nodeId, next.additions)
@@ -159,11 +162,20 @@ function settled(canvas: CanvasDoc, stop = false): CanvasDoc {
     return next
   })
   return {
-    ...canvas, graph, progress,
-    ...(canvas.run?.status === 'running' && { run: settleRun(canvas.run, stop) }),
-    ...(canvas.usageAttempts && { usageAttempts: interruptedUsage(canvas.usageAttempts) }),
-    activity: settledActivity(canvas.activity),
+    ...canvas, graph, progress, activity,
+    ...(canvas.run?.status === 'running' && { run: settleRun(canvas.run, stop, endedAt) }),
+    ...(canvas.usageAttempts && { usageAttempts: interruptedUsage(canvas.usageAttempts, endedAt) }),
   }
+}
+
+function checkpointActivity(activity: Activity[], progress?: Progress, usage?: UsageAttempt) {
+  if (progress && progress.status !== 'running') {
+    return settledActivity(activity, progress.endedAt ?? usage?.endedAt, item => item.nodeId === progress.nodeId)
+  }
+  if (usage && usage.status !== 'running') {
+    return settledActivity(activity, usage.endedAt, item => item.nodeId === usage.nodeId && item.attemptId === usage.attemptId)
+  }
+  return activity
 }
 
 function migrateSavedInputs(doc: CanvasDoc, canvases: CanvasDoc[], unavailable: ReadonlySet<string>) {
@@ -198,8 +210,41 @@ function migrateSavedInputs(doc: CanvasDoc, canvases: CanvasDoc[], unavailable: 
   return changed
 }
 
+// Optional metadata must not hide an otherwise usable canvas or supply a
+// synthetic duration for an older result.
+function savedTiming<T extends Timing>(entry: T): T {
+  const { startedAt, endedAt } = entry
+  if ((startedAt === undefined || (Number.isSafeInteger(startedAt) && startedAt >= 0)) &&
+    (endedAt === undefined || (Number.isSafeInteger(endedAt) && endedAt >= (startedAt ?? 0)))) return entry
+  const copy = { ...entry }
+  delete copy.startedAt
+  delete copy.endedAt
+  return copy
+}
+
+function savedActivity(item: Activity) {
+  const entry = savedTiming(item)
+  const { subagent, attemptId } = entry
+  const invalidAttempt = attemptId !== undefined && (typeof attemptId !== 'string' || !attemptId.trim())
+  if (!invalidAttempt && subagent === undefined) return entry
+  if (!invalidAttempt && typeof subagent?.id === 'string' && subagent.id.trim() &&
+    typeof subagent.name === 'string' && subagent.name.trim() &&
+    ['running', 'waiting', 'blocked', 'completed', 'failed', 'stopped'].includes(subagent.state) &&
+    (subagent.lifecycle === undefined || subagent.lifecycle === true) &&
+    (subagent.streaming === undefined || typeof subagent.streaming === 'boolean') &&
+    Object.keys(subagent).every(key => ['id', 'name', 'state', 'lifecycle', 'streaming'].includes(key))) return entry
+  const copy = { ...entry }
+  delete copy.subagent
+  if (invalidAttempt) delete copy.attemptId
+  return copy
+}
+
 function restoredCanvas(doc: CanvasDoc) {
-  if (!doc.usageAttempts) return settled(doc)
+  const restored = {
+    ...doc, activity: doc.activity.map(savedActivity), progress: doc.progress.map(savedTiming),
+    ...(doc.run && { run: savedTiming(doc.run) }),
+  }
+  if (!doc.usageAttempts) return settled(restored)
   // Old records may contain repeated cumulative snapshots. Never add their
   // counts together or let a late running snapshot revive a finished attempt.
   const attempts = new Map<string, UsageAttempt>()
@@ -210,7 +255,7 @@ function restoredCanvas(doc: CanvasDoc) {
     }
     if (!previous || previous.status === 'running') attempts.set(attempt.attemptId, { ...previous, ...attempt })
   }
-  return settled({ ...doc, usageAttempts: [...attempts.values()] })
+  return settled({ ...restored, usageAttempts: [...attempts.values()].map(savedTiming) })
 }
 
 function loadCanvas(path: string, id: string) {
@@ -794,7 +839,7 @@ export class LibraryStore {
     const next = recoverInputs(settled(canvas), graph, folder, this.data.canvases, false, modelPreferences,
       this.unavailable)
     if (groups !== undefined) next.groups = normalizeCanvasGroups(graph, groups)
-    const activity = activityAfterEdit(graph, canvas.activity)
+    const activity = activityAfterEdit(graph, next.activity)
     if (canvas.gitReviews) next.gitReviews = canvas.gitReviews.filter(r => graph.nodes.some(node => node.id === r.nodeId))
     const index = sameModelSettings(canvas.graph.modelSettings, graph.modelSettings) ? this.data
       : withPreference(this.data, project, 'lastCanvas', graph.modelSettings, true)
@@ -853,19 +898,36 @@ export class LibraryStore {
   }
 
   activity(id: string, event: Activity, dispatchId?: string) {
-    // Deltas are transient until the next checkpoint. Avoid writing per token.
     const canvas = this.canvas(id)
-    if (!accepts(canvas, dispatchId)) return event
+    if (!accepts(canvas, dispatchId)) return
     const { activity, progress, run } = canvas
     // Worker IDs already include their attempt and step markers use the attempt
     // itself. Replies, steering and step summaries arrive with bare entry IDs.
-    const attempt = run && event.kind !== 'tool' && !event.id.includes(':')
+    const attempt = run && (event.attemptId !== undefined || (event.kind !== 'tool' && !event.id.includes(':')))
       ? canvas.usageAttempts?.findLast(a => a.nodeId === event.nodeId) : undefined
-    const entryId = attempt?.status === 'running' ? attempt.attemptId + ':' + event.id : event.id
-    const item = { ...event, id: run ? run.dispatchId + ':' + entryId : entryId }
+    const attemptId = attempt?.status === 'running' ? attempt.attemptId : undefined
+    // A late delta cannot revive a finished worker during a sibling or handoff step.
+    if (event.attemptId !== undefined && event.attemptId !== attemptId) return
+    const entryId = attemptId && event.id !== attemptId && !event.id.startsWith(attemptId + ':')
+      ? attemptId + ':' + event.id : event.id
+    const item = { ...event, ...(attemptId && { attemptId }), id: run ? run.dispatchId + ':' + entryId : entryId }
     const index = activity.findLastIndex(a => a.nodeId === item.nodeId && a.id === item.id)
-    if (index < 0) activity.push(item)
-    else activity[index] = item
+    const previous = activity[index]
+    // Moderation can withdraw a message already included in a checkpoint.
+    if (item.kind === 'commentary' && !item.text) {
+      if (previous?.kind !== 'commentary') return
+      this.write({ ...canvas, activity: activity.toSpliced(index, 1) }, canvas)
+      return item
+    }
+    const next = index < 0 ? [...activity, item] : activity.with(index, item)
+    // Worker details and authoritative times can arrive after the state change.
+    // Streaming updates remain transient until the next write.
+    const agent = item.subagent
+    const prior = previous?.subagent
+    if (agent?.lifecycle && (!prior?.lifecycle || prior.id !== agent.id || prior.name !== agent.name ||
+      prior.state !== agent.state || previous.startedAt !== item.startedAt || previous.endedAt !== item.endedAt)) {
+      this.write({ ...canvas, activity: next }, canvas)
+    } else canvas.activity = next
     // Confirmed user guidance must survive a close before this step returns.
     if (index < 0 && item.kind === 'steer' && !item.sender) {
       const running = progress.find(p => p.nodeId === item.nodeId && p.status === 'running')
@@ -882,7 +944,8 @@ export class LibraryStore {
     if (!accepts(canvas, dispatchId, event.nodeId, event)) return
     if (event.status === 'completed') requireResolvedDecisions(canvas, event.nodeId)
     const run = advanceRun(canvas, this.data.canvases, event.nodeId, undefined, event)
-    this.write({ ...canvas, run, usageAttempts: updateUsage(canvas.usageAttempts, event) }, canvas)
+    const activity = checkpointActivity(canvas.activity, undefined, event)
+    this.write({ ...canvas, run, activity, usageAttempts: updateUsage(canvas.usageAttempts, event) }, canvas)
   }
 
   checkpoint(id: string, event: Progress, dispatchId?: string, usage?: UsageAttempt) {
@@ -899,7 +962,7 @@ export class LibraryStore {
     const progress = [...canvas.progress.filter(p => p.nodeId !== event.nodeId), event]
     const run = advanceRun(canvas, this.data.canvases, event.nodeId, event, usage)
     this.write({
-      ...canvas, graph, progress, run,
+      ...canvas, graph, progress, run, activity: checkpointActivity(canvas.activity, event, usage),
       ...(usage && { usageAttempts: updateUsage(canvas.usageAttempts, usage) }),
     }, canvas)
     return changed ? graph : undefined
@@ -953,7 +1016,7 @@ export class LibraryStore {
     const approved = canvas.run?.agentNodeSettings
     const current = this.project(canvas.projectId).modelPreferences?.agentNode
     const checked = approved === undefined ? canvas : afterAgentModelChange(canvas, approved ?? undefined, current)
-    const next = settled(checked, stop)
+    const next = settled(checked, stop, Date.now())
     if (next !== canvas) this.write(next, canvas)
   }
 }

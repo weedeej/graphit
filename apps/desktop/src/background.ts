@@ -1,12 +1,13 @@
 import type { Draft } from './canvas-mentions'
 import type { ContextLinks } from './node-context'
+import { settledActivity } from './plan'
 import type { ResultNote } from './result-evidence'
 import {
-  updateUsage, type Activity, type ChatProgress, type Library, type ModelSettings,
-  type PromptRequest, type SteerTarget, type UsageAttempt,
+  interruptedUsage, updateUsage, type Activity, type ChatProgress, type Library, type ModelSettings,
+  type PromptRequest, type SteerTarget, type Timing, type UsageAttempt,
 } from './shared'
 
-export type ChatTurn = {
+export type ChatTurn = Timing & {
   usageAttempts?: UsageAttempt[]
   resultNotes?: ResultNote[]
   resultRevisions?: { root: string; head: string }[]
@@ -39,7 +40,22 @@ export function chatInstruction(draft: Draft) {
 }
 
 export function applyChatProgress(turn: ChatTurn, event: ChatProgress): ChatTurn {
-  if (event.kind === 'usage') return { ...turn, usageAttempts: updateUsage(turn.usageAttempts, event.attempt) }
+  if (event.kind === 'timing') {
+    const { kind, ...timing } = event
+    if (timing.endedAt === undefined) return { ...turn, ...timing }
+    return {
+      ...turn, ...timing,
+      activity: settledActivity(turn.activity, timing.endedAt),
+      usageAttempts: interruptedUsage(turn.usageAttempts, timing.endedAt),
+    }
+  }
+  if (event.kind === 'usage') {
+    const { attempt } = event
+    // A handoff can start another attempt before this message has its final reply.
+    const activity = attempt.status === 'running' ? turn.activity
+      : settledActivity(turn.activity, attempt.endedAt, item => item.attemptId === attempt.attemptId)
+    return { ...turn, activity, usageAttempts: updateUsage(turn.usageAttempts, attempt) }
+  }
   if (event.kind === 'answer') return { ...turn, reply: event.text }
   if (event.kind === 'commentary' && !event.text) {
     return { ...turn, activity: turn.activity.filter(item => item.id !== event.id) }

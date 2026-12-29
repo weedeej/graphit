@@ -116,6 +116,7 @@ function openDocument(canvas: CanvasDoc, live?: DesktopSession['live']): Documen
 }
 
 function finishRun(doc: Document, before: Graph, failed = false): Document {
+  const endedAt = doc.run?.endedAt
   const unread = new Set(doc.unread)
   const stale = new Set(doc.run?.nodes?.filter(node => node.status === 'stale').map(node => node.nodeId))
   const progress = stale.size ? doc.progress.filter(event => !stale.has(event.nodeId)) : doc.progress
@@ -126,10 +127,10 @@ function finishRun(doc: Document, before: Graph, failed = false): Document {
     }
   }
   return {
-    ...doc, unread, busy: false, stopping: false, activity: settledActivity(doc.activity),
+    ...doc, unread, busy: false, stopping: false, activity: settledActivity(doc.activity, endedAt),
     activityScope: undefined,
-    progress: failed ? progress.map(interruptProgress) : progress,
-    usageAttempts: interruptedUsage(doc.usageAttempts),
+    progress: failed ? progress.map(event => interruptProgress(event, endedAt)) : progress,
+    usageAttempts: interruptedUsage(doc.usageAttempts, endedAt),
     showActivity: !failed && doc.showActivity && !!doc.activity.length,
   }
 }
@@ -176,7 +177,7 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   const [error, warn] = useState('')
   const { tabs, activeId, pinnedTabs } = navigation
   // External and reattached runs finish by dispatch ID. Local runs own their invoke promise.
-  const active = useRef(new Map<string, { dispatchId?: string; stopping: boolean }>(
+  const active = useRef(new Map<string, { dispatchId?: string; previousDispatchId?: string; stopping: boolean }>(
     initial.live?.runs.map(({ canvasId, dispatchId, stopping }) => [canvasId, { dispatchId, stopping }]),
   ))
   // The desktop reply carries the saved run. Its run-ended event can arrive on either side of the reply.
@@ -491,7 +492,7 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   useEffect(() => window.graphit.onBuildDecisions?.(event => {
     const { canvasId, dispatchId } = event
     const owner = active.current.get(canvasId)
-    if (!owner || (owner.dispatchId && owner.dispatchId !== dispatchId)) return
+    if (!owner || owner.previousDispatchId === dispatchId || (owner.dispatchId && owner.dispatchId !== dispatchId)) return
     update(canvasId, doc => {
       if (!doc.busy || (doc.run && doc.run.dispatchId !== dispatchId)) return doc
       if ('graph' in event) return { ...doc, run: event }
@@ -506,9 +507,15 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
     }
   }
 
-  useEffect(() => window.graphit.onRunStarted?.((run, progress) => {
+  useEffect(() => window.graphit.onRunStarted?.((run, progress, local) => {
     const { canvasId, dispatchId } = run
-    if (active.current.get(canvasId)?.dispatchId === dispatchId) return
+    const owner = active.current.get(canvasId)
+    if (owner?.dispatchId === dispatchId || owner?.previousDispatchId === dispatchId) return
+    if (local) {
+      // A local invoke still owns completion. A late start must not revive a finished run.
+      if (owner && !owner.dispatchId) update(canvasId, doc => doc.busy && !doc.run ? { ...doc, run, progress } : doc)
+      return
+    }
     localCompletions.current.delete(canvasId)
     active.current.set(canvasId, { dispatchId, stopping: false })
     clearRunPrompts(canvasId)
@@ -521,7 +528,8 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
 
   useEffect(() => window.graphit.onRunStopping?.((id, dispatchId) => {
     const owner = active.current.get(id)
-    if (!owner || owner.stopping || (owner.dispatchId && owner.dispatchId !== dispatchId)) return
+    if (!owner || owner.stopping || owner.previousDispatchId === dispatchId ||
+      (owner.dispatchId && owner.dispatchId !== dispatchId)) return
     owner.stopping = true
     update(id, doc => ({ ...doc, stopping: true }))
   }), [update])
@@ -608,6 +616,9 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   useEffect(() => window.graphit.onActivity?.((event, id) => {
     update(id, doc => {
       const index = doc.activity.findLastIndex(item => item.nodeId === event.nodeId && item.id === event.id)
+      if (event.kind === 'commentary' && !event.text) {
+        return index < 0 ? doc : { ...doc, activity: doc.activity.toSpliced(index, 1) }
+      }
       const activity = index < 0 ? [...doc.activity, event] : doc.activity.with(index, event)
       return { ...doc, activity }
     })
@@ -663,7 +674,7 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   async function run(doc: Document, mode: RunMode, onSuccess?: (run: RunState) => void) {
     if (doc.busy || doc.reviewing || hasPending(doc.graph) || active.current.has(doc.id)) return
     const { id } = doc
-    const owner = { stopping: false }
+    const owner = { stopping: false, previousDispatchId: doc.run?.dispatchId }
     const base = { ...doc.base, graph: doc.graph }
     active.current.set(id, owner)
     if (onSuccess) localCompletions.current.set(id, { ended: new Map(), onSuccess })
@@ -682,8 +693,10 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
       // Another client may already own this canvas by the time the IPC reply arrives.
       if (active.current.get(id) !== owner) return
       update(id, prev => {
-        // A later edit can retire checkpoints before the terminal reply.
-        const retired = prev.run?.dispatchId === saved?.dispatchId && prev.run?.nodes.some(node => node.status === 'stale')
+        // A retry can start with stale siblings. Preserve only checkpoints
+        // retired after the saved result, in this dispatch's fixed node order.
+        const retired = saved && prev.run?.dispatchId === saved.dispatchId &&
+          prev.run.nodes.some((node, i) => node.status === 'stale' && saved.nodes[i]?.status !== 'stale')
         return finishRun(saved && !retired ? { ...prev, run: saved } : prev, doc.graph)
       })
       const pending = localCompletions.current.get(id)
@@ -697,14 +710,15 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
         .then(library => library.canvases.find(canvas => canvas.id === id)).catch(() => undefined)
       if (active.current.get(id) !== owner) return
       const known = new Set(doc.usageAttempts?.map(attempt => attempt.attemptId))
-      const newAttempt = saved?.run && saved.run.dispatchId !== doc.run?.dispatchId &&
-        (saved.run.buildDecisions || saved.usageAttempts?.some(attempt => !known.has(attempt.attemptId)))
+      const newDispatch = saved?.run && saved.run.dispatchId !== doc.run?.dispatchId &&
+        (saved.run.startedAt !== undefined || saved.run.buildDecisions ||
+          saved.usageAttempts?.some(attempt => !known.has(attempt.attemptId)))
       update(id, prev => {
         if (prev.base !== base && prev.graph !== doc.graph && prev.run?.status !== 'running') {
           return finishRun(prev, doc.graph, true)
         }
         // No committed event means dispatch may have failed before saving local edits.
-        const started = retained && (prev.progress !== retained || newAttempt)
+        const started = retained && (prev.progress !== retained || newDispatch)
         const current = started ? saved ?? prev : doc
         const progress = current !== saved ? current.progress : saved.progress.map(event => {
           const { nodeId } = event

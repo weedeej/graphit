@@ -2,6 +2,8 @@
 
 # Graphit
 
+[![All-time downloads · Download the latest Graphit release for Windows](https://img.shields.io/github/downloads/weedeej/graphit/total?label=all-time%20downloads)](https://github.com/weedeej/graphit/releases/latest "Download the latest Graphit release for Windows")
+
 Graphit is a Windows app for running Codex tasks on a visual canvas. Give each task a node and draw arrows to show which tasks depend on each other. Graphit runs independent branches in parallel and passes their results to the next task.
 
 **[Download for Windows](https://github.com/weedeej/graphit/releases/latest)** · [Install and update](#install-and-update) · [Get started](#get-started) · [Run from source](#run-from-source) · [MCP reference](docs/external-mcp.md)

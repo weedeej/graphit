@@ -312,9 +312,9 @@
   padding-block: clamp(6px, 2vh - 4px, 12px);
 }
 .inspector-head:not(.inspector-tools) { border-bottom: 1px solid var(--line); }
-.node-inspector .inspector-head:not(.inspector-tools) { margin-bottom: var(--panel-gap); }
-.node-inspector:not(.live) > .inspector-head { padding-block: 7px; }
-.node-inspector:not(.live) > .inspector-head h2 { font-size: var(--compact-heading-size); }
+.node-inspector:not(.completed) .inspector-head:not(.inspector-tools) { margin-bottom: var(--panel-gap); }
+.node-inspector:not(.live, .completed) > .inspector-head { padding-block: 7px; }
+.node-inspector:not(.live, .completed) > .inspector-head h2 { font-size: var(--compact-heading-size); }
 .workbench .inspector-head > button { flex: none; width: 30px; padding: 0; }
 .inspector-head:not(.inspector-tools) > button:last-child { margin-right: -6px; }
 .node-inspector label { font-size: 12px; }
@@ -331,7 +331,7 @@
 .node-actions .lucide { height: 14px; width: 14px; }
 .node-actions .retry { color: var(--accent); background: var(--wash); border-color: transparent; }
 .activity-panel { display: flex; flex-direction: column; }
-.activity-panel > .inspector-head { padding-block: 13px; }
+.activity-panel > .inspector-head, .node-inspector.completed > .inspector-head { padding-block: 13px; }
 .activity-run {
   flex: none;
   margin: 0;

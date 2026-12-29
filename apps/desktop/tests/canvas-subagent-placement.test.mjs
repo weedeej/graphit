@@ -83,6 +83,124 @@ test('live rows avoid the next card without changing card bounds, ports or conne
   assert.deepEqual(await cards(), before)
 })
 
+test('adding robots to existing timed activity preserves both cards at actual size', async t => {
+  const nodes = [
+    { id: 'review', title: 'Review checkout', instruction: 'Check checkout.', x: 0, y: 0 },
+    { id: 'build', title: 'Build landing page', instruction: 'Build.', x: 0, y: 190 },
+  ]
+  const now = Date.now()
+  const entries = [
+    ...workers('review', ['Cart', 'Tax']),
+    ...workers('build', ['Navigation', 'Product photos', 'Signup form']),
+  ].map(item => ({ ...item, startedAt: now - 65_000, endedAt: now - 4_000 }))
+  const { page, button } = await openCanvas(t, {
+    graph: { title: 'Storefront', nodes, edges: [] },
+    run: { mode: 'run', status: 'running', dispatchId: 'run' },
+    progress: nodes.map(({ id }) => ({ nodeId: id, status: 'running' })),
+    activity: entries.map(({ subagent, ...entry }) => entry),
+  })
+  await page.getByTitle('Actual size').click()
+  const cards = () => Promise.all(nodes.map(node => button(node.title).boundingBox()))
+  const before = await cards()
+  await page.evaluate(items => items.forEach(window.activity), entries)
+  for (const { id, title } of nodes) {
+    const row = page.getByRole('group', { name: title + ' subagents' })
+    await row.waitFor()
+    await checkPosition(button(title), row, id === 'review')
+  }
+  assert.deepEqual(await cards(), before)
+})
+
+test('both card logs follow bursts through row placement and completion until the reader scrolls away', async t => {
+  const { page, log, button } = await openCanvas(t, {
+    graph, run: { mode: 'run', status: 'running', dispatchId: 'run' },
+    progress: graph.nodes.map(({ id }) => ({ nodeId: id, status: id === 'design' ? 'completed' : 'running' })),
+    activity: [],
+  })
+  const now = Date.now()
+  const bursts = records.map(worker => {
+    const { nodeId, id, subagent } = worker
+    return [worker, ...['Search files', 'Read ' + subagent.name + '.tsx', 'Run npm test'].map(text => ({
+      nodeId, id: id + ':' + text, kind: 'tool', status: 'completed', text: 'Subagent ' + subagent.name + ' · ' + text,
+      startedAt: now - 2000, endedAt: now, subagent: { ...subagent, lifecycle: false },
+    }))]
+  })
+  const entry = (nodeId, text) => ({ nodeId, id: 'run:' + nodeId + ':' + text, kind: 'tool', status: 'completed',
+    text, startedAt: now - 9000, endedAt: now })
+  await page.evaluate(async batches => {
+    for (const items of batches) {
+      items.forEach(window.activity)
+      await new Promise(requestAnimationFrame)
+    }
+    window.progress({ nodeId: 'review', status: 'completed', output: 'All checkout checks passed.' })
+  }, [...bursts, [entry('review', 'Run checkout tests'), entry('build', 'Assemble page sections')]])
+  await button('Review checkout').getByText('All checkout checks passed.').waitFor()
+  await page.getByTitle('Actual size').click()
+  const review = log('Review checkout')
+  const build = log('Build landing page')
+  const visible = async (feed, label) => {
+    const viewport = await feed.boundingBox()
+    const line = await feed.getByText(label, { exact: true }).boundingBox()
+    assert.ok(line.y >= viewport.y && bottom(line) <= bottom(viewport), label + ' is fully visible')
+  }
+  await t.waitFor(() => visible(review, 'Run checkout tests'))
+  await t.waitFor(() => visible(build, 'Assemble page sections'))
+  const paused = await build.evaluate(el => { el.scrollTop /= 2; return el.scrollTop })
+  assert.ok(paused > 0)
+  const append = text => page.evaluate(item => window.activity(item), entry('build', text))
+  await append('Review layout')
+  await build.getByText('Review layout').waitFor()
+  assert.equal(await build.evaluate(el => el.scrollTop), paused)
+  await build.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await append('Check links')
+  await t.waitFor(() => visible(build, 'Check links'))
+})
+
+for (const pan of [false, true]) {
+  const expected = pan ? 'preserves a deliberate pan' : 'clears the toolbar at Actual size'
+  test('a growing subagent row ' + expected, async t => {
+    const { page, button } = await openCanvas(t, {
+      graph, run: { mode: 'run', status: 'running', dispatchId: 'run' },
+      progress: graph.nodes.map(({ id }) => ({ nodeId: id, status: id === 'design' ? 'completed' : 'running' })),
+      activity: [],
+    })
+    await page.setViewportSize({ width: 1740, height: 881 })
+    await button('Fit graph').click()
+    const size = page.getByTitle('Actual size')
+    await size.click()
+    const build = button('Build landing page')
+    const row = page.getByRole('group', { name: 'Build landing page subagents' })
+    const entries = records.filter(item => item.nodeId === 'build')
+    await page.evaluate(item => window.activity(item), entries[0])
+    await row.waitFor()
+    const first = await build.boundingBox()
+    if (pan) {
+      await page.keyboard.down('Space')
+      await page.mouse.move(first.x - 30, first.y)
+      await page.mouse.down()
+      await page.mouse.move(first.x - 30, first.y + 20, { steps: 5 })
+      await page.mouse.up()
+      await page.keyboard.up('Space')
+    }
+    const before = await build.boundingBox()
+    if (pan) assert.ok(before.y > first.y)
+    await page.evaluate(items => items.forEach(window.activity), entries.slice(1))
+    await row.getByRole('button', { name: /Show all/ }).waitFor()
+    await t.waitFor(async () => {
+      const card = await build.boundingBox()
+      assert.ok(card.height > before.height)
+      assert.equal(card.x, before.x)
+      assert.equal(await size.innerText(), '100%')
+      if (pan) assert.equal(card.y, before.y)
+      else {
+        const badge = row.getByLabel('Completed').first()
+        assert.ok(bottom(await badge.boundingBox()) < (await button('Undo').boundingBox()).y)
+        await row.getByRole('button').first().click({ trial: true })
+      }
+    })
+  })
+}
+
 test('a crossing wire stays clear of the row and can still be selected and disconnected', async t => {
   const crossing = {
     title: 'Parallel tasks',

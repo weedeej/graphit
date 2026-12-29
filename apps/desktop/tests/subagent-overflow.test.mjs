@@ -61,6 +61,72 @@ test('the scrollable list shows every child of this parent with live arrivals, s
   await list.getByRole('button', { name: 'Links, Completed' }).getByLabel('Duration, 34s').waitFor()
 })
 
+test('the list preview follows the pointer and shows live activity for the hovered child', async t => {
+  const { page, more, list, send } = await review(t, [
+    agent('writer', 'Ada', 'running'), note('writer', 'Editing the draft.'),
+    ...['Cart', 'Tax', 'Payment', 'Shipping', 'Billing'].map(name => agent(name, name, 'completed')),
+    agent('reviewer', 'Ada', 'running', true), note('reviewer', 'Checking the links.'),
+  ])
+  await more.click()
+  const preview = page.getByRole('tooltip')
+  const reviewer = list.getByRole('button', { name: 'Ada, In progress' }).last()
+  await reviewer.hover()
+  await preview.getByText('Checking the links.').waitFor()
+  assert.ok(await preview.getByLabel('Streaming').isVisible())
+  assert.doesNotMatch(await preview.innerText(), /draft/)
+  const box = await reviewer.boundingBox()
+  const first = await preview.boundingBox()
+  assert.ok(first.x + first.width > box.x && first.x + first.width < box.x + box.width / 2)
+  await page.mouse.move(box.x + box.width / 4, box.y + box.height / 2)
+  await t.waitFor(async () => assert.ok((await preview.boundingBox()).x < first.x))
+  await send(note('reviewer', 'All links work.'))
+  await preview.getByText('All links work.').waitFor()
+  assert.equal(await more.getAttribute('aria-expanded'), 'true')
+
+  await page.keyboard.press('Escape')
+  await preview.waitFor({ state: 'hidden' })
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  assert.equal(await preview.isVisible(), false)
+  await list.getByRole('button', { name: 'Cart, Completed' }).hover()
+  await preview.getByRole('heading', { name: 'Cart' }).waitFor()
+  await page.getByRole('heading', { name: 'Subagents' }).hover()
+  await preview.waitFor({ state: 'hidden' })
+  await reviewer.hover()
+  await preview.getByText('All links work.').waitFor()
+  await reviewer.click()
+  await page.getByRole('log', { name: 'Ada activity' }).getByText('All links work.').waitFor()
+  assert.equal(await preview.isVisible(), false)
+})
+
+test('keyboard list previews dismiss on blur, scroll or Escape before the inspector closes', async t => {
+  const workers = Array.from({ length: 24 }, (_, i) => agent(String(i), 'Reader ' + i, 'running'))
+  const { page, more, list } = await review(t, workers)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await more.click()
+  const close = page.getByRole('complementary', { name: 'Subagents' }).getByRole('button', { name: 'Close' })
+  const first = list.getByRole('button').first()
+  const preview = page.getByRole('tooltip')
+  await close.press('Tab')
+  await preview.getByRole('heading', { name: 'Reader 0' }).waitFor()
+  assert.ok(await first.getAttribute('aria-describedby'))
+  assert.equal(await first.getAttribute('aria-describedby'), await preview.getAttribute('id'))
+  await page.keyboard.press('Shift+Tab')
+  await preview.waitFor({ state: 'hidden' })
+  assert.equal(await first.getAttribute('aria-describedby'), null)
+  await page.keyboard.press('Tab')
+  await preview.waitFor()
+  await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+  await preview.waitFor({ state: 'hidden' })
+  await page.keyboard.press('Tab')
+  await preview.getByRole('heading', { name: 'Reader 1' }).waitFor()
+  await page.keyboard.press('Escape')
+  await preview.waitFor({ state: 'hidden' })
+  assert.ok(await list.isVisible())
+  await page.keyboard.press('Escape')
+  await list.waitFor({ state: 'hidden' })
+  assert.ok(await more.evaluate(el => el === document.activeElement))
+})
+
 test('an off-row child stays selected through a name collision, new activity and row reflow', async t => {
   const { page, card, row, more, list, send } = await review(t, [
     agent('writer', 'Ada', 'running'), note('writer', 'Editing the draft.'),

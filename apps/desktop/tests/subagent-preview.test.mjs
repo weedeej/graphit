@@ -77,6 +77,29 @@ test('hover shows recent public activity without changing the clicked robot or i
   assert.equal(await text(log), history)
 })
 
+test('pausing and resuming commentary keeps the same recent records in the robot preview', async t => {
+  const { button, preview, send } = await storefront(t, [
+    entry(hero, 'search', 'Search files', { status: 'completed' }),
+    entry(hero, 'read', 'Read Hero.tsx', { status: 'completed' }),
+    entry(hero, 'headline', 'The headline wraps.'),
+    edit, command, entry(hero, 'message', 'Checking the layout.'),
+  ])
+  await button('Hero layout, In progress').hover()
+  const streaming = preview.getByRole('img', { name: 'Streaming' })
+  await streaming.waitFor()
+  const recent = 'Hero layout In progress 1m 24s Read Hero.tsx The headline wraps. ' +
+    'Edit hero.css 5s Run npm test 12s Checking the layout.'
+  assert.equal(await text(preview), recent)
+
+  await send({ ...hero, subagent: { ...hero.subagent, streaming: false } })
+  await streaming.waitFor({ state: 'hidden' })
+  assert.equal(await text(preview), recent)
+
+  await send(hero)
+  await streaming.waitFor()
+  assert.equal(await text(preview), recent)
+})
+
 test('returning from Fit graph reopens the same robot preview and Escape hides it until exit', async t => {
   const { page, button, panel, preview } = await storefront(t, [])
   const layout = button('Hero layout, In progress')

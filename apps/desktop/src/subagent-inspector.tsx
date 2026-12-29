@@ -43,7 +43,7 @@ export function SubagentInspector({ agents, selected, select, close }: Props) {
           {agents.map(agent => (
             <li key={agent.key}>
               <button type="button" className={'subagent ' + agent.state} aria-label={agent.name + ', ' + agent.label}
-                onClick={() => select(agent)}>
+                data-node-id={agent.nodeId} data-subagent-key={agent.key} onClick={() => select(agent)}>
                 <Bot aria-hidden="true" />
                 <span className="subagent-name">{agent.name}</span>
                 <AgentStatus agent={agent} />

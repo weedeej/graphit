@@ -93,6 +93,75 @@ test('parallel nodes and their tools keep independent clocks in Activity, cards 
   assert.deepEqual(await durations(combined.getByRole('log')), ['1m 45s', '13s', '1m 27s', '5s'])
 })
 
+test('a finished node shows its timed activity above its result until the canvas run ends', async t => {
+  const check = { nodeId: 'Check', status: 'running', startedAt: ago(103) }
+  const { page, inspector } = await open(t, {
+    run, progress: [{ nodeId: 'Draft', status: 'completed' }, check, {
+      nodeId: 'Review', status: 'completed', output: 'Review **passed**.', startedAt: ago(237), endedAt: ago(103),
+    }],
+    activity: [
+      { nodeId: 'Review', id: 'run:ada', kind: 'tool', text: 'Subagent Ada · completed', status: 'completed',
+        subagent: { id: 'ada', name: 'Ada', state: 'completed', lifecycle: true }, startedAt: ago(200), endedAt: ago(158) },
+      { nodeId: 'Review', id: 'run:notes', kind: 'commentary', text: 'Checking the draft.\n\n'.repeat(20) },
+      { nodeId: 'Review', id: 'run:test', kind: 'tool', text: 'Run tests', status: 'completed',
+        startedAt: ago(112), endedAt: ago(103) },
+      { nodeId: 'Check', id: 'run:check', kind: 'tool', text: 'Check links', status: 'running', startedAt: ago(12) },
+    ],
+  })
+  await button(page, 'Review').getByRole('heading').click()
+  await inspector.getByRole('heading', { name: 'Review', exact: true }).waitFor()
+  const status = inspector.getByRole('heading', { name: /^Completed/ })
+  const log = inspector.getByRole('log')
+  const result = inspector.getByRole('group', { name: 'Result' })
+  const title = inspector.getByRole('textbox', { name: 'Title' })
+  const instructions = inspector.getByRole('textbox', { name: 'Instructions' })
+  await page.clock.setFixedTime(now + 60_000)
+  assert.deepEqual(await durations(status), ['2m 14s'])
+  assert.deepEqual(await durations(log), ['42s', '9s'])
+  assert.doesNotMatch(await log.innerText(), /Check links/)
+  const latest = await log.getByText('Run tests').boundingBox()
+  const answer = await result.getByText('Review passed.').boundingBox()
+  assert.ok(latest.y >= (await status.boundingBox()).y && latest.y + latest.height <= answer.y)
+  assert.ok(answer.y + answer.height <= (await title.boundingBox()).y)
+  assert.ok(answer.y + answer.height <= page.viewportSize().height)
+  assert.equal(await title.inputValue(), 'Review')
+  assert.equal(await instructions.inputValue(), 'Review notes.')
+  assert.equal(await instructions.isEditable(), false)
+  const worker = log.getByText('Subagent Ada · completed')
+  await log.press('Home')
+  await t.waitFor(async () => assert.ok((await worker.boundingBox()).y >= (await log.boundingBox()).y))
+  const toggle = button(inspector, 'Toggle activity')
+  await toggle.click()
+  assert.ok(await log.isHidden())
+  await button(result, 'Plain text').click()
+  await result.getByText('Review **passed**.', { exact: true }).waitFor()
+  await toggle.click()
+  assert.ok(await log.isVisible())
+  assert.ok((await worker.boundingBox()).y >= (await log.boundingBox()).y)
+  const usage = button(inspector, 'Usage')
+  const dialog = page.getByRole('dialog', { name: 'Usage' })
+  // Open Usage in the same browser task as Escape, while the trigger still has focus.
+  await usage.evaluate(trigger => trigger.addEventListener('keydown', () => trigger.click(), { once: true }))
+  await usage.press('Escape')
+  assert.ok(await dialog.isHidden())
+  assert.ok(await status.isVisible())
+  await usage.click()
+  await dialog.getByRole('group', { name: 'Node total' }).waitFor()
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  assert.ok(await status.isVisible())
+
+  await page.evaluate(({ run, check }) => {
+    window.progress({ ...check, status: 'completed', endedAt: Date.now() })
+    window.finish({ ...run, status: 'completed', endedAt: Date.now() })
+  }, { run, check })
+  await inspector.getByRole('heading', { name: 'Output' }).waitFor()
+  assert.ok(await button(result, 'Formatted text').isVisible())
+  assert.ok(await title.isEditable())
+  assert.ok(await instructions.isEditable())
+  assert.ok((await instructions.boundingBox()).y < (await result.boundingBox()).y)
+})
+
 test('a retry keeps same-name workers and their previous attempts on separate clocks', async t => {
   const legacy = { nodeId: 'Review', attemptId: 'older', status: 'failed' }
   const previous = { nodeId: 'Review', attemptId: 'first', status: 'failed', startedAt: ago(380), endedAt: ago(300) }

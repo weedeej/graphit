@@ -1,5 +1,5 @@
 import { ArrowRight } from 'lucide-react'
-import { useCallback, useLayoutEffect, useMemo, useRef, type HTMLAttributes } from 'react'
+import { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, type HTMLAttributes, type Ref } from 'react'
 import { ActivityDuration, ObserveDuration } from './activity-duration'
 import { AgentReply } from './agent-reply'
 import { FailedCheckAction } from './result-actions'
@@ -11,9 +11,10 @@ type ActivityFeedProps = HTMLAttributes<HTMLDivElement> & {
   activity: readonly Omit<Activity, 'nodeId'>[]
   progress?: readonly Progress[]
   preservePositionOnResize?: boolean
+  syncPosition?: Ref<() => void>
 }
 
-export function ActivityFeed({ activity, progress, preservePositionOnResize, children, ...props }: ActivityFeedProps) {
+export function ActivityFeed({ activity, progress, preservePositionOnResize, syncPosition, children, ...props }: ActivityFeedProps) {
   const feed = useRef<HTMLDivElement>(null)
   const position = useRef({ top: 0, bottom: 0, height: 0 })
   const followLatest = useCallback(() => {
@@ -33,6 +34,7 @@ export function ActivityFeed({ activity, progress, preservePositionOnResize, chi
     if (element.scrollTop !== target) element.scrollTop = target
     position.current = { top: target, bottom, height }
   }, [preservePositionOnResize])
+  useImperativeHandle(syncPosition, () => followLatest, [followLatest])
   useLayoutEffect(followLatest, [activity, progress, followLatest])
   // A prompt can resize the viewport. A wider clock can wrap a row inside it.
   const observe = useMemo(() => {

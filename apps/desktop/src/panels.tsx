@@ -236,12 +236,14 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
     </>
   )
   const live = !node.additionOf && (!!questions || event?.status === 'running')
+  const completed = doc.busy && !node.additionOf && !review && event?.status === 'completed'
+  const Icon = isStart ? name.toLowerCase() === 'start node' ? Play : NotepadText : PanelTop
   const instructions = (
     <>
       {!live && !node.additionOf && (
         <>
           <label>Title
-            <input autoFocus={!node.title && !node.instruction} placeholder="Untitled node" {...title.field} />
+            <input autoFocus={!completed && !node.title && !node.instruction} placeholder="Untitled node" {...title.field} />
           </label>
           {title.list}
         </>
@@ -275,7 +277,6 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       followUp={{ projectId: doc.projectId, source: origin }} />
   ))
   if (live) {
-    const Icon = isStart ? name.toLowerCase() === 'start node' ? Play : NotepadText : PanelTop
     const status = questions ? waitingLabel : 'Running'
     return (
       <aside className="node-inspector live" aria-label="Node">
@@ -314,13 +315,8 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       </aside>
     )
   }
-  return (
-    <aside className="node-inspector" aria-label="Node">
-      <div className="inspector-head">
-        <h2 tabIndex={-1} className={node.additionOf ? 'output' : undefined}>{node.additionOf ? node.title : 'Node'}</h2>
-        {tools}
-        <Close onClick={close} />
-      </div>
+  const fields = (
+    <>
       {node.additionOf ? instructions : (
         <div className="node-fields" ref={guideInstructions?.ref}
           role={guideInstructions && 'group'} aria-label={guideInstructions && 'Title and instructions'}
@@ -334,14 +330,38 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
         </div>
       )}
       {!node.additionOf && details}
-      {event && (
-        <section aria-live="polite" ref={revealOutput && event.status === 'completed' ? showOutput : undefined}>
-          <h3>
-            <Status event={event} waiting={!!questions} decorative={event.status === 'stopped'} />
-            {questions ? waitingLabel : event.status === 'failed' ? 'Error'
-              : event.status === 'running' ? 'Running' : event.status === 'stopped' ? 'Stopped' : 'Output'}
-            <ActivityDuration timing={event} active={running} />
+    </>
+  )
+  return (
+    <aside className={completed ? 'node-inspector completed' : 'node-inspector'} aria-label="Node">
+      <div className="inspector-head">
+        {completed && <span className="inspector-icon" aria-hidden="true"><Icon /></span>}
+        <h2 tabIndex={-1} className={node.additionOf ? 'output' : undefined}>
+          {completed ? name : node.additionOf ? node.title : 'Node'}
+        </h2>
+        {!completed && tools}
+        <Close onClick={close} />
+      </div>
+      {completed ? (
+        <>
+          <h3 className="activity-run">
+            <Status event={event} decorative />
+            {runLabels.completed}
+            <ActivityDuration timing={event} active={false} />
           </h3>
+          {activity.length > 0 && <NodeActivity activity={activity} preservePosition>{entries}</NodeActivity>}
+        </>
+      ) : fields}
+      {event && (!completed || event.output || event.composer?.error) && (
+        <section aria-live="polite" ref={revealOutput && event.status === 'completed' ? showOutput : undefined}>
+          {!completed && (
+            <h3>
+              <Status event={event} waiting={!!questions} decorative={event.status === 'stopped'} />
+              {questions ? waitingLabel : event.status === 'failed' ? 'Error'
+                : event.status === 'running' ? 'Running' : event.status === 'stopped' ? 'Stopped' : 'Output'}
+              <ActivityDuration timing={event} active={running} />
+            </h3>
+          )}
           {event.status !== 'running' && event.composer?.error && (
             <div className="output composer-error" role="alert">{event.composer.error}{'\n'}{event.composer.text}</div>
           )}
@@ -356,7 +376,12 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
           ))}
         </section>
       )}
-      {activity.length > 0 && (
+      {completed ? (
+        <>
+          <div className="inspector-head inspector-tools">{tools}</div>
+          {fields}
+        </>
+      ) : activity.length > 0 && (
         <section role="log">
           <h3>Activity</h3>
           {entries}

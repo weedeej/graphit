@@ -23,7 +23,10 @@ export function InspectorPopover({ label, description, icon, className, disabled
       <button type="button" className="inspector-popover-button" aria-label={label}
         title={description ? label + '\n' + description : label} aria-description={description}
         popoverTarget={id} aria-haspopup="dialog" aria-expanded={open} disabled={disabled}
-        onKeyDown={event => { if (open) event.stopPropagation() }}>
+        onKeyDown={event => {
+          // Escape can arrive on the trigger before the native toggle event moves focus.
+          if (open || (event.key === 'Escape' && panel.current?.matches(':popover-open'))) event.stopPropagation()
+        }}>
         {icon}
       </button>
       <div id={id} ref={panel} className={'dropdown ' + className}

@@ -6,21 +6,33 @@ import type { Progress } from './shared'
 import type { SubagentActivity } from './subagent-activity'
 import { SubagentPreview } from './subagent-preview'
 
-type Source = { target: HTMLElement; id: string } & (
+type Source = { target: HTMLElement; id: string; centered?: boolean } & (
   | { kind: 'output'; tracking: boolean }
-  | { kind: 'robot'; key: string; keyboard: boolean }
+  | { kind: 'robot'; key: string; list: HTMLElement | null }
 )
 type Point = { x: number; y: number }
 const outputMargin = 14
 
+function previewBounds(canvas: HTMLElement, source: Source) {
+  const rect = canvas.getBoundingClientRect()
+  // List previews share the canvas origin but can extend over the inspector.
+  if (source.kind === 'robot' && source.list) rect.width = canvas.parentElement!.getBoundingClientRect().right - rect.left
+  return rect
+}
+
 function position(rect: DOMRect, popup: HTMLElement, source: Source, { x, y }: Point) {
   const width = popup.offsetWidth, height = popup.offsetHeight
   const margin = source.kind === 'robot' ? 9 : outputMargin
-  const left = x - rect.left + (source.kind === 'robot' || rect.width < 661 ? -width / 2 : 12)
+  let left = x - rect.left + (source.kind === 'robot' || rect.width < 661 ? -width / 2 : 12)
   let top = y - rect.top - height - 10
   if (source.kind === 'robot') {
     // Choose a side from the robot's center so moving within the tile won't flip the tip.
     const robot = source.target.getBoundingClientRect()
+    if (source.list) {
+      const middle = robot.left + robot.width / 2
+      if (rect.right - middle >= width + 24) left = x - rect.left + 18
+      else if (middle - rect.left >= width + 24) left = x - rect.left - width - 18
+    }
     const center = robot.top + robot.height / 2 - rect.top
     const above = center > height + 28 || (rect.height - center < height + 28 && center > rect.height / 2)
     top = y - rect.top + (above ? -height - 18 : 18)
@@ -33,8 +45,26 @@ function strip(card: HTMLElement) {
   return card.parentElement?.querySelector('.subagent-row')?.getBoundingClientRect()
 }
 
+function trigger(source: Source) {
+  // The focusable node wraps both the card and its separate robot controls.
+  return source.kind === 'output' && source.centered ? source.target.parentElement! : source.target
+}
+
 function inside(rect: DOMRect, { x, y }: Point) {
   return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom
+}
+
+function center(source: Source, canvas: DOMRect) {
+  const box = source.target.getBoundingClientRect()
+  if (source.kind === 'robot') {
+    const point = { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+    return inside(canvas, point) ? point : undefined
+  }
+  // A panned card can still receive a tap or focus with its center offscreen.
+  const left = Math.max(box.left, canvas.left), right = Math.min(box.right, canvas.right)
+  const top = Math.max(box.top, canvas.top)
+  const bottom = Math.min(strip(source.target)?.top ?? box.bottom, canvas.bottom)
+  if (left < right && top < bottom) return { x: (left + right) / 2, y: (top + bottom) / 2 }
 }
 
 function coversPath(card: HTMLElement, b: DOMRect) {
@@ -92,19 +122,20 @@ export function CanvasPreview({ frame, events, subagents }: Props) {
     if (!source) return
     const canvas = frame.current, panel = popup.current
     const { target } = source
-    if (!canvas || !panel || !canvas.contains(target)) {
+    if (!canvas || !panel || !canvas.parentElement?.contains(target)) {
       setSource(undefined)
       return
     }
-    target.setAttribute('aria-describedby', id)
-    const keyboard = source.kind === 'robot' && source.keyboard
+    const control = trigger(source)
+    const description = control.getAttribute('aria-describedby')
+    control.setAttribute('aria-describedby', description ? description + ' ' + id : id)
     const refresh = () => {
       if (!target.isConnected || !target.getClientRects().length) return setSource(undefined)
-      const rect = canvas.getBoundingClientRect()
-      if (keyboard) {
-        const box = target.getBoundingClientRect()
-        point.current = { x: box.left + box.width / 2, y: box.top + box.height / 2 }
-        if (!inside(rect, point.current)) return setSource(undefined)
+      const rect = previewBounds(canvas, source)
+      if (source.centered) {
+        const at = center(source, rect)
+        if (!at) return setSource(undefined)
+        point.current = at
       }
       position(rect, panel, source, point.current)
     }
@@ -113,8 +144,13 @@ export function CanvasPreview({ frame, events, subagents }: Props) {
     observer.observe(canvas)
     observer.observe(panel)
     observer.observe(target)
-    // New siblings, card growth and viewport transforms can move a focused robot without resizing it.
-    const movement = keyboard ? new MutationObserver(refresh) : undefined
+    const list = source.kind === 'robot' ? source.list : null
+    // Focusing an offscreen row can queue a scroll before its preview opens.
+    const scrollTop = list?.scrollTop
+    const hide = () => { if (list?.scrollTop !== scrollTop) setSource(undefined) }
+    list?.addEventListener('scroll', hide)
+    // Siblings and viewport transforms can move a focused control without resizing it.
+    const movement = source.centered && !list ? new MutationObserver(refresh) : undefined
     if (movement) {
       for (let parent = target.parentElement; parent && parent !== canvas; parent = parent.parentElement) {
         if (parent.matches('.react-flow__node')) observer.observe(parent)
@@ -122,32 +158,48 @@ export function CanvasPreview({ frame, events, subagents }: Props) {
       }
     }
     return () => {
+      list?.removeEventListener('scroll', hide)
       observer.disconnect()
       movement?.disconnect()
-      target.removeAttribute('aria-describedby')
+      if (description) control.setAttribute('aria-describedby', description)
+      else control.removeAttribute('aria-describedby')
     }
   }, [source, event, !!agent, frame, id])
 
   useEffect(() => {
     const canvas = frame.current!
+    const editor = canvas.parentElement!
     let hiddenOn: HTMLElement | undefined
+    let touched: HTMLElement | undefined
     let pressed = false
 
     function showRobot(target: HTMLElement, at?: Point) {
       const { source } = current()
       if (at) point.current = at
-      if (at && source?.kind === 'robot' && !source.keyboard && source.target === target && popup.current) {
-        position(canvas.getBoundingClientRect(), popup.current, source, at)
+      if (at && source?.kind === 'robot' && !source.centered && source.target === target && popup.current) {
+        position(previewBounds(canvas, source), popup.current, source, at)
         return
       }
-      const id = target.closest<HTMLElement>('.react-flow__node')?.dataset.id
+      const id = target.dataset.nodeId ?? target.closest<HTMLElement>('.react-flow__node')?.dataset.id
       const key = target.dataset.subagentKey
-      if (id && key) flushSync(() => setSource({ kind: 'robot', target, id, key, keyboard: !at }))
+      const list = target.closest<HTMLElement>('.subagent-list')
+      if (id && key) flushSync(() => setSource({ kind: 'robot', target, id, key, centered: !at, list }))
+    }
+
+    function centerOutput(target: HTMLElement, toggle = false) {
+      const id = target.parentElement?.dataset.id
+      if (!id || !nodeResultPreviewText(current().events.get(id))) return false
+      hiddenOn = undefined
+      if (!toggle || target !== touched) {
+        flushSync(() => setSource({ kind: 'output', target, id, centered: true, tracking: false }))
+      }
+      return true
     }
 
     function move(e: PointerEvent) {
       if (e.pointerType === 'touch' || pressed || e.buttons || !(e.target instanceof Element)) return
-      if (!canvas.contains(e.target)) {
+      const robots = e.target.closest('.subagent-row, .subagent-list')
+      if (!editor.contains(e.target) || (!robots && !canvas.contains(e.target))) {
         leave(e)
         return
       }
@@ -158,8 +210,8 @@ export function CanvasPreview({ frame, events, subagents }: Props) {
       if (panel && e.type === 'pointerover' && selecting(panel)) return
       const at = { x: e.clientX, y: e.clientY }
       // The whole strip takes precedence, including branches, gaps and overflow.
-      if (e.target.closest('.subagent-row')) {
-        const robot = e.target.closest<HTMLElement>('.subagent-robot')
+      if (robots) {
+        const robot = e.target.closest<HTMLElement>('[data-subagent-key]')
         if (robot !== hiddenOn) hiddenOn = undefined
         if (robot && robot !== hiddenOn) showRobot(robot, at)
         else if (source) setSource(undefined)
@@ -203,14 +255,19 @@ export function CanvasPreview({ frame, events, subagents }: Props) {
     }
     function focus(e: FocusEvent) {
       const target = e.target
-      if (pressed || !(target instanceof HTMLElement) || !target.matches('.subagent-robot:focus-visible')
-        || current().source?.target === target) return
-      hiddenOn = undefined
-      showRobot(target)
+      if (pressed || !(target instanceof HTMLElement) || !target.matches(':focus-visible')) return
+      if (target.matches('[data-subagent-key]') && current().source?.target !== target) {
+        hiddenOn = undefined
+        showRobot(target)
+      } else if (target.matches('.react-flow__node')) {
+        const card = target.querySelector<HTMLElement>(':scope > .task.completed')
+        if (card) centerOutput(card)
+      }
     }
     function blur(e: FocusEvent) {
       const { source } = current()
-      if (source?.kind === 'robot' && source.keyboard && e.target === source.target) setSource(undefined)
+      if (source?.centered && e.target === trigger(source)
+        && !(e.relatedTarget instanceof Node && popup.current?.contains(e.relatedTarget))) setSource(undefined)
     }
     function leave(e: PointerEvent) {
       hiddenOn = undefined
@@ -225,6 +282,9 @@ export function CanvasPreview({ frame, events, subagents }: Props) {
       setSource(undefined)
     }
     function down(e: PointerEvent) {
+      // Touch clicks arrive after pointerdown dismisses a preview. Remember
+      // the previous card so a second tap closes it, and a drag never opens it.
+      touched = e.pointerType === 'touch' ? current().source?.target : undefined
       if (e.target instanceof Element && popup.current?.contains(e.target)) {
         pressed = true
         // Keep Chromium's native selection inside the excerpt even during a
@@ -246,17 +306,24 @@ export function CanvasPreview({ frame, events, subagents }: Props) {
       dismiss()
     }
     function activate(e: MouseEvent) {
-      if (e.detail === 0 && popup.current && e.target instanceof Element && e.target.closest('.react-flow__node')) dismiss()
+      if (!(e.target instanceof Element)) return
+      if (e.detail === 0 && popup.current && e.target.closest('.react-flow__node, .subagent-list')) dismiss()
+      if (!(e instanceof PointerEvent) || e.pointerType !== 'touch'
+        || e.target.closest('.react-flow__handle, .task-activity, .task-questions, button, a')) return
+      const card = e.target.closest<HTMLElement>('.task.completed')
+      if (card && centerOutput(card, true)) e.stopPropagation()
     }
     const controller = new AbortController()
     const { signal } = controller
+    // Scrolling the inspector fires pointerover under a stationary pointer.
+    // Only actual pointer movement should start a new list preview.
     canvas.addEventListener('pointerover', move, { capture: true, signal })
-    canvas.addEventListener('pointerleave', leaveRobot, { capture: true, signal })
-    canvas.addEventListener('focusin', focus, { signal })
-    canvas.addEventListener('focusout', blur, { signal })
+    editor.addEventListener('pointerleave', leaveRobot, { capture: true, signal })
+    editor.addEventListener('focusin', focus, { signal })
+    editor.addEventListener('focusout', blur, { signal })
     document.addEventListener('pointermove', move, { capture: true, signal })
     canvas.addEventListener('pointerleave', leave, { signal })
-    canvas.addEventListener('click', activate, { capture: true, signal })
+    editor.addEventListener('click', activate, { capture: true, signal })
     document.addEventListener('pointerdown', down, { capture: true, signal })
     document.addEventListener('pointerup', up, { capture: true, signal })
     document.addEventListener('pointercancel', up, { capture: true, signal })

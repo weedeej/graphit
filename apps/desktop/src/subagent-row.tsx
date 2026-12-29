@@ -66,8 +66,7 @@ export function SubagentRow({
           aria-controls={selectedKey === agent.key ? 'subagent-inspector' : undefined}
           aria-pressed={selectedKey === agent.key} onClick={() => onSelect(agent)}>
           <Bot aria-hidden="true" />
-          {agent.streaming && !expanded && selectedKey !== agent.key ? <SubagentWaveform />
-            : <Status state={agent.state} streaming={agent.streaming} decorative={!agent.streaming} />}
+          <Status state={agent.state} streaming={agent.streaming} decorative={!agent.streaming} />
         </button>
       ))}
       {!!hidden.length && (

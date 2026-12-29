@@ -31,6 +31,113 @@ async function checkout(t, result = output) {
   return { page, button, card: button('Review'), row, preview }
 }
 
+test('keyboard focus previews saved output without taking over the node or its controls', async t => {
+  const { page, button, card, row, preview } = await checkout(t, lastLine)
+  const inspector = page.getByRole('complementary', { name: 'Node' })
+  const log = card.getByRole('region', { name: 'Review activity' })
+  await log.focus()
+  await page.keyboard.press('Shift+Tab')
+  assert.ok(await preview.getByText(lastLine, { exact: true }).isVisible())
+  assert.equal(await inspector.isVisible(), false)
+  await page.keyboard.press('Escape')
+  assert.equal(await preview.isVisible(), false)
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Shift+Tab')
+  assert.ok(await preview.isVisible())
+  await page.keyboard.press('Tab')
+  assert.ok(await log.evaluate(element => element === document.activeElement))
+  assert.equal(await preview.isVisible(), false)
+  await page.keyboard.press('Tab')
+  assert.ok(await row.getByRole('button').first().evaluate(element => element === document.activeElement))
+  assert.ok(await page.getByRole('tooltip').getByText('Cart', { exact: true }).isVisible())
+  assert.equal(await preview.isVisible(), false)
+  await button('Draft').focus()
+  assert.equal(await preview.isVisible(), false)
+  await card.focus()
+  assert.ok(await preview.isVisible())
+  await page.keyboard.press('Enter')
+  await inspector.waitFor()
+  assert.equal(await preview.isVisible(), false)
+})
+
+test('Space opens the focused completed node unless it was held to pan the canvas', async t => {
+  const { page, card } = await checkout(t, lastLine)
+  const inspector = page.getByRole('complementary', { name: 'Node' })
+  const canvas = await page.getByRole('application').boundingBox()
+  const original = await card.boundingBox()
+  await card.getByRole('region', { name: 'Review activity' }).focus()
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.down('Space')
+  await page.mouse.move(canvas.x + 20, original.y)
+  await page.mouse.down()
+  await page.mouse.move(canvas.x + 70, original.y, { steps: 5 })
+  await page.mouse.up()
+  await page.keyboard.up('Space')
+  assert.ok((await card.boundingBox()).x > original.x)
+  assert.equal(await inspector.isVisible(), false)
+  await card.getByRole('region', { name: 'Review activity' }).focus()
+  await page.keyboard.press('Shift+Tab')
+  await page.keyboard.press('Space')
+  await t.waitFor(async () => assert.ok(await inspector.isVisible()))
+})
+
+async function touchInput(page) {
+  const touch = await page.context().newCDPSession(page)
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true })
+  return async (target, xFraction = 0.5) => {
+    const box = await target.boundingBox()
+    const point = { x: box.x + box.width * xFraction, y: box.y + box.height / 2 }
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  }
+}
+
+test('touch and keyboard focus reach a visible heading when the card center is offscreen', async t => {
+  const { page, card, preview } = await checkout(t, lastLine)
+  const canvas = await page.getByRole('application').boundingBox()
+  const original = await card.boundingBox()
+  const right = canvas.x + canvas.width
+  const dx = right - original.width / 3 - original.x
+  await page.keyboard.down('Space')
+  await page.mouse.move(canvas.x + 20, original.y)
+  await page.mouse.down()
+  await page.mouse.move(canvas.x + 20 + dx, original.y, { steps: 5 })
+  await page.mouse.up()
+  await page.keyboard.up('Space')
+  const box = await card.boundingBox()
+  assert.ok(box.x < right && box.x + box.width / 2 > right)
+  const tap = await touchInput(page)
+  await tap(card.getByRole('heading', { name: 'Review' }), 0.1)
+  await t.waitFor(async () => assert.ok(await preview.getByText(lastLine, { exact: true }).isVisible()))
+  await page.keyboard.press('Escape')
+  assert.equal(await preview.isVisible(), false)
+  await card.getByRole('region', { name: 'Review activity' }).focus()
+  await page.keyboard.press('Shift+Tab')
+  assert.ok(await preview.getByText(lastLine, { exact: true }).isVisible())
+})
+
+test('tapping a completed card toggles its output without changing the selected robot', async t => {
+  const { page, card, row, preview } = await checkout(t, lastLine)
+  const tap = await touchInput(page)
+  await tap(row.getByRole('button', { name: 'Cart, Completed' }))
+  const detail = page.getByRole('complementary', { name: 'Cart' })
+  await detail.waitFor()
+  // Recenter after opening the inspector so the preview leaves the heading exposed.
+  await page.getByRole('button', { name: 'Fit graph' }).click()
+  const title = card.getByRole('heading', { name: 'Review' })
+  await tap(title)
+  await t.waitFor(async () => assert.ok(await preview.getByText(lastLine, { exact: true }).isVisible()))
+  assert.ok(await detail.isVisible())
+  await tap(title)
+  await preview.waitFor({ state: 'hidden' })
+  assert.ok(await detail.isVisible())
+  await tap(title)
+  await preview.waitFor()
+  await tap(row.getByRole('button', { name: 'Tax, Completed' }))
+  await page.getByRole('complementary', { name: 'Tax' }).waitFor()
+  assert.equal(await preview.isVisible(), false)
+})
+
 test('the completed result follows both axes, freezes across the gap and stays scrollable and copyable', async t => {
   const { page, card, preview } = await checkout(t)
   await page.clock.install()

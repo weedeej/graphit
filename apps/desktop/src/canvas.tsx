@@ -52,11 +52,13 @@ function taskTitle(step: Step, start: boolean) {
 }
 
 // Dragging a card changes its position without changing the log.
-const TaskActivity = memo(function TaskActivity({ activity, live, waiting, title }: {
+const TaskActivity = memo(function TaskActivity({ activity, live, waiting, title, syncPosition }: {
   activity: readonly Activity[]; live: boolean; waiting: boolean; title: string
+  syncPosition: Ref<() => void>
 }) {
   return (
-    <ActivityFeed activity={activity} preservePositionOnResize className="task-activity nowheel nodrag nopan nokey"
+    <ActivityFeed activity={activity} preservePositionOnResize syncPosition={syncPosition}
+      className="task-activity nowheel nodrag nopan nokey"
       role="region" aria-label={title + ' activity'} tabIndex={0}
       onClick={event => event.stopPropagation()}
       onKeyDown={event => {
@@ -94,22 +96,28 @@ function Task({ data, isConnectable }: NodeProps<TaskNode>) {
   const compact = maxHeight && (maxHeight <= stackSpacing ||
     (detail === 'full' && needsRoom && maxHeight < rowSpacing - cardGap))
   const style = { minHeight: height, maxHeight, '--task-height': height + 'px' }
-  // Measure without the inside strip whenever the natural card can resize.
-  // Apply the inset before paint, so React Flow always sees the original box.
+  // Both row styles can change line wrapping. Measure the normal card first
+  // and restore its bounds before React Flow sees the compact activity.
+  const placement = subagentRow ? (insideRow ? 'inside' : 'outside') : undefined
+  const syncPosition = useRef<() => void>(null)
   useLayoutEffect(() => {
     const element = card.current!
-    if (!insideRow && !element.hasAttribute('data-subagents')) return
+    if (!placement && !element.hasAttribute('data-subagents')) return
     // A temporarily larger viewport clamps scrollTop even if the observer
     // never sees that size. Keep the reader and any focused answer in place.
     const scrollers = Array.from(element.querySelectorAll<HTMLElement>('.task-activity, .task-questions'),
       box => ({ box, top: box.scrollTop }))
     delete element.dataset.subagents
     element.style.height = ''
-    if (!insideRow) return
-    element.style.height = element.offsetHeight + 'px'
-    element.dataset.subagents = ''
+    if (placement) {
+      element.style.height = getComputedStyle(element).height
+      element.dataset.subagents = placement
+    }
     for (const { box, top } of scrollers) box.scrollTop = top
-  }, [insideRow, detail, maxHeight, title, step.instruction, state, activity, event?.output, !!questions])
+    // Wrapping can change the scroll range without resizing the viewport.
+    // Record the final position before another batch of activity arrives.
+    syncPosition.current?.()
+  }, [placement, detail, maxHeight, title, step.instruction, state, activity, event?.output, !!questions])
   return <>
     <article
       ref={card}
@@ -132,7 +140,8 @@ function Task({ data, isConnectable }: NodeProps<TaskNode>) {
       </div>
       {step.instruction && <p>{step.instruction}</p>}
       {!!activity?.length && (
-        <TaskActivity key={activity[0].id} activity={activity} title={title} live={event?.status === 'running'} waiting={waiting} />
+        <TaskActivity key={activity[0].id} activity={activity} title={title} live={event?.status === 'running'}
+          waiting={waiting} syncPosition={syncPosition} />
       )}
       <NodeResultPreview projectId={projectId} event={event} />
       {questions && (
@@ -210,14 +219,14 @@ type Props = {
   fitRequest?: number
 }
 
-function ZoomControls({ onAdjust, onFit, onActualSize }: { onAdjust: () => void; onFit: () => void; onActualSize?: () => void }) {
-  const { zoomIn, zoomOut, zoomTo } = useReactFlow()
+function ZoomControls({ onAdjust, onFit, onActualSize }: { onAdjust: () => void; onFit: () => void; onActualSize: () => void }) {
+  const { zoomIn, zoomOut } = useReactFlow()
   const { zoom } = useViewport()
   return (
-    <div className="zoom" onClickCapture={onAdjust}>
-      <button title="Zoom out" aria-label="Zoom out" onClick={() => zoomOut()}><Minus /></button>
-      <button title="Actual size" className="percentage" onClick={onActualSize ?? (() => zoomTo(1))}>{Math.round(zoom * 100)}%</button>
-      <button title="Zoom in" aria-label="Zoom in" onClick={() => zoomIn()}><Plus /></button>
+    <div className="zoom">
+      <button title="Zoom out" aria-label="Zoom out" onClickCapture={onAdjust} onClick={() => zoomOut()}><Minus /></button>
+      <button title="Actual size" className="percentage" onClick={onActualSize}>{Math.round(zoom * 100)}%</button>
+      <button title="Zoom in" aria-label="Zoom in" onClickCapture={onAdjust} onClick={() => zoomIn()}><Plus /></button>
       <i />
       <button title="Fit graph" aria-label="Fit graph" onClick={onFit}><Maximize /></button>
     </div>
@@ -229,9 +238,10 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
   waiting, questions, unread, dismissAddition, locked, selection, select, edit, modelControl, undo, redo, remove, warn,
   initialViewport, onViewportChange, fitRequest, guideAddNode, guideNode }: Props) {
   const frame = useRef<HTMLDivElement>(null)
+  const spaceTarget = useRef<HTMLElement | null>(null)
   const panelWidth = useStore(state => state.width)
   const panelHeight = useStore(state => state.height)
-  const manual = useRef(!!initialViewport)
+  const viewMode = useRef<'fit' | 'actual' | 'manual'>(initialViewport ? 'manual' : 'fit')
   const [fitCount, setFitCount] = useState(0)
   const [mapPlacement, setMapPlacement] = useState<MapPlacement>()
   const previousView = useRef<Viewport | null>(null)
@@ -384,8 +394,17 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
   }, [marquee, select])
 
   function adjust() {
-    manual.current = true
+    viewMode.current = 'manual'
     previousView.current = null
+  }
+
+  function actualSize() {
+    const centered = !inspectedId && viewMode.current !== 'manual'
+    adjust()
+    if (selectedSlot) return revealCard({ actualSize: true })
+    if (revealSelected) return revealSelected()
+    if (centered) viewMode.current = 'actual'
+    void flow.zoomTo(1)
   }
 
   // React Flow measures the canvas again when a panel opens or the window resizes.
@@ -413,20 +432,34 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
     const revealed = hiddenAtFit.current.size && groups.viewportNodes.some(node => hiddenAtFit.current.has(node.id))
     // A lifecycle row can arrive after Fit, just before the card's new
     // measurement. Only refit as the row first crosses into the controls.
-    const auto = !inspectedId && !manual.current && !marquee
-    const clippedRow = auto && !drag && !selection && last && outsideRows.size && groups.viewportNodes.some(node => {
-      if (!outsideRows.has(node.id)) return false
-      const previous = last.outsideRows.has(node.id) ? last.cardHeights.get(node.id) ?? height : undefined
-      if (previous && previous >= (node.measured?.height ?? height)) return false
-      const { x, y, zoom } = flow.getViewport()
-      const nearMap = mapCorner === 'bottom-right' && x + (node.position.x + width) * zoom > panelWidth - map.width - map.margin
-      const limit = panelHeight - (nearMap ? Math.max(clearance, map.height + map.margin) : clearance)
-      const top = y + node.position.y * zoom
-      return top + visibleHeight(node) * zoom > limit && (!previous || top + (previous + subagentExtension) * zoom <= limit)
-    })
-    if (refit || ((resized || revealed) && auto) || clippedRow) {
+    const centered = !inspectedId && viewMode.current !== 'manual' && !marquee
+    let lift = 0
+    if (centered && !drag && !selection && last && outsideRows.size) {
+      const view = flow.getViewport()
+      const { x, y, zoom } = view
+      for (const node of groups.viewportNodes) {
+        if (!outsideRows.has(node.id)) continue
+        const previous = last.outsideRows.has(node.id) ? last.cardHeights.get(node.id) ?? height : undefined
+        if (previous && previous >= (node.measured?.height ?? height)) continue
+        const nearMap = mapCorner === 'bottom-right' && x + (node.position.x + width) * zoom > panelWidth - map.width - map.margin
+        const limit = panelHeight - (nearMap ? Math.max(clearance, map.height + map.margin) : clearance)
+        const top = y + node.position.y * zoom
+        if (!previous || top + (previous + subagentExtension) * zoom <= limit) {
+          lift = Math.max(lift, top + visibleHeight(node) * zoom - limit)
+        }
+      }
+      // Actual size keeps the chosen zoom and horizontal center. Only move
+      // enough to clear the controls if the upper cards have room to spare.
+      if (lift && !refit && viewMode.current === 'actual') {
+        const inset = mapCorner === 'bottom-right' ? cardGap : map.height + map.margin
+        if (groups.viewportNodes.every(node => y + node.position.y * zoom - lift >= inset)) {
+          void flow.setViewport({ ...view, y: y - lift })
+        }
+      }
+    }
+    if (refit || (centered && viewMode.current === 'fit' && (resized || revealed || lift))) {
       hiddenAtFit.current = new Set(nodes.filter(n => groups.visibleId(n.id) !== n.id).map(n => n.id))
-      manual.current = false
+      viewMode.current = 'fit'
       previousView.current = null
       onViewportChange?.(undefined)
       const visible = groups.fitNodes(id => cardHeights.has(id) ? fullHeights.current.get(id) : undefined)
@@ -542,17 +575,28 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
     <div className="canvas" data-side-map={sideMap && fullDetail || undefined} ref={frame} onKeyDown={event => {
       // React Flow's keyboard selection alone does not open the inspector.
       if (!(event.target instanceof HTMLElement) || !event.target.matches('.react-flow__node:has(> .task)')) return
+      // A held Space is also the pan gesture. Activate completed results on
+      // release only when no pointer gesture or focus change intervened.
+      if (event.key === ' ' && !event.repeat && event.target.matches(':has(> .task.completed > .node-result-preview)')) {
+        spaceTarget.current = event.target
+      }
       if ((event.key === 'Enter' && !event.target.matches(':has(.task.addition)')) ||
         (event.key === ' ' && event.target.matches(':has(.task.pending, .task.rejected, .task.waiting)'))) {
         event.preventDefault()
         event.target.click()
       }
-    }}>
+    }} onPointerDownCapture={() => { spaceTarget.current = null }} onBlur={() => { spaceTarget.current = null }}
+      onKeyUp={event => {
+        if (event.key !== ' ') return
+        const target = spaceTarget.current
+        spaceTarget.current = null
+        if (target && event.target === target) target.click()
+      }}>
       <ReactFlow<TaskNode | CanvasGroupNode, Wire>
         nodes={flowNodes} edges={groups.edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
         defaultViewport={initialViewport} minZoom={minZoom} maxZoom={2.5}
         onMoveEnd={(_, viewport) => {
-          if (manual.current && !previousView.current) onViewportChange?.(viewport)
+          if (viewMode.current !== 'fit' && !previousView.current) onViewportChange?.(viewport)
         }}
         nodesConnectable={!locked} nodesDraggable={!locked}
         onMoveStart={(event) => { if (event) adjust() }}
@@ -598,8 +642,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
         <CanvasMiniMap onAdjust={adjust} placement={fullDetail && sideMap || mapPlacement} />
       </ReactFlow>
       <CanvasPreview events={events} subagents={subagents} frame={frame} />
-      <ZoomControls onAdjust={adjust} onActualSize={selectedSlot ? () => revealCard({ actualSize: true }) : revealSelected}
-        onFit={() => setFitCount(n => n + 1)} />
+      <ZoomControls onAdjust={adjust} onActualSize={actualSize} onFit={() => setFitCount(n => n + 1)} />
       <div className="toolbar">
         <button title="Undo (Ctrl+Z)" aria-label="Undo" onClick={undo} disabled={!undo}><Undo2 /></button>
         <button title="Redo (Ctrl+Shift+Z)" aria-label="Redo" onClick={redo} disabled={!redo}><Redo2 /></button>

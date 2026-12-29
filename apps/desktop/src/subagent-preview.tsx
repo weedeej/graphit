@@ -14,9 +14,9 @@ type Props = {
 }
 
 export function SubagentPreview({ ref, id, agent }: Props) {
-  // The live note follows the four most recent records in the compact view.
-  const liveNote = agent.streaming && agent.activity.at(-1)?.kind === 'commentary'
-  const recent = agent.activity.slice(liveNote ? -5 : -4)
+  // Keep the current note alongside the four recent records between bursts of text.
+  const currentNote = agent.state === 'running' && agent.activity.at(-1)?.kind === 'commentary'
+  const recent = agent.activity.slice(currentNote ? -5 : -4)
   return (
     <div ref={ref} id={id} role="tooltip" data-streaming={agent.streaming || undefined}
       className={'canvas-preview subagent-preview subagent ' + agent.state}>

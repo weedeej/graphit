@@ -110,66 +110,96 @@
 }
 .task-questions .reveal-question:focus-visible { outline-color: var(--amber); outline-offset: -2px; }
 
+/* Align consecutive tool rows and leave room for the running dot's halo
+   inside the scroller without moving the text or duration columns. */
+.task[data-subagents] .task-activity {
+  margin-left: -3px;
+  padding-left: 3px;
+}
+.task[data-subagents] .tool-entry + .tool-entry { --activity-gap: 7px; }
+.task[data-subagents] .tool-entry[data-status] {
+  grid-template-columns: 7px minmax(0, 1fr);
+  column-gap: 9px;
+  padding-left: 0;
+  letter-spacing: -.02em;
+}
+.task[data-subagents] .tool-dot {
+  width: 7px;
+  height: 7px;
+  margin-top: calc(.5lh - 3.5px);
+}
+.task[data-subagents=outside] .tool-entry[data-status] {
+  font-size: 13px;
+  line-height: 19px;
+}
+:where(.task[data-subagents=outside]) { --feed-gap: 10px; }
+
 /* The inside row is a sibling of the card. Keep the card's measured size and
    leave its bottom strip to the buttons, even at the larger title zooms. */
-.task[data-subagents][data-detail]:has(+ .subagent-row.inside) {
+.task[data-subagents=inside][data-detail] {
   container: subagent-card / size;
+  --card-inset: 15px;
   --icon-size: 28px;
   --title-lines: 1;
   --feed-gap: 4px;
   padding-block: 9px calc(54px + 3px);
 }
-.task[data-subagents].start[data-detail]:has(+ .subagent-row.inside) { padding-block: 11px calc(54px + 1px); }
-.task[data-subagents][data-detail]:has(> .task-activity + .task-questions) { padding-block: 4px calc(54px + 3px); }
-.task[data-subagents].start[data-detail]:has(> .task-activity + .task-questions) { padding-block: 10px 54px; }
-.task[data-subagents][data-detail]:has(> .task-activity)::after { content: none; }
-.task[data-subagents][data-detail]:has(> .task-activity) .task-title { font-size: var(--heading-size); }
-.task[data-subagents][data-detail]:has(+ .subagent-row.inside) > p {
+.task[data-subagents=inside].start[data-detail] { padding-block: 11px calc(54px + 1px); }
+.task[data-subagents=inside][data-detail]:has(> .task-activity + .task-questions) { padding-block: 4px calc(54px + 3px); }
+.task[data-subagents=inside].start[data-detail]:has(> .task-activity + .task-questions) { padding-block: 10px 54px; }
+.task[data-subagents=inside][data-detail]:has(> .task-activity)::after { content: none; }
+.task[data-subagents=inside][data-detail]:has(> .task-activity) .task-title { font-size: var(--heading-size); }
+.task[data-subagents=inside][data-detail] > p {
   margin-top: 0;
   -webkit-line-clamp: 1;
 }
-.task[data-subagents][data-detail]:has(> .task-activity) > p {
+.task[data-subagents=inside][data-detail]:has(> .task-activity) > p {
   font-size: 13px;
   line-height: 17px;
 }
-.task[data-subagents] .task-activity {
+.task[data-subagents=inside] .task-activity {
   --activity-action-size: 12px;
   --activity-text-size: 13px;
   line-height: 17px;
   margin-top: var(--feed-gap);
 }
 /* Avoid clamping the log while the overview link gives way to its answer. */
-.task[data-subagents][data-detail=overview] > .task-activity:has(+ .task-questions) { flex: 0 0 1lh; }
-.task[data-subagents] .tool-entry[data-status],
-.task[data-subagents] .output.commentary { line-height: 17px; }
-.task[data-subagents] .node-result-preview .agent-reply { font-size: 13px; line-height: 18px; }
+.task[data-subagents=inside][data-detail=overview] > .task-activity:has(+ .task-questions) { flex: 0 0 1lh; }
+.task[data-subagents=inside] .tool-entry[data-status],
+.task[data-subagents=inside] .output.commentary { line-height: 17px; }
+.task[data-subagents=inside] .node-result-preview .agent-reply {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text);
+}
 
 /* Prioritize a complete tool line and result on the shortest cards. */
 @container subagent-card (height < calc(20px + 17px + 2 * 17px + 18px + 3 * 4px)) {
-  .task[data-subagents] .task-activity:has(+ .node-result-preview) {
+  .task[data-subagents=inside] .task-activity:has(+ .node-result-preview) {
     flex: 0 1 17px;
     margin-top: auto;
   }
-  .task[data-subagents] .task-activity + .node-result-preview { margin-top: 0; }
-  .task[data-subagents][data-detail] .task-activity + .node-result-preview .agent-reply {
+  .task[data-subagents=inside] .task-title + .task-activity:has(+ .node-result-preview) { margin-top: 5px; }
+  .task[data-subagents=inside] .task-activity + .node-result-preview { margin-top: 0; }
+  .task[data-subagents=inside][data-detail] .task-activity + .node-result-preview .agent-reply {
     -webkit-line-clamp: 1;
     max-height: 1lh;
   }
-  .task[data-subagents][data-detail] .task-activity + .node-result-preview .result-thumbnail { height: 18px; }
+  .task[data-subagents=inside][data-detail] .task-activity + .node-result-preview .result-thumbnail { height: 18px; }
 }
 
 /* Make room for the label, input and focus ring together. Keep one hidden
    line mounted so the live log can keep following new entries. */
 @container subagent-card (height < calc(20px + 17px + 17px + 2 * 4px + 54px + 2 * 3px)) {
-  .task[data-subagents] > :is(p, .task-activity):has(~ .task-questions) {
+  .task[data-subagents=inside] > :is(p, .task-activity):has(~ .task-questions) {
     visibility: hidden;
     position: absolute;
     inset-inline: var(--card-inset);
     height: 1lh;
   }
-  .task[data-subagents] .task-title:has(~ .task-questions) .task-icon { display: none; }
-  .task[data-subagents] .task-title:has(~ .task-questions) { padding-inline-start: 0; }
-  .task[data-subagents] .task-title:has(~ .task-questions) h2 { font-size: var(--compact-heading-size); line-height: 16px; }
-  .task[data-subagents] .task-title:has(~ .task-questions) .status { width: 16px; height: 16px; }
-  .task[data-subagents] .task-questions { margin-top: 0; }
+  .task[data-subagents=inside] .task-title:has(~ .task-questions) .task-icon { display: none; }
+  .task[data-subagents=inside] .task-title:has(~ .task-questions) { padding-inline-start: 0; }
+  .task[data-subagents=inside] .task-title:has(~ .task-questions) h2 { font-size: var(--compact-heading-size); line-height: 16px; }
+  .task[data-subagents=inside] .task-title:has(~ .task-questions) .status { width: 16px; height: 16px; }
+  .task[data-subagents=inside] .task-questions { margin-top: 0; }
 }

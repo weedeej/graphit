@@ -1,9 +1,9 @@
-.subagent-inspector .inspector-icon {
+:is(.subagent-inspector, .node-inspector.completed) .inspector-icon {
   color: var(--state);
   background: var(--state-fill);
   border-radius: 8px;
 }
-.subagent-inspector .inspector-head > h2 {
+:is(.subagent-inspector, .node-inspector.completed) .inspector-head > h2 {
   min-width: 0;
   max-height: min(3lh, 15vh);
   overflow-y: auto;
@@ -27,18 +27,21 @@
 .subagent-status .status { width: 16px; height: 16px; }
 .subagent-status .status:not(.completed) { color: inherit; }
 .subagent-status .status svg { width: 100%; height: 100%; stroke-width: 2.4; }
-.subagent-status .status.completed svg { width: 70%; height: 70%; stroke-width: 3.25; }
+.subagent-status .status.completed svg,
+.node-inspector.completed .activity-run > .status.completed svg { width: 70%; height: 70%; stroke-width: 3.25; }
 
 .subagent-inspector .inspector-activity {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
+}
+:is(.subagent-inspector, .node-inspector.completed) .inspector-activity {
   border: 0;
   margin: 0;
   padding: 0;
 }
-.subagent-inspector .inspector-activity > h3 {
+:is(.subagent-inspector, .node-inspector.completed) .inspector-activity > h3 {
   margin: 0;
   color: var(--ink);
   font-size: var(--compact-heading-size);
@@ -46,24 +49,24 @@
   line-height: 19px;
   letter-spacing: -.022em;
 }
-.subagent-inspector .inspector-activity > h3 > button { padding: 13px 0 11px; }
-.subagent-inspector .inspector-activity > h3 svg { width: 17px; }
-.subagent-inspector .activity-feed {
+:is(.subagent-inspector, .node-inspector.completed) .inspector-activity > h3 > button { padding: 13px 0 11px; }
+:is(.subagent-inspector, .node-inspector.completed) .inspector-activity > h3 svg { width: 17px; }
+:is(.subagent-inspector, .node-inspector.completed) .activity-feed {
   padding-top: 1px;
   padding-right: 16px;
   user-select: text;
 }
-.subagent-inspector .activity-feed, .subagent-list {
+:is(.subagent-inspector, .node-inspector.completed) .activity-feed, .subagent-list {
   overscroll-behavior: contain;
   overflow-anchor: none;
 }
-.subagent-inspector .activity-item .tool-entry[data-status] {
+:is(.subagent-inspector, .node-inspector.completed) .activity-feed .tool-entry[data-status] {
   grid-template-columns: 8px minmax(0, 1fr);
   column-gap: 12px;
   padding-left: 5px;
   letter-spacing: -.02em;
 }
-.subagent-inspector .activity-item .output.commentary {
+:is(.subagent-inspector, .node-inspector.completed) .activity-feed .output.commentary {
   font-weight: 445;
   line-height: 1.5;
   color: color-mix(in srgb, var(--ink) 64%, var(--text));

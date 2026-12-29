@@ -89,7 +89,7 @@
   border-color: var(--focus);
 }
 
-.subagent-row :is(.status, .subagent-waveform) {
+.subagent-row .status {
   position: absolute;
   right: -5px;
   bottom: -5px;
@@ -99,7 +99,7 @@
   box-shadow: 0 0 0 2px var(--canvas);
   background: var(--panel);
 }
-.subagent-row.inside :is(.status, .subagent-waveform) {
+.subagent-row.inside .status {
   right: -4px;
   bottom: -4px;
   width: 51%;

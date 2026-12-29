@@ -17,6 +17,7 @@ const graphit: Graphit = {
   load: () => invoke('load'),
   connect: () => invoke('connect'),
   connected: () => invoke('connected'),
+  copyText: text => invoke('copy-text', text),
   chooseWorkspace: recoverProjectId => invoke('choose-workspace', recoverProjectId),
   onProjectOpened(callback) {
     const receive = (_event: IpcRendererEvent, ...args: Parameters<typeof callback>) => callback(...args)

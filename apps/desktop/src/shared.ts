@@ -305,6 +305,7 @@ export interface Graphit {
   load(): Promise<Library>
   connect?(): Promise<import('./background').DesktopSession>
   connected?(): Promise<void>
+  copyText(text: string): Promise<void>
   chooseWorkspace(recoverProjectId?: string): Promise<OpenedProject | null>
   onProjectOpened(callback: (opened: OpenedProject) => void): () => void
   newCanvas(projectId: string, modelSettings?: ModelSettings, empty?: boolean): Promise<CanvasDoc>

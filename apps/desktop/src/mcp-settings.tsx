@@ -10,7 +10,7 @@ function CopyField({ label, value, autoFocus }: { label: string; value: string; 
   async function copy() {
     setError('')
     try {
-      await navigator.clipboard.writeText(value)
+      await window.graphit.copyText(value)
       setCopied(true)
     } catch (e) {
       field.current?.select()

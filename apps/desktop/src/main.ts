@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, safeStorage, session, shell, webFrameMain } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, protocol, safeStorage, session, shell, webFrameMain } from 'electron'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
@@ -187,6 +187,10 @@ function startDesktop() {
     const { queue } = connection
     connection.queue = undefined
     for (const delivery of queue) send(...delivery)
+  })
+  handle('copy-text', (text: unknown) => {
+    if (typeof text !== 'string') throw new Error('Invalid clipboard text.')
+    clipboard.writeText(text)
   })
   handle('choose-workspace', async (recoverProjectId?: string) => {
     if (choosing) throw new Error('The workspace picker is already open.')

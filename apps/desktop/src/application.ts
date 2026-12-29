@@ -75,7 +75,7 @@ export type ApplicationEvent =
 
 type Observer = (...event: ApplicationEvent) => void
 type McpSettings = 'mcpServerStatus' | 'createMcpKey' | 'revokeMcpKey'
-type UserOperations = Omit<Required<Graphit>, 'connect' | 'connected' | 'chooseWorkspace' | 'answerPrompt' | McpSettings | `on${string}`> & {
+type UserOperations = Omit<Required<Graphit>, 'connect' | 'connected' | 'copyText' | 'chooseWorkspace' | 'answerPrompt' | McpSettings | `on${string}`> & {
   openProject(folder: string, recoverProjectId?: string): Promise<OpenedProject>
   snapshot(): DesktopSession
   subscribe(observer: Observer): () => void

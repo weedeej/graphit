@@ -111,7 +111,7 @@ test('MCP Server copies the URL and new key, keeps project scope and revokes a s
       return { key, token: 'token-for-' + key.id }
     }
     window.graphit.revokeMcpKey = async id => { keys = keys.filter(key => key.id !== id) }
-    navigator.clipboard.writeText = async value => { window.copied = value }
+    window.graphit.copyText = async value => { window.copied = value }
   }))
   await page.setViewportSize({ width: 740, height: 480 })
   await page.emulateMedia({ colorScheme: 'dark' })
@@ -151,6 +151,27 @@ test('MCP Server copies the URL and new key, keeps project scope and revokes a s
   await button('MCP Server').click()
   await button('Revoke key key-1').waitFor()
   assert.equal(await button('Revoke key key-0').count(), 0)
+})
+
+test('MCP Server selects the text on copy failure and clears the error on retry', async t => {
+  const { page, button, dialog, field } = await settings(t)
+  await page.evaluate(() => {
+    window.graphit.mcpServerStatus = async () => ({ urls: ['http://127.0.0.1/mcp'], keys: [] })
+    window.graphit.copyText = async () => { throw new Error('Clipboard unavailable') }
+  })
+  await button('MCP Server').click()
+  await button('Copy server URL').click()
+  await dialog.getByRole('alert').filter({ hasText: 'Clipboard unavailable' }).waitFor()
+  const url = field('server URL')
+  assert.ok(await url.evaluate(input => input === document.activeElement &&
+    input.selectionStart === 0 && input.selectionEnd === input.value.length))
+  await page.evaluate(() => {
+    window.graphit.copyText = async value => { window.copied = value }
+  })
+  await button('Copy server URL').click()
+  await button('Copied').waitFor()
+  assert.equal(await page.evaluate(() => window.copied), await url.inputValue())
+  assert.equal(await dialog.getByRole('alert').count(), 0)
 })
 
 test('MCP Server keeps revocation available on server errors and retains a key if revocation fails', async t => {

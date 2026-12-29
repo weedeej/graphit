@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process'
-import { createHash, verify } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
-import { buffer, json } from 'node:stream/consumers'
+import { json } from 'node:stream/consumers'
 import { z } from 'zod'
-import { UPDATE_PUBLIC_KEY, updateSignatureMessage } from './update-signature.mjs'
+import { UPDATE_PUBLIC_KEY, verifyUpdateNotes } from './update-signature.mjs'
 
 const repository = 'weedeej/graphit'
 const releases = '/repos/' + repository + '/releases'
@@ -15,7 +15,7 @@ const binary = 'application/octet-stream'
 const messages = {
   access: 'GitHub releases are unavailable. For private access, install GitHub CLI and sign in with an account that can read Graphit.',
   network: 'Could not reach GitHub. Check your connection and try again.',
-  invalid: 'GitHub did not return a valid stable Graphit release with a signed Windows installer.',
+  invalid: 'GitHub did not return a valid stable Graphit release with a Windows installer.',
   changed: 'The offered update has changed. Check for updates again.',
   verification: 'The Graphit installer failed verification. Check for updates again.',
   storage: 'Could not use the Graphit update cache. Check disk space and permissions.',
@@ -62,6 +62,7 @@ async function* githubCLI(endpoint: string, accept: string) {
 
 const stableRelease = z.object({
   tag_name: z.string().startsWith('v'), draft: z.literal(false), prerelease: z.literal(false),
+  body: z.string().nullish(),
   assets: z.array(z.looseObject({ name: z.string() })),
 })
 const releaseAsset = z.object({
@@ -71,7 +72,7 @@ const releaseAsset = z.object({
   digest: z.string().regex(/^sha256:[0-9a-f]{64}$/),
 })
 type Asset = z.infer<typeof releaseAsset>
-type Offer = { version: string; installer: Asset; signature: Asset; privateAccess: boolean }
+type Offer = { version: string; installer: Asset; privateAccess: boolean }
 
 function parts(version: string) {
   const numbers = version.split('.').map(Number)
@@ -99,20 +100,18 @@ async function latest(currentVersion: string, deps: Dependencies): Promise<Offer
   const difference = next.findIndex((n, i) => n !== current[i])
   if (difference === -1 || next[difference] < current[difference]) return
 
-  const assetFor = (name: string) => {
-    const candidates = result.data.assets.filter(asset => asset.name === name)
-    const parsed = releaseAsset.safeParse(candidates[0])
-    if (candidates.length !== 1 || !parsed.success) throw new UpdateError('invalid')
-    const asset = parsed.data
-    if (asset.url !== api + releases + '/assets/' + asset.id ||
-        asset.browser_download_url !== 'https://github.com/' + repository + '/releases/download/v' + version + '/' + name)
-      throw new UpdateError('invalid')
-    return asset
-  }
-  const installer = assetFor('Graphit-Setup-' + version + '.exe')
-  const signature = assetFor(installer.name + '.sig')
-  if (signature.size !== 64 || installer.id === signature.id) throw new UpdateError('invalid')
-  return { version, installer, signature, privateAccess }
+  const name = 'Graphit-Setup-' + version + '.exe'
+  const candidates = result.data.assets.filter(asset => asset.name === name)
+  const parsed = releaseAsset.safeParse(candidates[0])
+  if (candidates.length !== 1 || !parsed.success) throw new UpdateError('invalid')
+  const installer = parsed.data
+  if (installer.url !== api + releases + '/assets/' + installer.id ||
+      installer.browser_download_url !== 'https://github.com/' + repository + '/releases/download/v' + version + '/' + name)
+    throw new UpdateError('invalid')
+  const sha256 = installer.digest.slice('sha256:'.length)
+  if (!verifyUpdateNotes(result.data.body ?? '', version, name, installer.size, sha256, deps.publicKey))
+    throw new UpdateError('verification')
+  return { version, installer, privateAccess }
 }
 
 async function* payload(asset: Asset, privateAccess: boolean, deps: Dependencies): AsyncGenerator<Uint8Array> {
@@ -159,13 +158,6 @@ async function* sizedPayload(asset: Asset, privateAccess: boolean, deps: Depende
     yield chunk
   }
   if (size !== asset.size) throw new UpdateError('verification')
-}
-
-async function verifyOffer({ installer, signature, privateAccess }: Offer, deps: Dependencies) {
-  const bytes = await buffer(sizedPayload(signature, privateAccess, deps))
-  const message = updateSignatureMessage(installer.name, installer.size, installer.digest.slice('sha256:'.length))
-  if ('sha256:' + createHash('sha256').update(bytes).digest('hex') !== signature.digest ||
-      !verify(null, message, deps.publicKey, bytes)) throw new UpdateError('verification')
 }
 
 async function inspect(path: string) {
@@ -259,12 +251,10 @@ export function createGitHubUpdates(
     download: (version: string): Promise<string> => exclusive(async () => {
       if (!offered || version !== offered.version) throw new UpdateError('changed')
       const candidate = await lookup()
-      if (!candidate || candidate.version !== version || !sameAsset(candidate.installer, offered.installer) ||
-          !sameAsset(candidate.signature, offered.signature)) {
+      if (!candidate || candidate.version !== version || !sameAsset(candidate.installer, offered.installer)) {
         offered = undefined
         throw new UpdateError('changed')
       }
-      await verifyOffer(candidate, deps)
       return stage(cacheDir, candidate, deps)
     }),
   }

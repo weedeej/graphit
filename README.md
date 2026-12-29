@@ -21,11 +21,13 @@ Open the [latest GitHub release](https://github.com/weedeej/graphit/releases/lat
 
 The installer and app list **ADJJ** as the publisher. Neither executable has a Windows Authenticode signature, so Windows may show an unknown publisher.
 
-Open **Settings → Updates → Check for updates** to check the latest stable release of `weedeej/graphit` on GitHub. Graphit can access public releases directly. For private releases, install GitHub CLI in its standard Windows location and sign in with an account that can access the repository.
+**Using Graphit 0.1.38 or earlier?** Close Graphit and run the [latest installer](https://github.com/weedeej/graphit/releases/latest) manually once. Those versions cannot read the signed update information in the release notes. Your [local profile](#local-storage) stays in place.
 
-If a newer version is available, finish or stop active work, click **Update** and confirm with **Download and update**. Graphit checks GitHub's SHA-256 digest and Graphit's Ed25519 signature (`.exe.sig`) before closing the app and launching Setup.
+From 0.1.39 onward, open **Settings → Updates → Check for updates** to check the latest stable release of `weedeej/graphit` on GitHub. Graphit verifies the Ed25519 signature in the release notes before offering an update. Graphit can access public releases directly. For private releases, install GitHub CLI in its standard Windows location and sign in with an account that can access the repository.
 
-Updating a portable copy installs Graphit in the per-user location. Both copies use the same [local profile](#local-storage). If your version has no **Updates** section, download the new release manually.
+If a newer version is available, finish or stop active work, click **Update** and confirm with **Download and update**. Graphit checks the installer's size and SHA-256 digest against the signed release information before closing the app and launching Setup.
+
+Updating a portable copy installs Graphit in the per-user location. Both copies use the same [local profile](#local-storage).
 
 ## Get started
 

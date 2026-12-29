@@ -1,9 +1,9 @@
-import { createHash, createPrivateKey, createPublicKey, randomUUID, sign, verify } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, randomUUID, sign } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { basename, isAbsolute, relative } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { parseEnv } from 'node:util'
-import { UPDATE_PUBLIC_KEY, updateSignatureMessage } from '../src/update-signature.mjs'
+import { UPDATE_PUBLIC_KEY, updateManifest, verifyUpdateNotes } from '../src/update-signature.mjs'
 
 class SigningError extends Error {}
 
@@ -43,13 +43,17 @@ export async function signInstaller(installer, envFile, pinnedKey) {
     size += chunk.length
     hash.update(chunk)
   }
-  const message = updateSignatureMessage(name, size, hash.digest('hex'))
-  const signature = sign(null, message, key)
-  const output = installer + '.sig'
+  const digest = hash.digest('hex')
+  const payload = updateManifest(version, name, size, digest)
+  const envelope = JSON.stringify({
+    payload: payload.toString('base64'),
+    signature: sign(null, payload, key).toString('base64'),
+  })
+  const output = join(dirname(installer), 'Graphit-GitHub-Update-' + version + '.md')
   const staging = output + '.' + randomUUID()
   try {
-    await writeFile(staging, signature, { flag: 'wx' })
-    if (!verify(null, message, publicKey, await readFile(staging))) {
+    await writeFile(staging, '<!-- graphit-update:' + envelope + ' -->\n', { flag: 'wx' })
+    if (!verifyUpdateNotes(await readFile(staging, 'utf8'), version, name, size, digest, publicKey)) {
       throw new SigningError('Graphit update signature verification failed.')
     }
     await rename(staging, output)

@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { createGitHubUpdates } from '../src/github-updates'
-import { updateSignatureMessage } from '../src/update-signature.mjs'
 
 const endpoint = '/repos/weedeej/graphit/releases'
 const api = 'https://api.github.com' + endpoint
@@ -18,8 +17,17 @@ const name = 'Graphit-Setup-' + version + '.exe'
 const bytes = Buffer.from('fixture installer')
 const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex')
 const keys = generateKeyPairSync('ed25519')
-const message = Buffer.from([name, String(bytes.length), digest(bytes), ''].join('\n'))
-const signature = sign(null, message, keys.privateKey)
+const file = { name, size: bytes.length, sha256: digest(bytes) }
+const manifest = { schema: 1, version, files: [file] }
+
+function signedNotes(data = manifest, key = keys.privateKey) {
+  const payload = Buffer.from(JSON.stringify(data))
+  const envelope = {
+    payload: payload.toString('base64'),
+    signature: sign(null, payload, key).toString('base64'),
+  }
+  return '<!-- graphit-update:' + JSON.stringify(envelope) + ' -->'
+}
 
 function asset(filename: string, id: number, data: Buffer) {
   return {
@@ -37,7 +45,8 @@ function fixture(t: TestContext, currentVersion = '0.1.9') {
   const cacheDir = join(root, 'updates')
   const release = {
     tag_name: 'v' + version, draft: false, prerelease: false,
-    assets: [asset(name, 1, bytes), asset(name + '.sig', 2, signature)],
+    body: 'Release notes\r\n\r\n' + signedNotes() + '\r\n',
+    assets: [asset(name, 1, bytes)],
   }
   const requests: string[] = []
   const deps = {
@@ -45,7 +54,6 @@ function fixture(t: TestContext, currentVersion = '0.1.9') {
     fetch: async (url: string | URL | Request, init?: RequestInit) => {
       requests.push(String(url))
       if (url === api + '/latest') return Response.json(release)
-      if (url === api + '/assets/2') return new Response(signature)
       if (url === api + '/assets/1') return Response.redirect(cdn, 302)
       if (url === cdn) return new Response(bytes)
       throw new Error('Unexpected URL')
@@ -58,8 +66,18 @@ function fixture(t: TestContext, currentVersion = '0.1.9') {
   return { root, cacheDir, release, requests, deps, updates }
 }
 
-test('signatures bind the exact installer name, length and digest with LF separators', () => {
-  assert.deepEqual(updateSignatureMessage(name, bytes.length, digest(bytes)), message)
+test('the signed manifest must match the release version and exact installer name, length and digest', async t => {
+  const { release, updates, requests } = fixture(t)
+  for (const data of [
+    { ...manifest, version: '0.1.8' },
+    { ...manifest, files: [{ ...file, name: 'Graphit-Setup.exe' }] },
+    { ...manifest, files: [{ ...file, size: bytes.length + 1 }] },
+    { ...manifest, files: [{ ...file, sha256: digest(Buffer.from('replacement')) }] },
+  ]) {
+    release.body = signedNotes(data)
+    await assert.rejects(updates.check(), { code: 'verification' })
+  }
+  assert.ok(requests.every(url => url === api + '/latest'))
 })
 
 test('a check compares versions numerically and downloads no assets until explicitly requested', async t => {
@@ -78,6 +96,7 @@ test('a check compares versions numerically and downloads no assets until explic
 test('equal or older releases with only legacy downloads never offer a downgrade', async t => {
   for (const currentVersion of [version, '0.2.0', '1.0.0']) {
     const { cacheDir, release, updates } = fixture(t, currentVersion)
+    Reflect.deleteProperty(release, 'body')
     release.assets = []
     mkdirSync(cacheDir)
     writeFileSync(join(cacheDir, name), bytes)
@@ -90,16 +109,16 @@ test('equal or older releases with only legacy downloads never offer a downgrade
 test('drafts, prereleases, noncanonical tags and missing or untrusted assets are rejected', async t => {
   const { release, updates, requests } = fixture(t)
   const valid = structuredClone(release)
-  const [exe, sig] = valid.assets
+  const [exe] = valid.assets
   for (const bad of [
     { draft: true }, { prerelease: true }, { tag_name: '0.1.10' }, { tag_name: 'v0.1.10-beta' },
     { tag_name: 'v0.1.010' }, { tag_name: 'v0.1.10/../../test' },
-    { assets: [exe] }, { assets: [exe, exe, sig] }, { assets: [exe, { ...sig, size: 0 }] },
+    { assets: [] }, { assets: [exe, exe] }, { assets: [{ ...exe, size: 0 }] },
     ...[
       { digest: '' }, { state: 'starter' }, { size: 2 ** 31 }, { name: 'Graphit-Setup.exe' },
       { url: 'https://api.github.com/repos/other/other/releases/assets/1' },
       { browser_download_url: 'https://example.invalid/' + name },
-    ].map(fields => ({ assets: [{ ...exe, ...fields }, sig] })),
+    ].map(fields => ({ assets: [{ ...exe, ...fields }] })),
   ]) {
     Object.assign(release, valid, bad)
     await assert.rejects(updates.check(), { code: 'invalid' })
@@ -111,7 +130,9 @@ test('a stale offer, a different version request or a replaced asset cannot star
   const { release, requests, updates } = fixture(t)
   await updates.check()
   await assert.rejects(updates.download('../wrong'), { code: 'changed' })
-  release.assets[0].digest = 'sha256:' + digest(Buffer.from('replacement'))
+  const sha256 = digest(Buffer.from('replacement'))
+  release.assets[0].digest = 'sha256:' + sha256
+  release.body = signedNotes({ ...manifest, files: [{ ...file, sha256 }] })
   await assert.rejects(updates.download(version), { code: 'changed' })
   await updates.check()
   release.assets = []
@@ -120,20 +141,21 @@ test('a stale offer, a different version request or a replaced asset cannot star
   assert.ok(requests.every(url => url === api + '/latest'))
 })
 
-test('a forged signature or a replay for a different version fails even with matching GitHub digests', async t => {
-  const { cacheDir, release, updates, requests, deps } = fixture(t)
-  const request = deps.fetch
-  for (const fake of [
-    sign(null, message, generateKeyPairSync('ed25519').privateKey),
-    sign(null, Buffer.from(message.toString().replace(version, '0.1.8')), keys.privateKey),
+test('a missing, duplicate, malformed or forged comment blocks an offer even with a legacy signature', async t => {
+  const { cacheDir, release, updates, requests } = fixture(t)
+  const legacy = Buffer.from([name, String(bytes.length), digest(bytes), ''].join('\n'))
+  release.assets.push(asset(name + '.sig', 2, sign(null, legacy, keys.privateKey)))
+  for (const body of [
+    undefined, null, '', 'Release notes', signedNotes() + '\n' + signedNotes(),
+    '<!-- graphit-update:{ -->', signedNotes().replace(' -->', ''),
+    signedNotes(manifest, generateKeyPairSync('ed25519').privateKey),
   ]) {
-    release.assets[1] = asset(name + '.sig', 2, fake)
-    deps.fetch = async url => url === api + '/assets/2' ? new Response(fake) : request(url)
-    await updates.check()
-    await assert.rejects(updates.download(version), { code: 'verification' })
+    Object.assign(release, { body })
+    await assert.rejects(updates.check(), { code: 'verification' })
+    await assert.rejects(updates.download(version), { code: 'changed' })
   }
   assert.equal(existsSync(cacheDir), false)
-  assert.ok(!requests.includes(api + '/assets/1'))
+  assert.ok(requests.every(url => url === api + '/latest'))
 })
 
 test('staging rejects altered, truncated or oversized content and removes partial files', async t => {
@@ -152,23 +174,25 @@ test('verification uses the staged bytes even when the network payload is intact
   deps.fetch = async () => new Response(null, { status: 404 })
   deps.gh = async function* (path) {
     if (path === endpoint + '/latest') yield Buffer.from(JSON.stringify(release))
-    else if (path === endpoint + '/assets/2') yield signature
-    else {
+    else if (path === endpoint + '/assets/1') {
       yield bytes
       writeFileSync(join(cacheDir, name + '.part'), Buffer.alloc(bytes.length))
-    }
+    } else throw new Error('Unexpected GitHub CLI request')
   }
   await updates.check()
   await assert.rejects(updates.download(version), { code: 'verification' })
   assert.deepEqual(readdirSync(cacheDir), [])
 })
 
-test('a failed GitHub signature digest blocks an otherwise valid signature', async t => {
-  const { release, requests, updates } = fixture(t)
-  release.assets[1].digest = 'sha256:' + digest(Buffer.alloc(64))
+test('a forged replacement comment blocks download and reuse of an already cached installer', async t => {
+  const { release, requests, updates, cacheDir } = fixture(t)
   await updates.check()
+  release.body = signedNotes(manifest, generateKeyPairSync('ed25519').privateKey)
   await assert.rejects(updates.download(version), { code: 'verification' })
-  assert.ok(!requests.includes(api + '/assets/1'))
+  mkdirSync(cacheDir)
+  writeFileSync(join(cacheDir, name), bytes)
+  await assert.rejects(updates.download(version), { code: 'verification' })
+  assert.ok(requests.every(url => url === api + '/latest'))
 })
 
 test('redirects require the HTTPS release asset host and no credentials', async t => {
@@ -218,8 +242,6 @@ test('private access uses only the fixed GitHub CLI endpoints and accepts stream
   deps.gh = async function* (path, accept) {
     if (path === endpoint + '/latest' && accept === 'application/vnd.github+json') {
       yield Buffer.from(JSON.stringify(release))
-    } else if (path === endpoint + '/assets/2' && accept === 'application/octet-stream') {
-      yield signature
     } else if (path === endpoint + '/assets/1' && accept === 'application/octet-stream') {
       yield bytes.subarray(0, 3)
       yield bytes.subarray(3)

@@ -1,7 +1,12 @@
 [
   "graphit_canvas_progress",
   "graphit_steer_node",
+  "graphit_add_node",
   "graphit_edit_node",
+  "graphit_move_nodes",
+  "graphit_remove_nodes",
+  "graphit_connect_nodes",
+  "graphit_disconnect_nodes",
   "graphit_propose_canvas",
   "graphit_build_decisions"
 ]

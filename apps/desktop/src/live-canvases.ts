@@ -1,4 +1,7 @@
+import { z } from 'zod'
 import { agentBuildDecisions } from './agent-build-decisions'
+import type { GraphEdit } from './graph-edits'
+import { graphToolFields } from './graph-tool-inputs'
 import { runOrder, startNodeId } from './plan'
 import { canvasName, type CanvasDoc, type Mention, type Step } from './shared'
 
@@ -43,6 +46,40 @@ const editTool = {
 }
 
 const referenceTools = [...progressTools, editTool]
+
+type StructureEdit = Extract<GraphEdit, { kind: keyof typeof graphToolFields }>
+type StructureResult = { nodeId?: string }
+
+function structureTool<S extends z.ZodRawShape>(
+  name: string, description: string, fields: S,
+  change: (args: z.output<z.ZodObject<S>>) => StructureEdit & { canvasId: string },
+) {
+  const schema = z.strictObject(fields)
+  const inputSchema = z.toJSONSchema(schema, { target: 'draft-7', io: 'input' })
+  return {
+    spec: { type: 'function' as const, name, description, inputSchema },
+    parse(args: unknown) {
+      const result = schema.safeParse(args)
+      if (!result.success) throw new Error('Invalid Graphit tool arguments.')
+      const { canvasId, ...edit } = change(result.data)
+      return { canvasId, edit }
+    },
+  }
+}
+
+const structureTools = [
+  structureTool('graphit_add_node',
+    'Add a node at canvas coordinates and return its nodeId. To connect it, supply port.id of an existing node and port.outgoing=true for an edge from that node, false for the reverse.',
+    graphToolFields.add, args => ({ ...args, kind: 'add' })),
+  structureTool('graphit_move_nodes', 'Move nodes to absolute canvas coordinates.',
+    graphToolFields.move, args => ({ ...args, kind: 'move' })),
+  structureTool('graphit_remove_nodes', 'Remove nodes and their incident connections.',
+    graphToolFields.remove, args => ({ ...args, kind: 'remove' })),
+  structureTool('graphit_connect_nodes', 'Connect source to target by node ID without creating a cycle.',
+    graphToolFields.connect, args => ({ ...args, kind: 'connect' })),
+  structureTool('graphit_disconnect_nodes', 'Remove the connection from source to target by node ID.',
+    graphToolFields.disconnect, args => ({ ...args, kind: 'disconnect' })),
+]
 
 const needFields = {
   producerIds: { type: 'array', items: { type: 'string' }, minItems: 1, uniqueItems: true },
@@ -97,7 +134,7 @@ const proposalTool = {
   },
 }
 
-export const canvasTools = [...referenceTools, proposalTool]
+export const canvasTools = [...referenceTools, ...structureTools.map(tool => tool.spec), proposalTool]
 
 // A replacement worker may support only a subset of the host's canvas tools.
 export function canvasInstructions() {
@@ -115,22 +152,32 @@ export function canvasInstructions() {
     if (canvasTools.includes(editTool)) {
       guidance.push('When asked to edit a node on that canvas, get its nodeId from graphit_canvas_progress and call graphit_edit_node with only the requested title or instruction changes. Editing a pending node leaves it pending review.')
     }
+    const available = structureTools.filter(({ spec }) => canvasTools.includes(spec)).map(({ spec }) => spec.name)
+    if (available.length) {
+      guidance.push('When asked to change the structure of that canvas, get node IDs from graphit_canvas_progress and use ' +
+        available.join(', ') + '. These tools apply structural changes directly and require a canvas with no active run or pending nodes.')
+    }
   }
   return guidance
 }
 
 function parseArguments(tool: string, args: unknown) {
+  if (!args || typeof args !== 'object' || Object.getPrototypeOf(args) !== Object.prototype) {
+    throw new Error('Invalid Graphit tool arguments.')
+  }
+  const structure = structureTools.find(({ spec }) => spec.name === tool)
+  if (structure) return structure.parse(args)
   const schema = referenceTools.find(spec => spec.name === tool)?.inputSchema
   if (!schema) throw new Error('Unknown Graphit tool.')
-  if (!args || typeof args !== 'object' || Object.getPrototypeOf(args) !== Object.prototype ||
-    !schema.required.every(key => Object.hasOwn(args, key)) ||
+  if (!schema.required.every(key => Object.hasOwn(args, key)) ||
     (tool === editTool.name && !Object.hasOwn(args, 'title') && !Object.hasOwn(args, 'instruction')) ||
     Object.entries(args).some(([key, value]) =>
       !Object.hasOwn(schema.properties, key) || typeof value !== 'string' ||
       (key !== 'title' && key !== 'instruction' && !value.trim()))) {
     throw new Error('Invalid Graphit tool arguments.')
   }
-  return args as Record<string, string>
+  const { canvasId, nodeId, message, ...patch } = args as Record<string, string>
+  return { canvasId, nodeId, message, patch }
 }
 
 function nodeKey(canvasId: string, nodeId: string) {
@@ -156,6 +203,7 @@ export class LiveCanvases {
     private readonly onSteer: (target: Source, text: string, sender: string) => void,
     private readonly propose?: (projectId: string, input: unknown) => CanvasDoc | Promise<CanvasDoc>,
     private readonly editNode?: (canvasId: string, nodeId: string, patch: Partial<NodeText>) => NodeText | Promise<NodeText>,
+    private readonly editStructure?: (canvasId: string, edit: StructureEdit) => StructureResult | Promise<StructureResult>,
   ) {}
 
   register(canvasId: string, nodeId: string, steer: Steer) {
@@ -181,9 +229,16 @@ export class LiveCanvases {
         const proposal = await this.propose(projectId, args)
         return { canvasId: proposal.id, title: proposal.graph.title, status: 'pending' }
       }
-      const { canvasId, nodeId, message, ...patch } = parseArguments(tool, args)
+      const input = parseArguments(tool, args)
+      const { canvasId } = input
       const canvas = this.getCanvases().find(doc => doc.id === canvasId && doc.projectId === projectId)
       if (!allowed.has(canvasId) || !canvas) throw new Error('This canvas is unavailable for the current task.')
+      if ('edit' in input) {
+        if (!this.editStructure) throw new Error('Canvas editing is unavailable for this task.')
+        const { nodeId } = await this.editStructure(canvasId, input.edit)
+        return input.edit.kind === 'add' ? { canvasId, nodeId } : { canvasId }
+      }
+      const { nodeId, message, patch } = input
       const { graph, progress, activity } = canvas
       const nodes = nodeId === undefined ? graph.nodes : graph.nodes.filter(node => node.id === nodeId)
       if (nodeId !== undefined && !nodes.length) throw new Error('Unknown node on the referenced canvas.')

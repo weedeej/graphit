@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { BroadcastChannel } from 'node:worker_threads'
 import { buildSync } from 'esbuild'
+import { editGraph } from '../src/graph-edits'
 import { LiveCanvases, type Steer } from '../src/live-canvases'
 import { runGraph } from '../src/runner'
 import { startRuntime } from '../src/runtime-host'
@@ -71,7 +72,9 @@ function appServer() {
         return send({ id: 'edit', method: 'applyPatchApproval', params: { ...scope, fileChanges } })
       }
       output.task = text
-      const instruction = text.startsWith('{') ? JSON.parse(text).currentNode?.instruction : text
+      const prompt = text.startsWith('{') ? JSON.parse(text) : undefined
+      if (prompt?.tool) return tool('change', prompt.tool, prompt.args)
+      const instruction = prompt ? prompt.currentNode?.instruction : text
       if (instruction === 'check settings') {
         const { model, effort, serviceTierForTurn, cyberAccessProgram } = params
         output.settings = { model, effort, serviceTierForTurn, cyberAccessProgram }
@@ -305,6 +308,49 @@ test('a replacement worker discovers node editing and respects each turn’s can
   })
   assert.equal(node.title, 'Write')
   assert.equal((await rename(false)).success, false)
+})
+
+test('a replacement worker discovers graph tools and moves and removes nodes only on mentioned canvases', async t => {
+  const { cwd, runtime } = await setup(t)
+  const tools = [
+    'graphit_add_node', 'graphit_move_nodes', 'graphit_remove_nodes', 'graphit_connect_nodes', 'graphit_disconnect_nodes',
+  ]
+  for (const name of tools) assert.ok(runtime.loaded(name), name)
+  const graph: Graph = {
+    title: 'Release',
+    nodes: ['plan', 'draft', 'review'].map(id => ({ id, title: id, instruction: '', x: 0, y: 0 })),
+    edges: [{ source: 'plan', target: 'draft' }, { source: 'draft', target: 'review' }],
+  }
+  const doc = { id: 'release', projectId: 'website', graph, progress: [], activity: [] }
+  const live = new LiveCanvases(() => [doc], () => assert.fail(), () => assert.fail(), undefined,
+    (id, edit) => {
+      assert.equal(id, doc.id)
+      const { graph, nodeId } = editGraph(doc.graph, [], edit)
+      doc.graph = graph
+      return { nodeId }
+    })
+  async function change(tool: string, args: object, referenced: boolean) {
+    const mentions = referenced ? [{ id: doc.id, start: 0, end: 8 }] : []
+    const call = live.forMentions(doc.projectId, mentions, { canvasId: 'editor', nodeId: 'plan' })
+    const prompt = JSON.stringify({ tool, args: { canvasId: doc.id, ...args } })
+    const result = await runtime.runNode(cwd, prompt, t.signal, unscoped, {
+      live: { call, liveCanvasIds: () => call?.canvasIds ?? [] },
+    })
+    const output = JSON.parse(result.output)
+    for (const name of tools) assert.ok(output.tools.includes(name), name)
+    return output.change
+  }
+  const positions = [{ nodeId: 'draft', x: -45.5, y: 90 }, { nodeId: 'review', x: 360, y: -32 }]
+  const nodeIds = positions.map(({ nodeId }) => nodeId)
+  assert.equal((await change('graphit_move_nodes', { positions }, false)).success, false)
+  assert.deepEqual(doc.graph, graph)
+  assert.deepEqual(await change('graphit_move_nodes', { positions }, true), { canvasId: doc.id })
+  const moved = structuredClone(doc.graph)
+  assert.deepEqual(moved.nodes.slice(1).map(({ id, x, y }) => ({ nodeId: id, x, y })), positions)
+  assert.equal((await change('graphit_remove_nodes', { nodeIds }, false)).success, false)
+  assert.deepEqual(doc.graph, moved)
+  assert.deepEqual(await change('graphit_remove_nodes', { nodeIds }, true), { canvasId: doc.id })
+  assert.deepEqual(doc.graph, { ...graph, nodes: [graph.nodes[0]], edges: [] })
 })
 
 test('a replacement cannot offer a canvas tool the running host cannot serve', async t => {

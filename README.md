@@ -63,7 +63,7 @@ Switch canvases by clicking a tab or a canvas in the sidebar. Tabs shrink to fit
 | `Ctrl+W` | Close the current tab |
 | `Ctrl+Shift+T` | Reopen the last tab closed in this session |
 
-Type `@` in a node title, its instructions, Quick Chat or a steering message and select a whole canvas in the same project. The agent can check live progress and steer running nodes. When the canvas isn’t running, you can ask the agent to edit a node’s title, instructions or both. Pending nodes still need your review. Mentioning a single node or linking a snapshot in **Context** grants no live access. In Quick Chat, select the canvas in each new message that needs this access.
+Type `@` in a node title, its instructions, Quick Chat or a steering message and select a whole canvas in the same project. The agent can check live progress and steer running nodes. When the canvas isn’t running, you can ask the agent to edit a node’s title, instructions or both. Pending nodes still need your review. If the canvas has no active run or pending nodes, you can ask the agent to add, move, remove, connect or disconnect nodes directly. Mentioning a single node or linking a snapshot in **Context** grants no live access. In Quick Chat, select the canvas in each new message that needs this access.
 
 To [connect an external MCP client](docs/external-mcp.md), open **Settings → MCP Server** for the server URL and create a key under **Authorization Keys**.
 

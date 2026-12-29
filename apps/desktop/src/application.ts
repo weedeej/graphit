@@ -262,11 +262,11 @@ export function createApplication({
   const mcp = new McpHost(userData, notifyIdle)
   const live = new LiveCanvases(() => store.data.canvases, logSteer, proposeCanvas(),
     command((id: string, nodeId: string, patch: Pick<NodeInputPatch, 'title' | 'instruction'>) => {
-      if (runs.has(id)) throw new Error('Wait for this canvas to finish running before editing it.')
-      const { graph } = applyGraphEdit(id, { kind: 'edit', nodeId, ...patch }, send)
+      const { graph } = applyAgentEdit(id, { kind: 'edit', nodeId, ...patch })
       const { title, instruction } = task(graph, nodeId)
       return { title, instruction }
-    }))
+    }),
+    command((id: string, edit: GraphEdit) => applyAgentEdit(id, edit).result))
   type ActiveRun = { controller: AbortController; dispatchId: string; stopping: boolean; connectionId?: string }
   const runs = new Map<string, ActiveRun>()
   type ChatSession = {
@@ -1201,6 +1201,11 @@ export function createApplication({
     }
     const events = origin === desktopOrigin ? externalEvents : desktopEvents
     if (origin) events.publish('canvas-edited', canvas, canvas.graph !== previous ? 'graph' : 'groups')
+  }
+
+  function applyAgentEdit(id: string, edit: GraphEdit) {
+    if (runs.has(id)) throw new Error('Wait for this canvas to finish running before editing it.')
+    return applyGraphEdit(id, edit, send)
   }
 
   function applyGraphEdit(id: string, edit: GraphEdit, publish: Observer, connectionId?: string) {

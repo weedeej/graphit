@@ -145,6 +145,7 @@ for (const connected of [false, true]) {
         const tools = [
           'graphit_request_user_input', 'graphit_canvas_progress', 'graphit_edit_node',
           'graphit_steer_node', 'graphit_propose_canvas',
+          'graphit_add_node', 'graphit_move_nodes', 'graphit_remove_nodes', 'graphit_connect_nodes', 'graphit_disconnect_nodes',
         ]
         if (!index) tools.push('graphit_handoff')
         else {

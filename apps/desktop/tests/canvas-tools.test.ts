@@ -1,6 +1,7 @@
 // node_modules/.bin/esbuild tests/canvas-tools.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { editGraph } from '../src/graph-edits'
 import { LiveCanvases } from '../src/live-canvases'
 import { proposedGraph, reviewedGraph } from '../src/proposals'
 import type { CanvasDoc } from '../src/shared'
@@ -59,6 +60,93 @@ test('Quick Chat and nodes can update either or both text fields using a referen
     assert.deepEqual(graph, original)
   }
 })
+
+function graphEditor(source?: { canvasId: string; nodeId: string }) {
+  const graph = reviewedGraph(proposedGraph(proposal), 'accept')
+  const [draft, review] = graph.nodes
+  review.needs = [{ kind: 'source', producerIds: [draft.id], reason: 'Read the draft.' }]
+  const doc = { id: 'release', projectId: 'website', graph, progress: [], activity: [] }
+  const live = new LiveCanvases(() => [doc], () => assert.fail(), undefined, undefined, async (canvasId, edit) => {
+    assert.equal(canvasId, doc.id)
+    const { graph, nodeId } = editGraph(doc.graph, [], edit)
+    doc.graph = graph
+    return { nodeId }
+  })
+  const call = live.forMentions(doc.projectId, [{ id: doc.id, start: 0, end: 8 }], source)!
+  const edit = (name: string, args: object) => call(name, { canvasId: doc.id, ...args })
+  const add = async (id: string, outgoing: boolean, title: string) => {
+    const result = await edit('graphit_add_node', { x: 0, y: 0, title, port: { id, outgoing } }) as { nodeId: string }
+    assert.equal(doc.graph.nodes.find(node => node.id === result.nodeId)?.title, title)
+    return result.nodeId
+  }
+  return { doc, draft: draft.id, review: review.id, edit, add }
+}
+
+for (const source of [undefined, { canvasId: 'editor', nodeId: 'plan' }]) {
+  const agent = source ? 'Node' : 'Quick Chat'
+  test(agent + ' can add standalone or connected nodes and edit them by their returned IDs', async () => {
+    const { doc, review, edit, add } = graphEditor(source)
+    const before = structuredClone(doc.graph)
+    const publish = await add(review, true, 'Publish')
+    const format = await add(publish, false, 'Format')
+    const first = { source: review, target: publish }
+    const second = { source: format, target: publish }
+    assert.deepEqual(doc.graph.edges, [...before.edges, first, second])
+    const positions = [{ nodeId: publish, x: 800, y: 120 }, { nodeId: format, x: 400, y: -120 }]
+    await edit('graphit_move_nodes', { positions })
+    for (const { nodeId, x, y } of positions) {
+      const node = doc.graph.nodes.find(n => n.id === nodeId)!
+      assert.deepEqual([node.x, node.y], [x, y])
+    }
+    await edit('graphit_disconnect_nodes', first)
+    assert.deepEqual(doc.graph.edges, [...before.edges, second])
+    const edge = { source: review, target: format }
+    await edit('graphit_connect_nodes', edge)
+    assert.deepEqual(doc.graph.edges, [...before.edges, second, edge])
+    await edit('graphit_remove_nodes', { nodeIds: [format, publish] })
+    assert.deepEqual(doc.graph, before)
+
+    const { nodeId } = await edit('graphit_add_node', { x: 0, y: 0 }) as { nodeId: string }
+    assert.ok(!before.nodes.some(node => node.id === nodeId))
+    assert.ok(doc.graph.nodes.some(node => node.id === nodeId))
+    assert.deepEqual(doc.graph.edges, before.edges)
+  })
+
+  test(agent + ' rejects malformed edits, cycles and required producer removal without partial changes', async () => {
+    const { doc, draft, review, edit, add } = graphEditor(source)
+    const publish = await add(review, true, 'Publish')
+    const before = structuredClone(doc)
+    const point = { x: 12, y: 34 }
+    const position = { nodeId: publish, ...point }
+    const port = { id: review, outgoing: true }
+    for (const [tool, args, reason = /invalid.*arguments/i] of [
+      ['graphit_connect_nodes', { source: publish, target: draft }, /cycle/i],
+      ['graphit_disconnect_nodes', { source: draft, target: review }, /needs/i],
+      ['graphit_remove_nodes', { nodeIds: [publish, draft] }, /needs/i],
+      ['graphit_remove_nodes', { nodeIds: [publish, 'missing'] }, /not found/i],
+      ['graphit_move_nodes', { positions: [position, { ...point, nodeId: 'missing' }] }, /not found/i],
+      ['graphit_add_node', { ...point, port: { ...port, id: 'missing' } }, /not found/i],
+      ['graphit_add_node', { ...point, pending: false }],
+      ['graphit_add_node', { ...point, port: { ...port, nodeId: draft } }],
+      ['graphit_add_node', { ...point, port: { ...port, outgoing: 'false' } }],
+      ['graphit_add_node', { ...point, port: { ...port, id: ' ' } }],
+      ['graphit_move_nodes', { positions: [] }],
+      ['graphit_move_nodes', { positions: [position, { nodeId: review, ...point, y: Infinity }] }],
+      ['graphit_move_nodes', { positions: [{ ...position, title: 'Changed' }] }],
+      ['graphit_move_nodes', { positions: [position, position] }, /distinct/i],
+      ['graphit_remove_nodes', { nodeIds: [] }],
+      ['graphit_remove_nodes', { nodeIds: [publish, ' '] }],
+      ['graphit_remove_nodes', { nodeIds: [publish, publish] }, /distinct/i],
+      ['graphit_remove_nodes', { nodeIds: [publish], projectId: doc.projectId }],
+      ['graphit_connect_nodes', { source: draft, target: '' }],
+      ['graphit_connect_nodes', { source: draft, target: publish, kind: 'disconnect' }],
+      ['graphit_disconnect_nodes', { source: review, target: publish, nodeId: draft }],
+    ] as const) {
+      await assert.rejects(edit(tool, args), reason, tool)
+      assert.deepEqual(doc, before, tool)
+    }
+  })
+}
 
 test('a node edit needs valid text, both IDs and current access to the whole canvas in this project', async () => {
   const graph = reviewedGraph(proposedGraph(proposal), 'accept')

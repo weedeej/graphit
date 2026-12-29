@@ -12,17 +12,13 @@ import {
 import type { Adoption } from './git-compare'
 import { UpdateError } from './github-updates'
 import { RequiredProducerError, type GraphEdit } from './graph-edits'
+import { graphToolFields, id, invalidArguments, nodeFields } from './graph-tool-inputs'
 import type { NodeInputPatch } from './node-inputs'
 import { pinKinds, pinScopes } from './project-pins'
 import { cyberAccessPrograms, type OpenedProject, type RunMode } from './shared'
 
-const invalidArguments = 'Use only the arguments shown in tools/list.'
-const id = z.string().regex(/\S/, 'Use a non-blank ID from graphit_list_targets.')
 const canvasIds = { projectId: id, canvasId: id }
 const nodeIds = { ...canvasIds, nodeId: id }
-const nodeFields = { title: z.string().optional(), instruction: z.string().optional() }
-const coordinates = { x: z.number(), y: z.number() }
-const edge = { source: id, target: id }
 const nonblank = z.string().regex(/\S/)
 const launchIds = { ...canvasIds, requestId: nonblank }
 const dispatchIds = { ...canvasIds, runId: nonblank, dispatchId: nonblank }
@@ -810,7 +806,7 @@ export function createExternalMcpServer(
 
   tool('graphit_add_node', 'write',
     'Add a node at canvas coordinates and return its nodeId. To connect from an existing node, use its ID and outgoing=true in port. Use false for the reverse.',
-    { ...canvasIds, ...coordinates, ...nodeFields, port: z.strictObject({ id, outgoing: z.boolean() }, { error: invalidArguments }).optional() },
+    { projectId: id, ...graphToolFields.add },
     ({ projectId, canvasId, ...args }, scope) => edit(projectId, canvasId, scope, { kind: 'add', ...args }))
 
   tool('graphit_edit_node', 'write',
@@ -819,19 +815,19 @@ export function createExternalMcpServer(
     ({ projectId, canvasId, ...args }, scope) => edit(projectId, canvasId, scope, { kind: 'edit', ...args }))
 
   tool('graphit_move_nodes', 'write', 'Move nodes to absolute canvas coordinates.',
-    { ...canvasIds, positions: z.array(z.strictObject({ nodeId: id, ...coordinates }, { error: invalidArguments })).nonempty() },
+    { projectId: id, ...graphToolFields.move },
     ({ projectId, canvasId, positions }, scope) => edit(projectId, canvasId, scope, { kind: 'move', positions }))
 
   tool('graphit_remove_nodes', 'write', 'Remove nodes and their incident connections.',
-    { ...canvasIds, nodeIds: z.array(id).nonempty() },
+    { projectId: id, ...graphToolFields.remove },
     ({ projectId, canvasId, nodeIds }, scope) => edit(projectId, canvasId, scope, { kind: 'remove', nodeIds }))
 
   tool('graphit_connect_nodes', 'write', 'Connect source to target by node ID without creating a cycle.',
-    { ...canvasIds, ...edge },
+    { projectId: id, ...graphToolFields.connect },
     ({ projectId, canvasId, ...args }, scope) => edit(projectId, canvasId, scope, { kind: 'connect', ...args }))
 
   tool('graphit_disconnect_nodes', 'write', 'Remove the connection from source to target by node ID.',
-    { ...canvasIds, ...edge },
+    { projectId: id, ...graphToolFields.disconnect },
     ({ projectId, canvasId, ...args }, scope) => edit(projectId, canvasId, scope, { kind: 'disconnect', ...args }))
 
   tool('graphit_set_start_node', 'write', 'Choose the Start Node for this canvas.',

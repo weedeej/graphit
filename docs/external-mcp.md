@@ -9,7 +9,7 @@ Graphit starts a [Streamable HTTP](https://modelcontextprotocol.io/specification
 3. In the client, choose **Streamable HTTP**, paste the URL including `/mcp`, and send the header `Authorization: Bearer <key>` with every request. If the client has a bearer token field, enter only the key. Keep the key out of URLs, command history and source control.
 4. Connect and run `tools/list` to see the available tools and their input schemas.
 
-In each authorized project, a client can read graphs and rules, edit canvases, select models, start and stop runs, and read, message or close the shared Quick Chat. It can also [review and revert eligible edits, stage files and commit locally](#git-review-and-local-commits) and [compare experiments and adopt changes](#isolated-branches-and-adoption). Any key can inspect provider metadata, list models for saved providers and read profile settings. Only **All projects** keys can add a new project folder, create isolated branches, manage providers or change automatic canvas completion.
+In each authorized project, a client can read graphs and rules, edit canvases, select models, start and stop runs, and read, message or close the shared Quick Chat. It can also [review and revert eligible edits, stage files and commit locally](#git-review-and-local-commits) and [compare experiments and adopt changes](#isolated-branches-and-adoption). Any key can inspect provider metadata, list models for saved providers and read profile settings. Only **All projects** keys can add a new project folder, create isolated branches, manage providers, change automatic canvas completion or [request a Graphit update](#graphit-updates).
 
 Use a separate key per client. The public key ID is the client's `connectionId` across stateless HTTP requests. Clients sharing a key share the same identity and access. To end access, revoke the matching ID under **Authorization Keys**. To change a scope, create a replacement key and revoke the old one.
 
@@ -144,6 +144,20 @@ For results, code and pins, supply optional `editedText` inside `selection` to r
 Only **All projects** keys can discover or call the provider save and delete tools or change automatic completion. To reopen a completed canvas, use `graphit_set_canvas_completed` with `completed` set to `false`.
 
 Provider results never include the saved API key or header values. On edit, omit `apiKey` to keep it or send `""` to clear it. Omit `headers` to keep all headers or supply a replacement array of `{ name, value }` entries. Omit `value` for an existing header to keep its value. Send `[]` to remove all headers. Changing the URL origin requires replacing or removing saved credentials. Use the desktop or a trusted local client when entering secrets.
+
+## Graphit updates
+
+Only **All projects** keys can discover or call these tools. They share the running Windows desktop's **Settings → Updates** state.
+
+| Tool | Arguments | Result alongside `connectionId` |
+| --- | --- | --- |
+| `graphit_get_update_status` | `{}` | Reads `currentVersion`, `checked`, any `availableVersion` and any active `operation` without contacting GitHub. |
+| `graphit_check_for_updates` | `{}` | Checks the latest stable release of `weedeej/graphit` on GitHub. Returns `currentVersion`, `checked: true` and `availableVersion` when a newer release exists. |
+| `graphit_install_update` | `version` | Pass the exact `availableVersion` from the latest check. Returns `version` and `launched`. Local cancellation returns `launched: false`. |
+
+An install request opens a confirmation on the Graphit desktop. The person at that computer must approve the download and closure of Graphit. Finish active runs and Git operations and close all Quick Chats first. Graphit checks again before launching setup, so new work can block the update. Clients cannot supply a URL, installer path, launch arguments or confirmation.
+
+After approval, Graphit checks that the release is unchanged and verifies the installer digest and Graphit signature. For private releases the desktop needs [GitHub CLI access](../README.md#install-and-update). A successful launch opens interactive setup and Graphit closes after pending replies drain. Reconnect after Graphit restarts and use `graphit_get_update_status` to verify the installed version. Check again before requesting another update.
 
 ## Inspect and change model choices
 

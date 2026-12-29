@@ -1,9 +1,14 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, safeStorage, session, shell, webFrameMain } from 'electron'
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { once } from 'node:events'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { createApplication, errorMessage } from './application'
 import { BrowserPreviews, previewScheme } from './browser-preview'
+import { ExternalTargetError } from './external-targets'
+import { createGitHubUpdates } from './github-updates'
 import { installPreviewInspection } from './preview-inspection'
 import type { GraphitSource } from './project-rules'
 
@@ -76,20 +81,65 @@ function startDesktop() {
   type Delivery = [channel: string, ...args: unknown[]]
   let connection: { frame: Electron.WebFrameMain; queue?: Delivery[] } | undefined
   let choosing = false
+  const unsaved = new Set<string>()
+  let setup: 'awaiting-reply' | 'started' | undefined
+  const currentVersion = app.getVersion()
+  // Distinct profile locks must not share downloaded executables or cleanup.
+  const local = process.env.LOCALAPPDATA && /^[a-z]:[\\/]/i.test(process.env.LOCALAPPDATA)
+    ? process.env.LOCALAPPDATA : join(app.getPath('home'), 'AppData', 'Local')
+  const cacheDir = join(local, 'Graphit', 'Updates', createHash('sha256').update(userData.toLowerCase()).digest('hex'))
   const application = createApplication({
     userData, sourceRoot: GRAPHIT_SOURCE_ROOT, safeStorage, previews,
     openWeb: href => shell.openExternal(href), onIdle: quitIfIdle,
+    updates: process.platform === 'win32' ? {
+      currentVersion, ...createGitHubUpdates({ currentVersion, cacheDir }),
+      async confirm(version, external) {
+        const win = updateWindow()
+        const { response } = await dialog.showMessageBox(win, {
+          type: 'question', title: 'Graphit', message: 'Update Graphit to ' + version + '?',
+          detail: (external ? 'An external MCP client requested this update. ' : '') +
+            'Graphit will download and verify the update from GitHub, then close and open Graphit Setup.',
+          buttons: ['Cancel', 'Download and update'], defaultId: 0, cancelId: 0, noLink: true,
+        })
+        return response === 1 && win === updateWindow()
+      },
+      async launch(installer, version, external) {
+        const win = updateWindow()
+        if (installer !== join(cacheDir, 'Graphit-Setup-' + version + '.exe')) {
+          throw new Error('Invalid Graphit installer.')
+        }
+        win.setEnabled(false)
+        try {
+          const child = spawn(installer, [], { cwd: cacheDir, detached: true, stdio: 'ignore', shell: false })
+          await once(child, 'spawn')
+          child.unref()
+          setup = external ? 'started' : 'awaiting-reply'
+        } catch {
+          if (!win.isDestroyed()) win.setEnabled(true)
+          throw new ExternalTargetError('Could not open Graphit Setup. Check your Windows permissions and try again.')
+        }
+      },
+    } : undefined,
   })
   const commands = application.desktop
   commands.subscribe(send)
   void application.startMcpServer()
 
   function quitIfIdle() {
-    if (!quitting && !window && application.isIdle()) app.quit()
+    if (!quitting && (!window || setup === 'started') && application.isIdle()) app.quit()
   }
   function currentWindow() {
     if (quitting || !window || window.isDestroyed()) throw new Error('Unknown Graphit window.')
     return window
+  }
+  function updateWindow() {
+    const win = currentWindow()
+    if (choosing || !connection || connection.queue || connection.frame !== win.webContents.mainFrame ||
+        connection.frame.url !== pathToFileURL(page).href || win.webContents.isCrashed()) {
+      throw new ExternalTargetError('Open Graphit and finish any open dialogs before updating.')
+    }
+    if (unsaved.size) throw new ExternalTargetError('Resolve unsaved canvas changes before updating.')
+    return win
   }
   function send(...delivery: Delivery) {
     if (!connection) return
@@ -128,6 +178,7 @@ function startDesktop() {
     const frame = currentWindow().webContents.mainFrame
     if (connection?.frame === frame) return commands.snapshot()
     const snapshot = application.attachDesktop()
+    unsaved.clear()
     connection = { frame, queue: [] }
     return snapshot
   })
@@ -188,8 +239,17 @@ function startDesktop() {
   handle('set-canvas-completed', commands.setCanvasCompleted)
   handle('set-auto-complete-days', commands.setAutoCompleteDays)
   handle('interact', commands.interact)
-  handle('set-canvas-groups', commands.setCanvasGroups)
-  handle('save', commands.save)
+  // A failed canvas save leaves the draft in the renderer. Keep that window
+  // alive until the user has saved the draft or closed the window themselves.
+  async function saveCanvas(id: string, write: Promise<void>) {
+    const origin = connection
+    unsaved.add(id)
+    await write
+    if (connection === origin) unsaved.delete(id)
+  }
+  handle('set-canvas-groups', (...args: Parameters<typeof commands.setCanvasGroups>) =>
+    saveCanvas(args[0], commands.setCanvasGroups(...args)))
+  handle('save', (...args: Parameters<typeof commands.save>) => saveCanvas(args[1], commands.save(...args)))
   handle('answer-prompt', commands.answerPrompt)
   handle('steer', commands.steer)
   handle('run', commands.run)
@@ -200,6 +260,14 @@ function startDesktop() {
   handle('mcp-server-status', commands.mcpServerStatus)
   handle('create-mcp-key', commands.createMcpKey)
   handle('revoke-mcp-key', commands.revokeMcpKey)
+  handle('get-update-status', commands.getUpdateStatus)
+  handle('check-for-updates', commands.checkForUpdates)
+  handle('install-update', commands.installUpdate)
+  handle('update-acknowledged', () => {
+    if (setup !== 'awaiting-reply') return
+    setup = 'started'
+    setImmediate(quitIfIdle)
+  })
   handle('codex-status', commands.codexStatus)
   handle('list-models', commands.listModels)
   handle('compare-experiments', commands.compareExperiments)
@@ -217,7 +285,7 @@ function startDesktop() {
   handle('save-chat-result-notes', commands.saveChatResultNotes)
 
   function openCanvas() {
-    if (quitting) return
+    if (quitting || setup) return
     if (window && !window.isDestroyed()) {
       if (window.isMinimized()) window.restore()
       if (!window.isVisible()) window.show()

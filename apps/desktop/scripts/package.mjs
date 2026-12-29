@@ -2,8 +2,8 @@ import { cp, mkdir, mkdtemp, open, readFile, readdir, writeFile } from 'node:fs/
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 // Under ELECTRON_RUN_AS_NODE the bare ESM import resolves to the built-in API.
 import electron from 'electron/index.js'
-import { Resvg } from '@resvg/resvg-js'
-import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit'
+import { NtExecutable, NtExecutableResource, Resource } from 'resedit'
+import { windowsIcons } from './windows-icons.mjs'
 
 if (process.platform !== 'win32') throw new Error('Build Graphit.exe on Windows.')
 const repository = resolve(import.meta.dirname, '../../..')
@@ -53,14 +53,7 @@ async function packageGraphit(output, dist) {
 
   const exe = NtExecutable.from(await readFile(electron), { ignoreCert: true })
   const resources = NtExecutableResource.from(exe)
-  const svg = await readFile(join(dist, 'icon.svg'))
-  const icons = [16, 32, 48, 64, 128, 256].map((size) => {
-    const image = new Resvg(svg, {
-      font: { sansSerifFamily: 'Segoe UI' },
-      fitTo: { mode: 'width', value: size },
-    })
-    return Data.RawIconItem.from(image.render().asPng(), size, size, 32)
-  })
+  const icons = await windowsIcons(dist)
   for (const group of Resource.IconGroupEntry.fromEntries(resources.entries)) {
     Resource.IconGroupEntry.replaceIconsForResource(resources.entries, group.id, group.lang, icons)
   }

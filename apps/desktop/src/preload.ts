@@ -105,6 +105,13 @@ const graphit: Graphit = {
   mcpServerStatus: () => invoke('mcp-server-status'),
   createMcpKey: projectIds => invoke('create-mcp-key', projectIds),
   revokeMcpKey: id => invoke('revoke-mcp-key', id),
+  getUpdateStatus: () => invoke('get-update-status'),
+  checkForUpdates: () => invoke('check-for-updates'),
+  async installUpdate(version) {
+    const result = await invoke<Awaited<ReturnType<Graphit['installUpdate']>>>('install-update', version)
+    if (result.launched) void invoke('update-acknowledged')
+    return result
+  },
   async sendChat(...args) {
     const turnId = crypto.randomUUID()
     const channel = 'chat-finished-' + turnId

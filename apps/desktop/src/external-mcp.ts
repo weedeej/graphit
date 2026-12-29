@@ -10,6 +10,7 @@ import {
   ExternalTargetError, externalProject, externalProjects, externalTargets, parseExternalTarget, resolveExternalTarget, targetUnavailable,
 } from './external-targets'
 import type { Adoption } from './git-compare'
+import { UpdateError } from './github-updates'
 import { RequiredProducerError, type GraphEdit } from './graph-edits'
 import type { NodeInputPatch } from './node-inputs'
 import { pinKinds, pinScopes } from './project-pins'
@@ -84,6 +85,7 @@ const picks = z.array(z.strictObject({
 const gitRequest = z.strictObject({ ...checkout, picks }, { error: invalidArguments })
 const gitHelp = 'Reuse the file from graphit_git_diff and the latest review.revision, including after comments. ' + liveHelp
 type SettingsOperations = 'codexStatus' | 'listModels' | 'listProviders' | 'saveProvider' | 'deleteProvider' |
+  'getUpdateStatus' | 'checkForUpdates' | 'installUpdate' |
   'setAutoCompleteDays' | 'setModelPreference' | 'getModelSettings' | 'setModelSettings'
 type IncludeProject = (projectId: string) => boolean
 type ToolData = Record<string, unknown>
@@ -164,7 +166,8 @@ export function createExternalMcpServer(
         return { structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] }
       } catch (error) {
         // Filesystem and provider errors may include private paths or settings.
-        const text = error instanceof ExternalTargetError ? error.message : 'Operation unavailable. Check the arguments and your access.'
+        const text = error instanceof ExternalTargetError || error instanceof UpdateError
+          ? error.message : 'Operation unavailable. Check the arguments and your access.'
         return { isError: true, content: [{ type: 'text', text }] }
       }
     })
@@ -305,6 +308,17 @@ export function createExternalMcpServer(
 
   tool('graphit_get_codex_status', 'read', 'Check Codex installation, version and sign-in status.', {},
     async () => ({ status: await application.codexStatus() }))
+
+  if (allProjects?.() === true) {
+    tool('graphit_get_update_status', 'read', 'Read the running Graphit version and last update check without contacting GitHub.',
+      {}, () => application.getUpdateStatus())
+    tool('graphit_check_for_updates', 'write', 'Check GitHub for a newer stable version of Graphit.',
+      {}, () => application.checkForUpdates())
+    tool('graphit_install_update', 'write',
+      'Request a desktop confirmation to download and verify the availableVersion, close idle Graphit and open interactive setup.',
+      { version: nonblank }, ({ version }, _, signal) =>
+        application.installUpdate(version, revoked ? AbortSignal.any([signal, revoked]) : signal))
+  }
 
   tool('graphit_list_providers', 'read', 'List saved providers with key presence and header names only.', {},
     async () => ({ providers: await application.listProviders() }))

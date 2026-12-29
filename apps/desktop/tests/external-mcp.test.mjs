@@ -16,10 +16,10 @@ function fixture(t) {
     for (const client of clients) await client.close()
     await host.close()
   })
-  async function connect(connectionId, authorize = () => true) {
+  async function connect(connectionId, authorize = () => true, allProjects) {
     const client = new Client({ name: 'external-client', version: 'test' })
     clients.push(client)
-    const server = host.server({ connectionId, authorize })
+    const server = host.server({ connectionId, authorize, allProjects })
     const [local, remote] = InMemoryTransport.createLinkedPair()
     await server.connect(local)
     await client.connect(remote)
@@ -62,7 +62,7 @@ test('an independent MCP client discovers and resolves desktop targets without r
   const before = desktop.snapshot()
   const { canvases: [{ projectId, id: canvasId, graph }] } = before
   const connectionId = 'reader'
-  const client = await connect(connectionId)
+  const client = await connect(connectionId, undefined, () => true)
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map(tool => tool.name).sort(), expectedTools)
   const schema = tools.find(tool => tool.name === resolve).inputSchema

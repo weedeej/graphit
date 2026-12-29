@@ -1,5 +1,6 @@
 import type { ChildNeed } from './child-needs'
 import type { CodexAnswer, CodexPrompt } from './codex-request'
+import type { UpdateStatus } from './github-updates'
 import type {
   GitCommitAction, GitCommitPreview, GitCommitRequest, GitFileRequest, GitRepository, GitReview, GitReviewAction,
   GitReviewFile, GitStageAction, GitTarget, GitUpdate,
@@ -77,7 +78,12 @@ export type ProviderInput = {
 export type ModelSettingsTarget =
   | { projectId: string; canvasId: string; nodeId?: string }
   | { projectId: string; chatId: string }
+export type UpdateState = UpdateStatus & {
+  checked: boolean
+  operation?: 'checking' | 'confirming' | 'downloading' | 'launching'
+}
 export type SettingsChange =
+  | { kind: 'updates'; state: UpdateState }
   | { kind: 'model'; target: ModelSettingsTarget; settings?: ModelSettings; lastInteractedAt?: number }
   | { kind: 'preference'; projectId: string; scope: ModelPreferenceScope; settings?: ModelSettings }
   | { kind: 'providers'; providers: Provider[]; removed?: string }
@@ -349,6 +355,9 @@ export interface Graphit {
   mcpServerStatus(): Promise<McpServerStatus>
   createMcpKey(projectIds: McpAuthorizationKey['projectIds']): Promise<{ key: McpAuthorizationKey; token: string }>
   revokeMcpKey(id: string): Promise<void>
+  getUpdateStatus(): Promise<UpdateState>
+  checkForUpdates(): Promise<UpdateState>
+  installUpdate(version: string): Promise<{ version: string; launched: boolean }>
   sendChat(chatId: string, projectId: string, message: string, settings?: ModelSettings, mentions?: Mention[],
     context?: ContextLinks): Promise<string>
   openChat?(chatId: string, projectId: string): Promise<void>

@@ -35,6 +35,66 @@ async function settings(t, prepare) {
   return { page, button, dialog, field }
 }
 
+test('Updates checks on demand, shows version and failures, and sends only the offered version to setup', async t => {
+  const { page, button, dialog } = await settings(t)
+  await page.setViewportSize({ width: 740, height: 480 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.evaluate(() => {
+    const initial = { currentVersion: '1.0.0', checked: false }
+    window.graphit.getUpdateStatus = async () => initial
+    window.graphit.onSettingsChanged = callback => {
+      window.publishUpdate = state => callback({ kind: 'updates', state: { ...initial, ...state } })
+      return () => {}
+    }
+    window.graphit.checkForUpdates = () => new Promise((resolve, reject) => {
+      window.finishCheck = result => result instanceof Error ? reject(result) : resolve({ ...initial, checked: true, ...result })
+    })
+    window.graphit.installUpdate = (...args) => new Promise(resolve => {
+      window.requestedUpdate = args
+      window.finishUpdate = () => resolve({ version: args[0], launched: false })
+    })
+  })
+  await button('Updates').click()
+  const status = dialog.getByRole('status', { name: 'Graphit version' })
+  const check = button('Check for updates'), update = button('Update')
+  await status.getByText('1.0.0').waitFor()
+  assert.equal(await page.evaluate(() => !!window.finishCheck), false)
+  assert.equal(await update.count(), 0)
+  await check.click()
+  await status.getByText('Checking…').waitFor()
+  assert.ok(await check.isDisabled())
+  await page.evaluate(() => window.finishCheck(new Error('Could not reach GitHub.')))
+  await dialog.getByRole('alert').filter({ hasText: 'Could not reach GitHub.' }).waitFor()
+  await check.click()
+  await page.evaluate(() => window.finishCheck({}))
+  await status.getByText('Up to date').waitFor()
+  assert.equal(await dialog.getByRole('alert').count(), 0)
+  assert.equal(await update.count(), 0)
+  await check.click()
+  await page.evaluate(() => window.finishCheck({ availableVersion: '1.0.1' }))
+  await status.getByText('1.0.1 available').waitFor()
+  await update.click()
+  await status.getByText('Awaiting confirmation…').waitFor()
+  assert.deepEqual(await page.evaluate(() => window.requestedUpdate), ['1.0.1'])
+  assert.ok(await check.isDisabled() && await update.isDisabled())
+  await page.evaluate(() => window.finishUpdate())
+  await status.getByText('1.0.1 available').waitFor()
+  assert.ok(await update.isEnabled())
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.evaluate(() => window.publishUpdate({ checked: true, availableVersion: '1.0.2', operation: 'downloading' }))
+  await status.getByText('Downloading and verifying…').waitFor()
+  assert.ok(await check.isDisabled() && await update.isDisabled())
+  assert.ok(await status.evaluate(row => row.scrollWidth <= row.clientWidth))
+  await page.evaluate(() => window.publishUpdate({ checked: true, availableVersion: '1.0.2' }))
+  await status.getByText('1.0.2 available').waitFor()
+  await page.evaluate(() => {
+    window.graphit.installUpdate = async () => { throw new Error('Close all Quick Chats before updating.') }
+  })
+  await update.click()
+  await dialog.getByRole('alert').filter({ hasText: 'Close all Quick Chats' }).waitFor()
+  await button('Close settings').click()
+})
+
 test('MCP Server copies the URL and new key, keeps project scope and revokes a selected key', async t => {
   const { page, button, dialog, field } = await settings(t, page => page.addInitScript(() => {
     const load = window.graphit.load

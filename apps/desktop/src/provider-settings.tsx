@@ -1,8 +1,8 @@
 import { startTransition, useActionState, useEffectEvent, useLayoutEffect, useOptimistic, useRef, useState, type FormEvent } from 'react'
-import { Boxes, Pencil, Plug, Plus, Server, SquareTerminal, Trash2, Workflow, X } from 'lucide-react'
+import { Boxes, Download, Pencil, Plug, Plus, RefreshCw, Server, SquareTerminal, Trash2, Workflow, X } from 'lucide-react'
 import { McpSettings } from './mcp-settings'
 import { ModelSettingsPicker, useProviderList } from './model-settings'
-import type { CodexStatus, ModelSettings, Project, Provider } from './shared'
+import type { CodexStatus, ModelSettings, Project, Provider, UpdateState } from './shared'
 import { message, type Workspace } from './workspace'
 import './provider-settings.css'
 
@@ -16,6 +16,67 @@ function CliStatus({ status }: { status?: CodexStatus | null }) {
       <strong className={status?.signedIn ? 'signed-in' : undefined}>{label}</strong>
     </div>
   )
+}
+
+function Updates() {
+  const [state, setState] = useState<UpdateState>()
+  const [pending, setPending] = useState<UpdateState['operation']>()
+  const [error, setError] = useState('')
+  useLayoutEffect(() => {
+    let loading = true
+    const unsubscribe = window.graphit.onSettingsChanged(change => {
+      if (change.kind !== 'updates') return
+      loading = false
+      setState(change.state)
+      if (change.state.operation) setError('')
+    })
+    window.graphit.getUpdateStatus().then(status => {
+      if (loading) setState(status)
+    }).catch(e => { if (loading) setError(message(e)) })
+    return () => {
+      loading = false
+      unsubscribe()
+    }
+  }, [])
+
+  async function request(version?: string) {
+    setPending(version ? 'confirming' : 'checking')
+    setError('')
+    try {
+      if (version) await window.graphit.installUpdate(version)
+      else setState(await window.graphit.checkForUpdates())
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setPending(undefined)
+    }
+  }
+  const operation = state?.operation ?? pending
+  const available = state?.availableVersion
+  const label = operation ? {
+    checking: 'Checking…', confirming: 'Awaiting confirmation…',
+    downloading: 'Downloading and verifying…', launching: 'Opening setup…',
+  }[operation] : available ? available + ' available' : state?.checked ? 'Up to date' : ''
+
+  return <>
+    <div className="update-settings">
+      <h3 id="updates-title">Updates</h3>
+      <div className="cli-status" role="status" aria-label="Graphit version">
+        <img src="./icon.svg" alt="" width="20" height="20" />Graphit
+        <span>{state?.currentVersion}</span>
+        {label && <strong className={operation ? undefined : available ? 'available' : 'signed-in'}>{label}</strong>}
+      </div>
+      {error && <div role="alert">{error}</div>}
+    </div>
+    <footer>
+      <button className={available ? undefined : 'run'} disabled={!state || !!operation} onClick={() => request()}>
+        <RefreshCw />Check for updates
+      </button>
+      {available && <button className="run" disabled={!!operation} onClick={() => request(available)}>
+        <Download />Update
+      </button>}
+    </footer>
+  </>
 }
 
 function CliGuide({ status }: { status: CodexStatus | null }) {
@@ -43,7 +104,7 @@ function showModelError(alert: HTMLDivElement | null) {
 export function ProviderSettings({ close, onConnected, project, projects, autoCompleteDays, setAutoCompleteDays,
   setModelPreference, forgetProviderPreferences }: SettingsProps) {
   const dialog = useRef<HTMLDialogElement>(null)
-  const [category, setCategory] = useState<'providers' | 'canvases' | 'models' | 'mcp'>('providers')
+  const [category, setCategory] = useState<'providers' | 'canvases' | 'models' | 'mcp' | 'updates'>('providers')
   const [status, setStatus] = useState<CodexStatus | null>()
   const [checking, setChecking] = useState<'status' | 'codex' | Provider | undefined>('status')
   const { providers, setProviders, error, setError } = useProviderList()
@@ -185,6 +246,10 @@ export function ProviderSettings({ close, onConnected, project, projects, autoCo
             disabled={busy} onClick={() => setCategory('mcp')}>
             <Server />MCP Server
           </button>
+          <button aria-current={category === 'updates' ? 'page' : undefined} aria-controls="updates"
+            disabled={busy} onClick={() => setCategory('updates')}>
+            <RefreshCw />Updates
+          </button>
         </nav>
         <section id="providers" aria-labelledby="providers-title" hidden={category !== 'providers'}>
           {editing ? <>
@@ -287,6 +352,9 @@ export function ProviderSettings({ close, onConnected, project, projects, autoCo
         </section>
         <section id="mcp-server" aria-labelledby="mcp-server-title" hidden={category !== 'mcp'}>
           {category === 'mcp' && <McpSettings projects={projects} busy={busy} setSaving={setSaving} />}
+        </section>
+        <section id="updates" aria-labelledby="updates-title" hidden={category !== 'updates'}>
+          {category === 'updates' && <Updates />}
         </section>
       </div>
     </dialog>

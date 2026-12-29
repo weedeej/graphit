@@ -42,6 +42,7 @@ if (reuse) {
 }
 if (target === 'Graphit.exe') {
   inputs.add('scripts/package.mjs')
+  inputs.add('scripts/windows-icons.mjs')
   const { packageIntermediate } = await import('./package.mjs')
   await packageIntermediate(staging, outdir)
 }

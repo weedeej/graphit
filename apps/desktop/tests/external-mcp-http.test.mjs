@@ -53,6 +53,131 @@ async function fixture(t, headers = {}, profile) {
   return { host, url, connect, restart }
 }
 
+const updateStatus = 'graphit_get_update_status', check = 'graphit_check_for_updates', install = 'graphit_install_update'
+const currentVersion = '1.0.0', version = '1.0.1'
+const offer = { currentVersion, availableVersion: version }
+
+test('Graphit updates require All projects, the checked version and local approval, and reply before shutdown', async t => {
+  let approve = false, checked = false, downloaded = false, setup
+  const confirmations = []
+  const updates = {
+    currentVersion,
+    check: async () => { checked = true; return offer },
+    confirm: async (version, external) => { confirmations.push({ version, external }); return approve },
+    download: async () => { downloaded = true; return join(host.root, 'Graphit-Setup-' + version + '.exe') },
+    launch: async path => { setup = path },
+  }
+  const { host, connect } = await fixture(t, {}, { updates, onIdle() { if (setup) host.shutdown() } })
+  const { desktop } = host
+  const project = desktop.snapshot().projects[0].id
+  const limited = await connect((await desktop.createMcpKey([project])).token)
+  const { key, token } = await desktop.createMcpKey('all')
+  const client = await connect(token)
+  const { tools } = await client.listTools()
+  const restricted = (await limited.listTools()).tools
+  for (const name of [updateStatus, check, install]) {
+    const schema = tools.find(tool => tool.name === name).inputSchema
+    assert.deepEqual(Object.keys(schema.properties), name === install ? ['version'] : [])
+    assert.equal(schema.additionalProperties, false)
+    assert.ok(!restricted.some(tool => tool.name === name))
+    await assert.rejects(limited.callTool({ name, arguments: name === install ? { version } : {} }), /Tool unavailable/)
+  }
+  const connectionId = key.id
+  assert.deepEqual(await call(client, updateStatus), { connectionId, currentVersion, checked: false })
+  assert.equal(checked, false)
+  const denied = async args => {
+    const result = await client.callTool({ name: install, arguments: args })
+    assert.equal(result.isError, true)
+    assert.equal(result.structuredContent, undefined)
+    return result.content[0].text
+  }
+  assert.match(await denied({ version }), /Check for updates/)
+  const status = { ...offer, checked: true }
+  assert.deepEqual(await call(client, check), { ...status, connectionId })
+  assert.deepEqual(await desktop.getUpdateStatus(), status)
+  assert.deepEqual(await desktop.checkForUpdates(), status)
+  assert.deepEqual(await call(client, updateStatus), { ...status, connectionId })
+  for (const args of [{}, { version: currentVersion }, { version: '../Setup.exe' }, { version, confirm: true },
+    { version, url: 'https://example.org' }, { version, path: 'C:\\Setup.exe' }]) await denied(args)
+  assert.deepEqual(confirmations, [])
+  await desktop.openChat('draft', project)
+  assert.match(await denied({ version }), /Close all Quick Chats/)
+  assert.equal(desktop.snapshot().live.chats[0].id, 'draft')
+  await desktop.closeChat('draft')
+  const declined = await desktop.installUpdate(version)
+  assert.deepEqual(declined, { version, launched: false })
+  assert.deepEqual(await call(client, install, { version }), { ...declined, connectionId })
+  assert.deepEqual(confirmations, [{ version, external: false }, { version, external: true }])
+  assert.equal(downloaded, false)
+  assert.equal(setup, undefined)
+  approve = true
+  assert.deepEqual(await call(client, install, { version }), { connectionId, version, launched: true })
+  assert.equal(setup, join(host.root, 'Graphit-Setup-' + version + '.exe'))
+  assert.throws(() => desktop.snapshot(), /shut down/)
+})
+
+test('Updates preserve drafts opened during a download, prevent concurrent launches and recover from failures', async t => {
+  let finish, launched = false
+  const updates = {
+    currentVersion, check: async () => offer, confirm: async () => true,
+    download: async () => new Promise(resolve => { finish = resolve }),
+    launch: async () => { launched = true },
+  }
+  const { host } = await fixture(t, {}, { updates })
+  const { desktop } = host
+  const project = desktop.snapshot().projects[0].id
+  await desktop.checkForUpdates()
+  const pending = desktop.installUpdate(version)
+  await t.waitFor(() => assert.ok(finish))
+  assert.equal((await desktop.getUpdateStatus()).operation, 'downloading')
+  await assert.rejects(desktop.checkForUpdates(), /in progress/)
+  await assert.rejects(desktop.installUpdate(version), /in progress/)
+  await desktop.openChat('new draft', project)
+  finish('synthetic installer')
+  await assert.rejects(pending, /Close all Quick Chats/)
+  assert.equal(launched, false)
+  assert.equal(desktop.snapshot().live.chats[0].id, 'new draft')
+  await desktop.closeChat('new draft')
+  updates.download = async () => { throw new Error('Verification failed') }
+  await assert.rejects(desktop.installUpdate(version), /Verification failed/)
+  assert.deepEqual(await desktop.getUpdateStatus(), { currentVersion, checked: false })
+  await assert.rejects(desktop.installUpdate(version), /Check for updates/)
+  await desktop.checkForUpdates()
+  updates.download = async () => 'synthetic installer'
+  updates.launch = async () => { throw new Error('Could not open setup') }
+  await assert.rejects(desktop.installUpdate(version), /Could not open setup/)
+  await desktop.openChat('still usable', project)
+  await desktop.closeChat('still usable')
+  updates.launch = async () => { launched = true }
+  assert.deepEqual(await desktop.installUpdate(version), { version, launched: true })
+  assert.equal(launched, true)
+  await assert.rejects(desktop.openChat('late', project), /closing/)
+  await assert.rejects(desktop.checkForUpdates(), /closing/)
+})
+
+test('Revoking an update request during local confirmation prevents download and launch', async t => {
+  let confirm, downloaded = false, launched = false
+  const updates = {
+    currentVersion, check: async () => offer,
+    confirm: async () => new Promise(resolve => { confirm = resolve }),
+    download: async () => { downloaded = true; return 'synthetic installer' },
+    launch: async () => { launched = true },
+  }
+  const { host, connect } = await fixture(t, {}, { updates })
+  const { key, token } = await host.desktop.createMcpKey('all')
+  const client = await connect(token)
+  await host.desktop.checkForUpdates()
+  const pending = client.callTool({ name: install, arguments: { version } })
+  await t.waitFor(() => assert.ok(confirm))
+  await host.desktop.revokeMcpKey(key.id)
+  confirm(true)
+  const result = await pending
+  assert.equal(result.isError, true)
+  assert.match(result.content[0].text, /expired/)
+  assert.equal(downloaded, false)
+  assert.equal(launched, false)
+})
+
 test('HTTP discovery on a locked profile scopes each client and reflects desktop changes without starting work', async t => {
   const { host: { desktop, root }, connect } = await fixture(t)
   const before = desktop.snapshot()

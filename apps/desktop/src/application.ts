@@ -17,6 +17,7 @@ import { gitCommit, gitCommitPreview, validCommitAction, validCommitRequest } fr
 import { gitReview, type GitReviewState } from './git-review'
 import { gitStage } from './git-stage'
 import { gitReviewKey, type GitReviewAction, type GitReviewFile, type GitStageAction, type GitTarget } from './git-types'
+import type { createGitHubUpdates } from './github-updates'
 import { resultRevisions } from './git-worktree'
 import { editGraph, type GraphEdit } from './graph-edits'
 import { historyStep, reviewedHistory, updatedGroups, type GraphHistory } from './graph-history'
@@ -44,7 +45,7 @@ import { runGraph, runTask } from './runner'
 import {
   isManagedProvider, type Activity, type CanvasBase, type CanvasDoc, type ChatProgress, type ChoicePin, type Graph, type Graphit, type Library,
   type Mention, type ModelSettings, type ModelSettingsTarget, type OpenedProject, type Progress, type Project, type PromptRequest,
-  type ResultOrigin, type RunMode, type SettingsChange, type SteerTarget, type UsageAttempt,
+  type ResultOrigin, type RunMode, type SettingsChange, type SteerTarget, type UpdateState, type UsageAttempt,
 } from './shared'
 
 type EventArgs<Key extends Extract<keyof Graphit, `on${string}`>> = Parameters<Parameters<Required<Graphit>[Key]>[0]>
@@ -112,7 +113,8 @@ type ExperimentCommands = Pick<Graphit, 'branchBases' | 'compareExperiments' | '
   branchResult(...args: Parameters<Graphit['branchResult']>): Promise<{ project: Project; canvas: CanvasDoc }>
 }
 type ScopedCommands = keyof GitCommands | keyof ExperimentCommands
-export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas' | 'setChatModelSettings' | ScopedCommands> & {
+export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanvas' | 'setChatModelSettings' | 'installUpdate' | ScopedCommands> & {
+  installUpdate(version: string, signal: AbortSignal): ReturnType<Graphit['installUpdate']>
   gitFor(target: LiveTarget, includeProject: ProjectAccess, allProjects: () => boolean): GitCommands
   experimentsFor(scope: GitAccess): Pick<ExperimentCommands, 'branchBases' | 'branchResult'> & {
     experimentGroups(): ReturnType<typeof listExperimentGroups>
@@ -155,6 +157,11 @@ type ApplicationOptions = {
   safeStorage: ConstructorParameters<typeof ProviderStore>[1]
   previews?: BrowserPreviews
   openWeb?: (href: string) => Promise<void>
+  updates?: ReturnType<typeof createGitHubUpdates> & {
+    currentVersion: string
+    confirm(version: string, external: boolean): Promise<boolean>
+    launch(installer: string, version: string, external: boolean): Promise<void>
+  }
   onIdle?: () => void
 }
 
@@ -231,7 +238,7 @@ export function errorMessage(error: unknown) {
 // The process that holds the profile lock creates this owner once. Connecting
 // never constructs a second store, prompt registry or set of workers.
 export function createApplication({
-  userData, sourceRoot, safeStorage, previews = new BrowserPreviews(() => {}), openWeb, onIdle,
+  userData, sourceRoot, safeStorage, previews = new BrowserPreviews(() => {}), openWeb, updates, onIdle,
 }: ApplicationOptions) {
   let closed = false
   let completionTimer: NodeJS.Timeout | undefined
@@ -298,6 +305,7 @@ export function createApplication({
   }
   function library() {
     if (closed) throw new Error('Graphit has shut down.')
+    if (updateState?.operation === 'launching') throw new Error('Graphit is closing for an update.')
     if (!store) {
       store = new LibraryStore(userData, canvasModelAvailable,
         canvas => send('canvas-edited', canvas, 'checkpoints'))
@@ -1016,8 +1024,11 @@ export function createApplication({
     }
   }
 
+  function workIdle() {
+    return !runs.size && !chats.size && !chatTurns && !creating.size && !gitWrites
+  }
   function isIdle() {
-    return !runs.size && !chats.size && !chatTurns && !creating.size && !gitWrites && !mcp.hasPendingReplies()
+    return workIdle() && !updating && !mcp.hasPendingReplies()
   }
   function notifyIdle() {
     if (!closed && isIdle()) onIdle?.()
@@ -1215,6 +1226,76 @@ export function createApplication({
     desktopEvents.publish('settings-changed', change)
   }
 
+  // One offer and one operation per profile. Only main receives the verified
+  // path. A second check must never remove an installer being opened by setup.
+  let updateState: UpdateState | undefined = updates && { currentVersion: updates.currentVersion, checked: false }
+  let updating = false
+  function publishUpdate(state: UpdateState) {
+    updateState = state
+    settingsChanged({ kind: 'updates', state })
+  }
+  async function update<T>(action: (backend: NonNullable<typeof updates>, state: UpdateState) => Promise<T>) {
+    library()
+    if (!updates || !updateState) throw new ExternalTargetError('Updates are unavailable on this desktop.')
+    if (updating) throw new ExternalTargetError('An update operation is already in progress.')
+    updating = true
+    try {
+      return await action(updates, updateState)
+    } finally {
+      updating = false
+      notifyIdle()
+    }
+  }
+  function checkForUpdates() {
+    return update(async backend => {
+      const initial = { currentVersion: backend.currentVersion, checked: false }
+      publishUpdate({ ...initial, operation: 'checking' })
+      try {
+        const { availableVersion } = await backend.check()
+        const state = { ...initial, checked: true, ...(availableVersion && { availableVersion }) }
+        publishUpdate(state)
+        return { ...state }
+      } catch (error) {
+        publishUpdate(initial)
+        throw error
+      }
+    })
+  }
+  function installUpdate(version: string, request?: AbortSignal) {
+    return update(async (backend, state) => {
+      if (typeof version !== 'string' || !version || version !== state.availableVersion) {
+        throw new ExternalTargetError('Check for updates and use the available version.')
+      }
+      const origin = desktopOrigin
+      function ensureReady() {
+        if (closed || origin !== desktopOrigin || request?.aborted) throw new ExternalTargetError('Update request expired.')
+        if (!workIdle()) throw new ExternalTargetError('Close all Quick Chats and wait for runs and other work to finish before updating.')
+      }
+      ensureReady()
+      publishUpdate({ ...state, operation: 'confirming' })
+      let restore: UpdateState | undefined = state
+      try {
+        if (!await backend.confirm(version, !!request)) return { version, launched: false }
+        ensureReady()
+        publishUpdate({ ...state, operation: 'downloading' })
+        // A changed release invalidates the backend's offer. Never leave a
+        // stale Update action available after a failed download.
+        restore = { currentVersion: state.currentVersion, checked: false }
+        const installer = await backend.download(version)
+        restore = state
+        ensureReady()
+        // Block new commands before yielding to spawn. Keep the lock until
+        // both the desktop acknowledgement and pending HTTP replies drain.
+        publishUpdate({ ...state, operation: 'launching' })
+        await backend.launch(installer, version, !!request)
+        restore = undefined
+        return { version, launched: true }
+      } finally {
+        if (restore) publishUpdate(restore)
+      }
+    })
+  }
+
   function settingsCommands(changed?: typeof settingsChanged):
     Pick<UserOperations, 'setModelPreference' | 'setAutoCompleteDays' | 'saveProvider' | 'deleteProvider'> {
     return {
@@ -1335,6 +1416,12 @@ export function createApplication({
 
   const shared: Omit<UserOperations, 'snapshot' | 'subscribe' | 'stop' | 'setChatModelSettings' | ScopedCommands> = {
     load: async () => readCopy(load()),
+    getUpdateStatus: command(() => {
+      if (!updateState) throw new ExternalTargetError('Updates are unavailable on this desktop.')
+      return updateState
+    }),
+    checkForUpdates,
+    installUpdate: version => installUpdate(version),
     ...canvasCommands(false),
     ...projectCommands(),
     ...settingsCommands(),
@@ -1418,6 +1505,7 @@ export function createApplication({
   }
   const external: ExternalApplication = {
     ...shared,
+    installUpdate,
     ...canvasCommands(true),
     experimentsFor({ projectId, includeProject, allProjects }) {
       if (!includeProject(projectId)) throw new ExternalTargetError(targetUnavailable)

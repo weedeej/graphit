@@ -47,13 +47,13 @@ async function appServer() {
   }
 }
 
-async function fixture(t) {
+async function fixture(t, updates) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-application-')))
   const userData = join(root, 'profile'), sourceRoot = join(root, 'project')
   mkdirSync(userData)
   mkdirSync(sourceRoot)
   writeFileSync(join(sourceRoot, 'app-server'), '(' + appServer.toString() + ')()')
-  const open = () => createApplication({ userData, sourceRoot, safeStorage: { isEncryptionAvailable: () => false } })
+  const open = () => createApplication({ userData, sourceRoot, updates, safeStorage: { isEncryptionAvailable: () => false } })
   let application = open()
   function restart() {
     application.shutdown()
@@ -71,6 +71,26 @@ async function fixture(t) {
   const tools = () => existsSync(registrations) ? JSON.parse(readFileSync(registrations, 'utf8')).sort() : undefined
   return { application, restart, root, saved, tools }
 }
+
+test('Updates leave a live canvas and its pending decision intact, even with its tab closed', async t => {
+  const offer = { currentVersion: '1.0.0', availableVersion: '1.0.1' }
+  const { application: { desktop } } = await fixture(t, {
+    currentVersion: offer.currentVersion, check: async () => offer,
+    confirm: async () => assert.fail('A live run must block setup before confirmation'),
+  })
+  const { activeId, projects: [project] } = desktop.snapshot()
+  const { id, graph } = await desktop.newCanvas(project.id)
+  graph.nodes[0].instruction = 'Draft a page.'
+  const run = desktop.run(graph, id, 'run')
+  await t.waitFor(() => assert.ok(desktop.snapshot().live.prompts.length))
+  await desktop.setTabs([activeId], activeId)
+  const { live } = desktop.snapshot()
+  const { availableVersion } = await desktop.checkForUpdates()
+  await assert.rejects(desktop.installUpdate(availableVersion), /wait for runs/)
+  assert.deepEqual(desktop.snapshot().live, live)
+  await desktop.stop(id)
+  assert.equal((await run).status, 'stopped')
+})
 
 test('opening an empty project keeps the current tabs and restores the folder without creating a canvas', async t => {
   const { application: { desktop, external }, root, restart } = await fixture(t)

@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash, generateKeyPairSync, verify } from 'node:crypto'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { signInstaller } from '../scripts/sign-update.mjs'
+import { updateSignatureMessage } from '../src/update-signature.mjs'
+
+const script = fileURLToPath(new URL('../scripts/sign-update.mjs', import.meta.url))
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+
+function fixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'graphit signature '))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const installer = join(dir, 'Graphit-Setup-' + version + '.exe')
+  const envFile = join(dir, 'fixture.env')
+  const pair = generateKeyPairSync('ed25519')
+  const publicKey = pair.publicKey.export({ type: 'spki', format: 'pem' })
+  const encoded = pair.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64')
+  writeFileSync(installer, 'synthetic Graphit installer')
+  writeFileSync(envFile, '# test key\nGRAPHIT_UPDATE_PRIVATE_KEY="' + encoded + '"\n')
+  return { installer, envFile, publicKey, encoded }
+}
+
+test('the raw signature verifies only for the signed installer name, size and digest', async t => {
+  const { installer, envFile, publicKey } = fixture(t)
+  await signInstaller(installer, envFile, publicKey)
+  const signature = readFileSync(installer + '.sig')
+  const name = basename(installer)
+  const bytes = readFileSync(installer)
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  const valid = (...args) => verify(null, updateSignatureMessage(...args), publicKey, signature)
+  assert.equal(signature.length, 64)
+  assert.ok(valid(name, bytes.length, digest))
+  assert.ok(!valid('Graphit-Setup-' + version + '0.exe', bytes.length, digest))
+  assert.ok(!valid(name, bytes.length + 1, digest))
+  assert.ok(!valid(name, bytes.length, '0'.repeat(64)))
+})
+
+test('the CLI rejects untrusted or malformed keys without disclosing their values', t => {
+  const { installer, envFile, encoded } = fixture(t)
+  for (const value of [encoded, 'invalid-secret-material']) {
+    writeFileSync(envFile, 'GRAPHIT_UPDATE_PRIVATE_KEY=' + value)
+    const result = spawnSync(process.execPath, [script, installer, envFile], { encoding: 'utf8' })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /does not match|Could not load/)
+    assert.ok(!(result.stdout + result.stderr).includes(value))
+    assert.ok(!existsSync(installer + '.sig'))
+  }
+})
+
+test('signing requires explicit absolute paths and the current release filename', async t => {
+  const { installer, envFile, publicKey } = fixture(t)
+  await assert.rejects(signInstaller(basename(installer), envFile, publicKey), /absolute paths/)
+  await assert.rejects(signInstaller(installer, basename(envFile), publicKey), /absolute paths/)
+  const wrongVersion = installer.replace(version + '.exe', version + '0.exe')
+  writeFileSync(wrongVersion, 'unrelated release')
+  await assert.rejects(signInstaller(wrongVersion, envFile, publicKey), /package versions/)
+  assert.ok(!existsSync(wrongVersion + '.sig'))
+})

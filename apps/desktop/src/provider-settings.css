@@ -41,7 +41,7 @@
   font-weight: 620;
 }
 .settings-layout section:not([hidden]) { display: flex; flex-direction: column; }
-.settings-layout :is(form, .providers-list, .default-models, .mcp-settings) {
+.settings-layout :is(form, .providers-list, .default-models, .mcp-settings, .update-settings) {
   flex: 1;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -84,6 +84,7 @@
 }
 .cli-status strong::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .cli-status .signed-in { color: var(--green); }
+.cli-status .available { color: var(--accent); }
 .providers-list button span { margin-right: auto; overflow: hidden; text-overflow: ellipsis; }
 .provider-row button:first-child { border-bottom: 1px solid var(--line); border-radius: 0; }
 .providers-list .lucide-pencil { color: var(--soft); }

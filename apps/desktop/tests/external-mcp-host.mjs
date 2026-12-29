@@ -24,6 +24,7 @@ const { createApplication, createExternalMcpServer } = service.exports
 
 export const profileWrites = [
   'graphit_save_provider', 'graphit_delete_provider', 'graphit_set_auto_complete_days', 'graphit_branch_result',
+  'graphit_get_update_status', 'graphit_check_for_updates', 'graphit_install_update',
 ]
 export const expectedTools = [
   'graphit_open_chat', 'graphit_get_chat', 'graphit_send_chat', 'graphit_follow_chat', 'graphit_close_chat',
@@ -51,17 +52,18 @@ export const expectedTools = [
   'graphit_propose_canvas', 'graphit_review_canvas',
 ].sort()
 
-export function isolatedHost(safeStorage = { isEncryptionAvailable: () => false }, openWeb, { empty = false } = {}) {
+export function isolatedHost(safeStorage = { isEncryptionAvailable: () => false }, openWeb, { empty = false, updates, onIdle } = {}) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-mcp-')))
   const userData = join(root, 'profile'), sourceRoot = join(root, 'project')
   mkdirSync(sourceRoot)
   if (empty) mkdirSync(userData)
   else seedExample(userData, sourceRoot)
-  const open = () => createApplication({ userData, sourceRoot, safeStorage, openWeb })
+  const open = () => createApplication({ userData, sourceRoot, safeStorage, openWeb, updates, onIdle })
   let application = open()
   return {
     root, userData,
     attachDesktop: () => application.attachDesktop(),
+    shutdown: () => application.shutdown(),
     get desktop() { return application.desktop },
     get external() { return application.external },
     async startHttp() {

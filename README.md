@@ -1,8 +1,31 @@
-<img src="apps/desktop/assets/icon.svg" width="64" height="64" alt="">
+<img src="apps/desktop/assets/icon.svg" width="64" height="64" align="right" alt="">
 
 # Graphit
 
-On Windows, open the packaged Graphit folder in File Explorer and double-click `Graphit.exe`. Keep the other files and folders alongside it. To build Graphit locally, see [Run from source](#run-from-source).
+Graphit is a Windows app for running Codex tasks on a visual canvas. Give each task a node and draw arrows to show which tasks depend on each other. Graphit runs independent branches in parallel and passes their results to the next task.
+
+**[Download for Windows](https://github.com/weedeej/graphit/releases/latest)** · [Install and update](#install-and-update) · [Get started](#get-started) · [Run from source](#run-from-source) · [MCP reference](docs/external-mcp.md)
+
+![Graphit showing three parallel branches between Page scaffold and Page review on the Trailhead landing page canvas](docs/images/graphit-canvas.png)
+
+In this example, **Page scaffold** has set up the Next.js project and **Trail cards** is complete. **Hero section** and **Signup form** are still running. When both finish, **Page review** gets all three results and checks the full page.
+
+You can [ask Quick Chat to draft this canvas](#review-an-ai-canvas) or [build it by hand](#run-a-graph). Follow each agent in **Activity**, steer a running task with a message and [review its Git changes](#review-git-changes). If work stops, [resume from saved results](#stop-retry-and-resume).
+
+## Install and update
+
+Open the [latest GitHub release](https://github.com/weedeej/graphit/releases/latest) and expand **Assets**. Choose the download for 64-bit Windows.
+
+- **Installer** — Run `Graphit-Setup-X.Y.Z.exe` and follow the prompts. Setup installs Graphit for your Windows account in `%LOCALAPPDATA%\Programs\Graphit`. Open **Graphit** from the Start menu.
+- **Portable ZIP** — If the release offers a Windows ZIP, extract the whole archive and open `Graphit.exe`. Keep the other files and folders alongside it. Earlier releases may offer only the ZIP.
+
+The installer and app list **ADJJ** as the publisher. Neither executable has a Windows Authenticode signature, so Windows may show an unknown publisher.
+
+Open **Settings → Updates → Check for updates** to check the latest stable release of `weedeej/graphit` on GitHub. Graphit can access public releases directly. For private releases, install GitHub CLI in its standard Windows location and sign in with an account that can access the repository.
+
+If a newer version is available, finish or stop active work, click **Update** and confirm with **Download and update**. Graphit checks GitHub's SHA-256 digest and Graphit's Ed25519 signature (`.exe.sig`) before closing the app and launching Setup.
+
+Updating a portable copy installs Graphit in the per-user location. Both copies use the same [local profile](#local-storage). If your version has no **Updates** section, download the new release manually.
 
 ## Get started
 
@@ -40,6 +63,8 @@ Type `@` in a node title, its instructions or Quick Chat and select a canvas. Th
 
 To [connect an external MCP client](docs/external-mcp.md), open **Settings → MCP Server** for the server URL and create a key under **Authorization Keys**.
 
+### Model settings
+
 Click the gear beside **Add node** in the canvas toolbar to choose a **Provider** and **Model**. When you switch back to a model, Graphit restores the supported **Reasoning**, **Speed mode** and **Cyber access** options you last used with that provider and model in this project.
 
 Each canvas keeps its own selection. New canvases reuse your last canvas choice, even across projects, if the provider matches and the model and options are available. Otherwise Graphit tries the destination project's last canvas choice, then its Codex configuration. **Reset** in the toolbar restores the project’s Codex configuration for this canvas and clears the remembered choice for new canvases.
@@ -53,7 +78,11 @@ In **Settings → Default Models**, choose independent defaults for the current 
 
 ## Review an AI canvas
 
-Ask the agent in Quick Chat or a node to draft a canvas. Open the tab marked **Pending**. Select a pulsing node and choose **Accept node** or **Reject node**. Use **Accept canvas** or **Reject canvas** to decide all remaining nodes at once.
+Ask Quick Chat or a node to draft a canvas. To try the example above, open **Quick Chat** in an empty project folder and send this request.
+
+> Create a canvas for a Next.js landing page called Trailhead. Start by setting up the project, colors and fonts. Then build the hero section, trail cards and email signup form in parallel, each in its own node. Connect all three to a final node that reviews the page on mobile and desktop.
+
+Open the tab marked **Pending**. Select a pulsing node and choose **Accept node** or **Reject node**. Use **Accept canvas** or **Reject canvas** to decide all remaining nodes at once.
 
 Both choices keep the nodes and stop the pulse. Rejected nodes turn amber. Graphit skips them and any steps that depend on them. You can select a rejected node and choose **Accept node** later. Once review is complete, click **Run** to start the approved work.
 
@@ -68,7 +97,7 @@ To steer a running agent, type a message in Quick Chat or the running node’s i
 
 Each task receives the final output of each direct parent once by default. Use **Context** to exclude a parent’s output or include an earlier ancestor’s output. Short and free-form instructions work without special wording or a handoff tool call.
 
-Tasks along a single path run in order. If **Plan** connects to both **Write code** and **Write docs**, the two branches can run together. If both connect to **Review**, it waits until both succeed and receives both results. A second arrow from **Plan** to **Write code** would duplicate an existing connection, so Graphit ignores it.
+Tasks along a single path run in order. To build the Trailhead example, draw arrows from **Page scaffold** to **Hero section**, **Trail cards** and **Signup form**. Connect each of those nodes to **Page review**. Graphit ignores duplicate connections.
 
 Parallel branches can edit the same files. Each agent sees the other branches’ assignments and status. Before editing shared files, agents are asked to announce their plans in commentary, refresh peer progress with `graphit_parallel_tasks` and reread the files. The refresh includes the active handoff step, latest commentary and edits reported by Codex during this run. Connect tasks in sequence if one depends on the other's changes.
 
@@ -107,6 +136,8 @@ Each attempt starts a fresh temporary Codex CLI thread in the canvas's project f
 Quick Chat uses the same Codex permissions and approvals. Peer assignments, progress and messages provide context only. They cannot authorize new work, grant permissions or share access to another canvas.
 
 The node's task and applicable `AGENTS.md` instructions can direct Codex to another folder if your permissions allow it. A standalone Graphit checkout needs no shared instructions. For nodes and Quick Chat started in the monorepo root or `apps/desktop`, Graphit also reads the sibling workspace’s `graphit-workspace/AGENTS.md` if present. In that case, Codex must also load a local `AGENTS.md` at the monorepo root.
+
+### Review Git changes
 
 Open **Git changes** in a node or Quick Chat. Graphit finds Git worktrees by looking up the project folder and the paths Codex reported editing. Each worktree shows its root, current branch and changes, including work by others. A pencil means Codex reported editing that file in this node or chat. It doesn't identify which lines Codex changed. Click a file to open its diff, then click a line number to comment. Choose **History** to see the file's commits.
 
@@ -147,6 +178,14 @@ Install Node.js 22.12.0 or later with npm. Open PowerShell in the monorepo root,
 The [build script](apps/desktop/scripts/build.mjs) copies [apps/desktop/assets/icon.svg](apps/desktop/assets/icon.svg) into `apps/desktop/dist/`. The [packaging script](apps/desktop/scripts/package.mjs) renders the SVG at multiple sizes and embeds the icons in `Graphit.exe`.
 
 If Windows has locked the running app, packaging leaves that build untouched and creates a separate folder under `release`. The command prints the full path to the new executable. Let all work finish or stop it, close the window and wait for the running build to exit before opening the new one.
+
+To create a Windows installer, pass the absolute path of the folder containing the packaged `Graphit.exe` to `npm run installer`. For the default package folder, run the following in PowerShell.
+
+```powershell
+npm run installer -- (Resolve-Path .\release\Graphit).Path
+```
+
+If packaging printed a different folder, use that folder instead. The [installer script](apps/desktop/scripts/installer.mjs) downloads and verifies the NSIS compiler and writes `release/Graphit-Setup-X.Y.Z.exe`.
 
 ## OpenAI-compatible providers
 

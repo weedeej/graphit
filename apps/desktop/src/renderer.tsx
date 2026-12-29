@@ -9,9 +9,9 @@ import '@xyflow/react/dist/style.css'
 import './editor.css'
 import './shell.css'
 import type { DesktopSession } from './background'
-import { Canvas, Status, waitingLabel, type Selection } from './canvas'
+import { Canvas, Status, waitingLabel, type Selection, type SubagentSelection } from './canvas'
 import { CanvasCompletionAction } from './canvas-menu'
-import { cardActivity } from './card-activity'
+import { cardActivity, cardSubagents } from './card-activity'
 import { CodexPromptForm, promptInput } from './codex-dialog'
 import { editGraph, RequiredProducerError } from './graph-edits'
 import { CanvasModelSettingsButton } from './model-settings'
@@ -109,8 +109,17 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
   const selected = graph.nodes.find(node => node.id === selection)
   const order = useMemo(() => runOrder(graph), [graph])
   const results = useMemo(() => new Map(progress.map(p => [p.nodeId, p])), [progress])
-  const liveActivity = useMemo(() => cardActivity({ activity, activityScope, progress, usageAttempts, run: doc.run }),
-    [activity, activityScope, progress, usageAttempts, doc.run])
+  const { liveActivity, subagents } = useMemo(() => {
+    const history = { activity, activityScope, progress, usageAttempts, run: doc.run }
+    return { liveActivity: cardActivity(history), subagents: cardSubagents(history) }
+  }, [activity, activityScope, progress, usageAttempts, doc.run])
+  const [subagentSelection, setSubagentSelection] = useState<SubagentSelection>(null)
+  useEffect(() => {
+    if (!subagentSelection) return
+    const { nodeId, key } = subagentSelection
+    const agents = subagents.get(nodeId)
+    if (!agents || (key && !agents.some(agent => agent.key === key))) setSubagentSelection(null)
+  }, [subagentSelection, subagents])
   const completed = order.filter(node => results.get(node.id)?.status === 'completed').length
   const resumable = canResume(order, results)
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
@@ -146,10 +155,16 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
   const activityToggle = useRef<HTMLButtonElement>(null)
   const fromActivity = useRef(false)
   const select = useCallback((next: Selection) => {
+    setSubagentSelection(null)
     // Keep the graph under the pointer throughout a marquee, including gaps between cards.
     const marquee = next instanceof Set
     update(id, prev => ({ ...prev, selection: marquee && !next.size ? null : next, showActivity: marquee && prev.showActivity }))
   }, [id, update])
+
+  function selectSubagent(next: SubagentSelection) {
+    if (selection || activityOpen) select(null)
+    setSubagentSelection(next)
+  }
 
   // Reopen the matching task when returning to a step. If the user closes
   // the inspector afterwards, keep the guide on the card until they reopen it.
@@ -316,7 +331,10 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
         {!pending && <>
           <button ref={activityToggle} title="Activity" aria-label="Activity" aria-pressed={activityOpen} className="activity-toggle"
             disabled={!busy && !progress.length && !doc.activity.length}
-            onClick={() => update(id, prev => ({ ...prev, selection: null, showActivity: !activityOpen }))}>
+            onClick={() => {
+              setSubagentSelection(null)
+              update(id, prev => ({ ...prev, selection: null, showActivity: !activityOpen }))
+            }}>
             <Activity /><span>Activity</span>
           </button>
           <i />
@@ -345,6 +363,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
             disabled={locked} onChange={settings => workspace.setCanvasModel(doc, settings)} />}
           buildDecisions={doc.run?.buildDecisions} unread={doc.unread} dismissAddition={dismissAddition} waiting={waiting} questions={questions}
           liveActivity={liveActivity} initialViewport={viewports.get(id)} fitRequest={fitRequest}
+          subagents={subagents} subagentSelection={subagentSelection} selectSubagent={selectSubagent}
           onViewportChange={viewport => viewport ? viewports.set(id, viewport) : viewports.delete(id)}
           edit={edit} select={select} remove={remove} warn={warn}
           undo={!locked && past.length ? () => travel(true) : undefined}

@@ -1,0 +1,130 @@
+.subagent-row {
+  position: absolute;
+  inset-inline: 0;
+  isolation: isolate;
+  z-index: 3;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  justify-items: center;
+  align-items: start;
+  pointer-events: auto;
+  cursor: default;
+}
+.subagent-row.inside {
+  inset: auto 1px 1px;
+  height: 54px;
+  padding: 9px 14px 12px;
+  border-radius: 0 0 var(--xy-node-border-radius) var(--xy-node-border-radius);
+}
+.subagent-row.inside::before {
+  content: '';
+  position: absolute;
+  inset: 0 15px auto;
+  height: 1px;
+  background: var(--line);
+  pointer-events: none;
+}
+.subagent-row.outside { top: 100%; padding-top: 40px; }
+.subagent-branches {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  height: 40px;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  stroke: color-mix(in srgb, var(--soft) 60%, var(--outline));
+  stroke-width: 1.45;
+}
+
+.subagent-row button {
+  position: relative;
+  display: grid;
+  justify-content: normal;
+  place-items: center;
+  width: 42px;
+  max-width: 80%;
+  height: auto;
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  touch-action: manipulation;
+}
+.subagent-row.inside button { width: 32px; border-radius: 9px; font-size: 12px; }
+.subagent-robot.running { --state: var(--focus); --state-fill: var(--wash); }
+.subagent-robot.completed { --state: var(--green); --state-fill: var(--success); }
+.subagent-robot.failed { --state: var(--red); --state-fill: var(--fail); }
+.subagent-robot:is(.waiting, .blocked) { --state: var(--amber); --state-fill: var(--attention); }
+.subagent-robot.stopped { --state: var(--soft); --state-fill: var(--hover); }
+.subagent-row .subagent-robot {
+  color: var(--state);
+  background: var(--state-fill);
+  border: 1px solid color-mix(in srgb, var(--state) 45%, var(--outline));
+}
+.subagent-robot > .lucide-bot { width: 60%; height: 60%; }
+.subagent-row .subagent-robot:hover {
+  background: var(--state-fill);
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px var(--halo);
+}
+.subagent-row .subagent-robot[aria-pressed=true] {
+  box-shadow: 0 0 0 2px var(--canvas), 0 0 0 4px var(--focus), 0 0 0 7px var(--halo);
+}
+.subagent-row.inside .subagent-robot[aria-pressed=true] {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--focus), 0 0 0 6px color-mix(in srgb, var(--focus) 13%, transparent);
+}
+.subagent-robot:focus-visible { outline: 1.5px dashed var(--state); outline-offset: -4px; }
+.subagent-row .subagent-more {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--outline);
+  font-size: var(--compact-heading-size);
+  font-weight: 640;
+}
+.subagent-row .subagent-more:is(:hover, [aria-expanded=true]) {
+  background: var(--wash);
+  color: var(--focus);
+  border-color: var(--focus);
+}
+
+.subagent-row :is(.status, .subagent-waveform) {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 46%;
+  height: 46%;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--canvas);
+  background: var(--panel);
+}
+.subagent-row.inside :is(.status, .subagent-waveform) {
+  right: -4px;
+  bottom: -4px;
+  width: 51%;
+  height: 51%;
+  box-shadow: 0 0 0 1px var(--panel);
+}
+.subagent-row .status:is(.waiting, .blocked) { color: var(--amber); }
+.subagent-row .status.running { color: var(--focus); }
+.subagent-row .status svg { width: 100%; height: 100%; stroke-width: 2.45; }
+.subagent-row .status.completed { background: var(--green); }
+.subagent-row .status.completed svg { width: 71%; height: 71%; stroke-width: 3.2; }
+
+.subagent-waveform { display: inline-flex; gap: 2px; align-items: center; justify-content: center; height: 16px; color: var(--focus); }
+.subagent-waveform i {
+  width: 2px;
+  height: 5px;
+  border-radius: 1px;
+  background: currentColor;
+  animation: subagent-speak .75s infinite ease-in-out alternate;
+}
+.subagent-waveform i:nth-child(2) { height: 11px; animation-delay: -.5s; }
+.subagent-waveform i:nth-child(3) { height: 15px; animation-delay: -.27s; }
+.subagent-waveform i:nth-child(4) { height: 9px; animation-delay: -.62s; }
+@keyframes subagent-speak { from { transform: scaleY(.3); } to { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) {
+  .subagent-row .status.running, .subagent-waveform i { animation: none; }
+  .subagent-row button { transition: none; }
+}

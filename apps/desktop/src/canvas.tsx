@@ -1,13 +1,10 @@
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { createContext, memo, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import {
   Background, Handle, Position, ReactFlow, SelectionMode,
   getNodesBounds, getViewportForBounds, useReactFlow, useStore, useViewport,
   type Node, type NodeProps, type Viewport, type XYPosition,
 } from '@xyflow/react'
-import {
-  Check, Circle, CircleAlert, CircleQuestionMark, CircleStop, LoaderCircle, Maximize, Minus,
-  Network, NotepadText, PanelTop, Play, Plus, Redo2, Undo2, Unlink2,
-} from 'lucide-react'
+import { Maximize, Minus, Network, NotepadText, PanelTop, Play, Plus, Redo2, Undo2, Unlink2 } from 'lucide-react'
 import type { Activity, CanvasGroupState, Edge, Graph, Progress, Step } from './shared'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import type { BuildDecision } from './build-needs'
@@ -26,31 +23,17 @@ import { runPath, startNodeId } from './plan'
 import { width, height, columnSpacing, rowSpacing } from './layout'
 import { NodeResultPreview, nodeResultPreviewText } from './node-result-preview'
 import { RevealQuestions } from './question-overview'
+import { Status, waitingLabel } from './status'
+import type { SubagentActivity } from './subagent-activity'
+import { subagentExtension, subagentLayout } from './subagent-layout'
+import { SubagentRow } from './subagent-row'
+
+export { Status, waitingLabel }
 
 const fitPadding = { x: '48px', top: '48px', bottom: '90px' } as const
 const toolbarClearance = 74
 const compactClearance = 61
 const minZoom = 0.1
-export const waitingLabel = 'Waiting for input'
-const labels = {
-  running: 'In progress', waiting: waitingLabel, completed: 'Completed', failed: 'Failed', stopped: 'Stopped', rejected: 'Rejected',
-}
-const symbols = {
-  running: LoaderCircle, waiting: CircleQuestionMark, completed: Check, failed: CircleAlert, stopped: CircleStop, rejected: CircleAlert,
-}
-
-export function Status({ event, rejected, waiting, decorative }: {
-  event?: Pick<Progress, 'status'>; rejected?: boolean; waiting?: boolean; decorative?: boolean
-}) {
-  const status = rejected ? 'rejected' : waiting ? 'waiting' : event?.status
-  const Icon = status ? symbols[status] : Circle
-  const label = status ? labels[status] : 'Ready'
-  return (
-    <span className={'status ' + (status ?? '')} title={label} aria-label={label} aria-hidden={decorative}>
-      <Icon size={17} strokeWidth={status === 'completed' ? 3 : 2} />
-    </span>
-  )
-}
 
 type TaskNode = Node<{
   projectId: string
@@ -59,6 +42,8 @@ type TaskNode = Node<{
   questions?: ReactNode
   revealQuestions?: () => void
   maxHeight?: number
+  subagentRow?: ReactNode
+  insideRow?: boolean
 }, 'task'>
 
 function taskTitle(step: Step, start: boolean) {
@@ -89,8 +74,12 @@ const TaskActivity = memo(function TaskActivity({ activity, live, waiting, title
 // together with the inspector's so an old card cannot dismiss the new guide.
 const GuideNode = createContext<Props['guideNode']>(undefined)
 
-function Task({ data: { projectId, step, start, number, blockedReason, event, waiting, dismiss, activity, questions, revealQuestions, maxHeight }, isConnectable }: NodeProps<TaskNode>) {
+function Task({ data, isConnectable }: NodeProps<TaskNode>) {
+  const { projectId, step, start, number, blockedReason, event, waiting, dismiss, activity, questions, revealQuestions,
+    maxHeight, subagentRow, insideRow } = data
   const guide = useContext(GuideNode)
+  const card = useRef<HTMLElement>(null)
+  useImperativeHandle(guide?.id === step.id ? guide.ref : undefined, () => card.current!, [])
   const detail = useStore(selectCardDetail)
   const overview = detail === 'overview'
   const addition = !!step.additionOf
@@ -104,9 +93,25 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
   const compact = maxHeight && (maxHeight <= stackSpacing ||
     (detail === 'full' && needsRoom && maxHeight < rowSpacing - cardGap))
   const style = { minHeight: height, maxHeight, '--task-height': height + 'px' }
-  return (
+  // Measure without the inside strip whenever the natural card can resize.
+  // Apply the inset before paint, so React Flow always sees the original box.
+  useLayoutEffect(() => {
+    const element = card.current!
+    if (!insideRow && !element.hasAttribute('data-subagents')) return
+    // A temporarily larger viewport clamps scrollTop even if the observer
+    // never sees that size. Keep the reader and any focused answer in place.
+    const scrollers = Array.from(element.querySelectorAll<HTMLElement>('.task-activity, .task-questions'),
+      box => ({ box, top: box.scrollTop }))
+    delete element.dataset.subagents
+    element.style.height = ''
+    if (!insideRow) return
+    element.style.height = element.offsetHeight + 'px'
+    element.dataset.subagents = ''
+    for (const { box, top } of scrollers) box.scrollTop = top
+  }, [insideRow, detail, maxHeight, title, step.instruction, state, activity, event?.output, !!questions])
+  return <>
     <article
-      ref={guide?.id === step.id ? guide.ref : undefined}
+      ref={card}
       data-detail={detail}
       className={['task', state, start && 'start', disconnected && 'disconnected',
         dismiss && 'unread', compact && 'compact'].filter(Boolean).join(' ')}
@@ -137,7 +142,8 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
       )}
       {!addition && <Handle type="source" position={Position.Right} isConnectable={isConnectable} title="Drag to connect" />}
     </article>
-  )
+    {subagentRow}
+  </>
 }
 
 const nodeTypes = { task: Task, canvasGroup: CanvasGroup }
@@ -145,12 +151,14 @@ const edgeTypes = { wire: Connection }
 
 // Clicks open the inspector. A marquee selects nodes without resizing the canvas.
 export type Selection = string | Set<string> | Edge | null
+// Without a worker key the inspector targets the parent's whole list.
+export type SubagentSelection = { nodeId: string; key?: string } | null
 
 // A saved layout can be tighter than Clean graph. Only grow into the free space below this card.
-function cardHeightLimit(step: Step, obstacles: (XYPosition & { width?: number })[]) {
+function cardHeightLimit(step: XYPosition, obstacles: readonly Node[]) {
   let spacing = rowSpacing
-  for (const other of obstacles) {
-    if (other.y > step.y && other.x < step.x + width && other.x + (other.width ?? width) > step.x) {
+  for (const { position: other, width: span } of obstacles) {
+    if (other.y > step.y && other.x < step.x + width && other.x + (span ?? width) > step.x) {
       spacing = Math.min(spacing, other.y - step.y)
     }
   }
@@ -178,6 +186,9 @@ type Props = {
   buildDecisions?: BuildDecision[]
   events: Map<string, Progress>
   liveActivity: ReadonlyMap<string, readonly Activity[]>
+  subagents?: ReadonlyMap<string, readonly SubagentActivity[]>
+  subagentSelection?: SubagentSelection
+  selectSubagent?: (selection: SubagentSelection) => void
   waiting: (nodeId: string) => boolean
   questions?: (nodeId: string) => ReactNode
   unread: ReadonlySet<string>
@@ -213,6 +224,7 @@ function ZoomControls({ onAdjust, onFit, onActualSize }: { onAdjust: () => void;
 }
 
 export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, buildDecisions, events, liveActivity,
+  subagents, subagentSelection, selectSubagent,
   waiting, questions, unread, dismissAddition, locked, selection, select, edit, modelControl, undo, redo, remove, warn,
   initialViewport, onViewportChange, fitRequest, guideAddNode, guideNode }: Props) {
   const frame = useRef<HTMLDivElement>(null)
@@ -314,17 +326,39 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
   })
   const groups = useCanvasGroups(nodes, edges, groupState, onGroupsChange,
     node => !!node.data.activity?.length || !!node.data.questions)
-  const visibleSelection = selectedId && groups.visibleId(selectedId)
-  // A group header occupies part of the row gap above its first member.
-  const frames = groups.viewportNodes.filter(node => node.type === 'canvasGroup')
-  const obstacles = [...graph.nodes, ...frames.map(node => ({ ...node.position, width: node.width }))]
+  const inspectedId = selectedId ?? subagentSelection?.nodeId
+  const visibleSelection = inspectedId && groups.visibleId(inspectedId)
+  const layoutFor = subagents?.size ? subagentLayout(groups.viewportNodes, groups.edges) : undefined
+  const outsideRows = new Set<string>()
   const flowNodes = groups.nodes.map(node => {
-    if (node.type !== 'task' || !cardHeights.has(node.id)) return node
-    const maxHeight = cardHeightLimit(node.data.step, obstacles)
-    return { ...node, data: { ...node.data, maxHeight,
-      revealQuestions: node.data.questions ? () => revealQuestions(node.data.step, maxHeight) : undefined,
-    } }
+    if (node.type !== 'task') return node
+    const nodeId = node.id
+    const agents = subagents?.get(nodeId)
+    const data = node.data
+    if (cardHeights.has(nodeId)) {
+      // Use absolute positions during a drag, including grouped cards and headers.
+      const maxHeight = cardHeightLimit(drag?.get(nodeId) ?? data.step, groups.viewportNodes)
+      data.maxHeight = maxHeight
+      if (data.questions) data.revealQuestions = () => revealQuestions(data.step, maxHeight)
+    }
+    // Let React Flow measure the normal card first. Neither placement changes
+    // that box, so moving across a boundary cannot feed back into placement.
+    if (!agents?.length || !node.measured?.height) return node
+    const layout = layoutFor?.(nodeId, node.parentId)
+    if (!layout) return node
+    if (layout.placement === 'outside') outsideRows.add(nodeId)
+    else data.insideRow = true
+    const current = subagentSelection?.nodeId === nodeId ? subagentSelection : null
+    const expanded = !!current && current.key === undefined
+    data.subagentRow = <SubagentRow agents={agents} parentName={taskTitle(data.step, data.start)} layout={layout}
+      selectedKey={current?.key} expanded={expanded}
+      onSelect={({ key }) => selectSubagent?.(current?.key === key ? null : { nodeId, key })}
+      onShowAll={() => selectSubagent?.(expanded ? null : { nodeId })} />
+    return node
   })
+  function visibleHeight(node: Node) {
+    return (node.measured?.height ?? height) + (outsideRows.has(node.id) ? subagentExtension : 0)
+  }
   const selected = flowNodes.find(node => node.id === visibleSelection)
   const revealSelected = selected?.type === 'task' ? selected.data.revealQuestions : undefined
 
@@ -353,7 +387,8 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
   // React Flow measures the canvas again when a panel opens or the window resizes.
   // Changes to the viewport itself must not trigger another fit.
   const answerHeight = revealSelected && fullDetail ? selected?.measured?.height : undefined
-  const measure = { panelWidth, panelHeight, fitRequest, fitCount, additionCount, visibleSelection, answerHeight, answerWidth }
+  const measure = { panelWidth, panelHeight, fitRequest, fitCount, additionCount, visibleSelection, answerHeight, answerWidth,
+    outsideRows, cardHeights }
   const lastMeasure = useRef<typeof measure | null>(null)
   const hiddenAtFit = useRef(new Set<string>())
   useLayoutEffect(() => {
@@ -370,12 +405,26 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
     // A reopened group may have been fitted as just a header. Expanding or ungrouping
     // needs another fit only if the last one omitted the newly visible tasks.
     const revealed = hiddenAtFit.current.size && groups.viewportNodes.some(node => hiddenAtFit.current.has(node.id))
-    if (refit || ((resized || revealed) && !selectedId && !manual.current && !marquee)) {
+    // A lifecycle row can arrive after Fit, just before the card's new
+    // measurement. Only refit as the row first crosses into the controls.
+    const auto = !inspectedId && !manual.current && !marquee
+    const clippedRow = auto && !drag && !selection && last && outsideRows.size && groups.viewportNodes.some(node => {
+      if (!outsideRows.has(node.id)) return false
+      const previous = last.outsideRows.has(node.id) ? last.cardHeights.get(node.id) ?? height : undefined
+      if (previous && previous >= (node.measured?.height ?? height)) return false
+      const { x, y, zoom } = flow.getViewport()
+      const nearMap = mapCorner === 'bottom-right' && x + (node.position.x + width) * zoom > panelWidth - map.width - map.margin
+      const limit = panelHeight - (nearMap ? Math.max(clearance, map.height + map.margin) : clearance)
+      const top = y + node.position.y * zoom
+      return top + visibleHeight(node) * zoom > limit && (!previous || top + (previous + subagentExtension) * zoom <= limit)
+    })
+    if (refit || ((resized || revealed) && auto) || clippedRow) {
       hiddenAtFit.current = new Set(nodes.filter(n => groups.visibleId(n.id) !== n.id).map(n => n.id))
       manual.current = false
       previousView.current = null
       onViewportChange?.(undefined)
       const visible = groups.fitNodes(id => cardHeights.has(id) ? fullHeights.current.get(id) : undefined)
+        .map(node => outsideRows.has(node.id) ? { ...node, measured: { ...node.measured, height: visibleHeight(node) } } : node)
       let view = fittedViewport(visible, panelWidth, panelHeight)
       let map = fittedMap(visible, view, panelWidth, panelHeight)
       if (map.maxWidth < miniMapSize(panelWidth, panelHeight).width) {
@@ -412,7 +461,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
       : left + x + width * view.zoom > panelWidth - map.width - map.margin
     const top = !besideMap && nearMap && mapCorner !== 'bottom-right' ? map.height + map.margin : 0
     const bottom = besideMap ? clearance : nearMap && mapCorner === 'bottom-right' ? Math.max(toolbarClearance, map.height + map.margin) : toolbarClearance
-    const y = nudge(view.y + node.position.y * view.zoom - top, (node.measured?.height ?? height) * view.zoom, panelHeight - bottom - top)
+    const y = nudge(view.y + node.position.y * view.zoom - top, visibleHeight(node) * view.zoom, panelHeight - bottom - top)
     if (x || y) {
       previousView.current ??= view
       void flow.setViewport({ x: view.x + x, y: view.y + y, zoom: view.zoom })

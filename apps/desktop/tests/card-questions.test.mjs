@@ -49,6 +49,7 @@ async function openQuestions(t, { compact, narrow = compact }) {
     ]
     session.live = { runs: [{ canvasId, dispatchId, stopping: false }], prompts, steers: [], chats: [] }
     window.graphit.connect = async () => session
+    window.graphit.onActivity = send => { window.activity = entry => send(entry, canvasId); return () => {} }
     let update
     window.graphit.onPrompt = callback => { update = callback; return () => {} }
     window.replies = []
@@ -141,6 +142,46 @@ test('a compact live card keeps the single answer and its focus ring in view bel
     await t.waitFor(async () => assert.notEqual(await percentage(), before))
     if (await answer.isVisible()) await answer.focus()
   }
+})
+
+test('a live subagent row keeps a compact answer usable through Fit and back', async t => {
+  const { page, button, review, zoom, fit } = await openQuestions(t, { compact: true })
+  const row = review.getByRole('group', { name: 'Review subagents' })
+  const answer = review.getByRole('textbox', { name: 'Custom answer' })
+  const send = button('Send answer', review).first()
+  async function aboveRow(...controls) {
+    const viewport = await review.locator('.task-questions').boundingBox()
+    const strip = await row.boundingBox()
+    assert.ok(viewport.y + viewport.height <= strip.y, 'Questions must not overlap the robots')
+    for (const control of controls) {
+      const box = await control.boundingBox()
+      assert.ok(Math.round(box.y) >= Math.round(viewport.y) &&
+        Math.round(box.y + box.height) <= Math.round(viewport.y + viewport.height),
+        control + ' fits inside the scrolling questions')
+    }
+  }
+
+  await zoom('Title?').press('Enter')
+  await answer.fill('Release')
+  await page.evaluate(() => window.activity({
+    nodeId: 'review', attemptId: 'review-turn', id: 'live:review-turn:links',
+    kind: 'tool', status: 'running', text: 'Subagent Links · running',
+    subagent: { id: 'links', name: 'Links', state: 'running', lifecycle: true },
+  }))
+  await button('Links, In progress', row).waitFor()
+  await aboveRow(answer, send)
+  assert.ok(await answer.evaluate(element => document.activeElement === element))
+  await fit()
+  await zoom('Title?').focus()
+  await aboveRow(zoom('Title?'))
+  await zoom('Title?').click()
+  await answer.waitFor()
+  await aboveRow(answer, send)
+  assert.equal(await answer.inputValue(), 'Release')
+  await send.click()
+  assert.deepEqual(await page.evaluate(() => window.replies), [
+    [1, 'review-turn', { action: 'send', values: { title: 'Release' } }],
+  ])
 })
 
 for (const compact of [false, true]) {

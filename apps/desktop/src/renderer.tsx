@@ -23,6 +23,7 @@ import { useSetupTour } from './setup-tour'
 import {
   canvasName, hasPending, projectName, type Graph, type Progress, type Project, type RunMode, type Step,
 } from './shared'
+import { SubagentInspector } from './subagent-inspector'
 import { message, useWorkspace, type Document, type Workspace } from './workspace'
 
 type EditorProps = {
@@ -90,7 +91,7 @@ function HeaderProgress({ event, waiting, completed, total }: {
 }
 
 function focusInspector() {
-  const heading = document.querySelector<HTMLElement>('.node-inspector .inspector-head > h2')
+  const heading = document.querySelector<HTMLElement>(':is(.node-inspector, .subagent-inspector) .inspector-head > h2')
   heading?.focus()
   return !!heading && document.activeElement === heading
 }
@@ -113,13 +114,16 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
     const history = { activity, activityScope, progress, usageAttempts, run: doc.run }
     return { liveActivity: cardActivity(history), subagents: cardSubagents(history) }
   }, [activity, activityScope, progress, usageAttempts, doc.run])
-  const [subagentSelection, setSubagentSelection] = useState<SubagentSelection>(null)
+  // Resolve the target against each live snapshot. A missing worker must never
+  // turn into a sibling with the same name, or fall back to the parent's list.
+  const [target, setSubagentSelection] = useState<SubagentSelection>(null)
+  const agents = target && !selection && !doc.showActivity && graph.nodes.some(node => node.id === target.nodeId)
+    ? subagents.get(target.nodeId) : undefined
+  const inspectedAgent = target?.key ? agents?.find(agent => agent.key === target.key) : undefined
+  const subagentSelection = agents && (!target?.key || inspectedAgent) ? target : null
   useEffect(() => {
-    if (!subagentSelection) return
-    const { nodeId, key } = subagentSelection
-    const agents = subagents.get(nodeId)
-    if (!agents || (key && !agents.some(agent => agent.key === key))) setSubagentSelection(null)
-  }, [subagentSelection, subagents])
+    if (target && !subagentSelection) setSubagentSelection(null)
+  }, [target, subagentSelection])
   const completed = order.filter(node => results.get(node.id)?.status === 'completed').length
   const resumable = canResume(order, results)
   const prompts = workspace.prompts.filter(request => request.canvasId === id)
@@ -153,7 +157,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
   const title = canvasName(doc, workspace.documents)
   const activityOpen = doc.showActivity && !selected
   const activityToggle = useRef<HTMLButtonElement>(null)
-  const fromActivity = useRef(false)
+  const fromPanel = useRef(false)
   const select = useCallback((next: Selection) => {
     setSubagentSelection(null)
     // Keep the graph under the pointer throughout a marquee, including gaps between cards.
@@ -164,6 +168,12 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
   function selectSubagent(next: SubagentSelection) {
     if (selection || activityOpen) select(null)
     setSubagentSelection(next)
+  }
+
+  function closeSubagent() {
+    const trigger = document.querySelector<HTMLElement>('.subagent-row [aria-controls="subagent-inspector"]')
+    trigger?.focus({ preventScroll: true })
+    setSubagentSelection(null)
   }
 
   // Reopen the matching task when returning to a step. If the user closes
@@ -178,16 +188,16 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
   }
 
   function openActivityNode(nodeId: string) {
-    fromActivity.current = true
+    fromPanel.current = true
     select(nodeId)
   }
 
   useLayoutEffect(() => {
-    if (fromActivity.current) {
-      fromActivity.current = false
+    if (fromPanel.current) {
+      fromPanel.current = false
       if (!focusInspector()) activityToggle.current?.focus()
     }
-  }, [activityOpen])
+  }, [activityOpen, subagentSelection])
 
   function fit() {
     viewports.delete(id)
@@ -213,7 +223,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
   function travel(back: boolean) {
     if (!workspace.travel(doc, back)) return
     lastField.current = undefined
-    select(null)
+    if (!subagentSelection) select(null)
     if (!graph.nodes.length) fit()
   }
 
@@ -239,6 +249,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
         if (menu) setMenu(false)
         else if (error) warn('')
         else if (activityOpen) closeActivity()
+        else if (subagentSelection) closeSubagent()
         else select(null)
         return
       }
@@ -393,6 +404,14 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
         )}
         {activityOpen && <ActivityPanel doc={doc} title={title} results={results} waiting={waiting}
           select={openActivityNode} close={closeActivity} />}
+        {subagentSelection && agents && (
+          <SubagentInspector key={inspectedAgent?.key ?? subagentSelection.nodeId}
+            agents={agents} selected={inspectedAgent} close={closeSubagent}
+            select={({ key }) => {
+              fromPanel.current = true
+              selectSubagent({ nodeId: subagentSelection.nodeId, key })
+            }} />
+        )}
       </div>
     </div>
   )

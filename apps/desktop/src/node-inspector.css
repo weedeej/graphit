@@ -1,4 +1,4 @@
-.node-inspector .inspector-head > h2:focus-visible {
+:is(.node-inspector, .subagent-inspector) .inspector-head > h2:focus-visible {
   border-radius: 4px;
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -110,7 +110,7 @@
   flex: 1 0 min(8lh + var(--panel-gap), 19vh);
   min-height: 0;
 }
-.node-inspector.live .inspector-activity > h3 > button {
+.inspector-activity > h3 > button[aria-expanded] {
   justify-content: space-between;
   width: 100%;
   height: auto;
@@ -118,9 +118,9 @@
   background: transparent;
   font: inherit;
 }
-.node-inspector.live .inspector-activity > h3 > button:hover { color: var(--accent); }
-.node-inspector.live .inspector-activity > h3 svg { color: var(--text); }
-.node-inspector.live .inspector-activity button[aria-expanded=false] > svg { transform: rotate(-90deg); }
+.inspector-activity > h3 > button:hover { color: var(--accent); }
+.inspector-activity > h3 svg { color: var(--text); }
+.inspector-activity button[aria-expanded=false] > svg { transform: rotate(-90deg); }
 .node-inspector.live .activity-feed { margin-top: min(10px, var(--panel-gap)); }
 .node-inspector.live .activity-feed > :first-child { margin-top: 0; }
 

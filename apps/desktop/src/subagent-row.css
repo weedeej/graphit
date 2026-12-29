@@ -53,11 +53,11 @@
   touch-action: manipulation;
 }
 .subagent-row.inside button { width: 32px; border-radius: 9px; font-size: 12px; }
-.subagent-robot.running { --state: var(--focus); --state-fill: var(--wash); }
-.subagent-robot.completed { --state: var(--green); --state-fill: var(--success); }
-.subagent-robot.failed { --state: var(--red); --state-fill: var(--fail); }
-.subagent-robot:is(.waiting, .blocked) { --state: var(--amber); --state-fill: var(--attention); }
-.subagent-robot.stopped { --state: var(--soft); --state-fill: var(--hover); }
+.subagent.running { --state: var(--focus); --state-fill: var(--wash); }
+.subagent.completed { --state: var(--green); --state-fill: var(--success); }
+.subagent.failed { --state: var(--red); --state-fill: var(--fail); }
+.subagent:is(.waiting, .blocked) { --state: var(--amber); --state-fill: var(--attention); }
+.subagent.stopped { --state: var(--soft); --state-fill: var(--hover); }
 .subagent-row .subagent-robot {
   color: var(--state);
   background: var(--state-fill);

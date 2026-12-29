@@ -61,15 +61,18 @@ export function SubagentRow({
       onKeyDown={event => { if (event.key !== 'Escape') event.stopPropagation() }}>
       {placement === 'outside' && <Branches slots={Math.min(agents.length, capacity)} />}
       {visible.map(agent => (
-        <button key={agent.key} type="button" className={'subagent-robot ' + agent.state}
+        <button key={agent.key} type="button" className={'subagent-robot subagent ' + agent.state}
           aria-label={agent.name + ', ' + agent.label} aria-description={agent.streaming ? 'Streaming' : undefined}
+          aria-controls={selectedKey === agent.key ? 'subagent-inspector' : undefined}
           aria-pressed={selectedKey === agent.key} onClick={() => onSelect(agent)}>
           <Bot aria-hidden="true" />
-          {agent.streaming ? <SubagentWaveform /> : <Status state={agent.state} decorative />}
+          {agent.streaming && !expanded && selectedKey !== agent.key ? <SubagentWaveform />
+            : <Status state={agent.state} streaming={agent.streaming} decorative={!agent.streaming} />}
         </button>
       ))}
       {!!hidden.length && (
         <button type="button" className="subagent-more" aria-label={'Show all ' + label}
+          aria-controls={expanded ? 'subagent-inspector' : undefined}
           aria-expanded={expanded} aria-description={alert?.label} onClick={onShowAll}>
           +{hidden.length}
           {alert && <Status state={alert.state} decorative />}

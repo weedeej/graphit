@@ -26,7 +26,7 @@ import { NodeResultPreview, nodeResultPreviewText } from './node-result-preview'
 import { RevealQuestions } from './question-overview'
 import { Status, waitingLabel } from './status'
 import type { SubagentActivity } from './subagent-activity'
-import { subagentExtension, subagentLayout } from './subagent-layout'
+import { subagentExtension, subagentLayout, subagentSlot } from './subagent-layout'
 import { SubagentRow } from './subagent-row'
 
 export { Status, waitingLabel }
@@ -331,6 +331,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
   const visibleSelection = inspectedId && groups.visibleId(inspectedId)
   const layoutFor = subagents?.size ? subagentLayout(groups.viewportNodes, groups.edges) : undefined
   const outsideRows = new Set<string>()
+  let selectedSlot: ReturnType<typeof subagentSlot> | undefined
   const flowNodes = groups.nodes.map(node => {
     if (node.type !== 'task') return node
     const nodeId = node.id
@@ -351,6 +352,8 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
     else data.insideRow = true
     const current = subagentSelection?.nodeId === nodeId ? subagentSelection : null
     const expanded = !!current && current.key === undefined
+    if (current) selectedSlot = subagentSlot(layout, agents.length,
+      expanded ? undefined : agents.findIndex(agent => agent.key === current.key))
     data.subagentRow = <SubagentRow agents={agents} parentName={taskTitle(data.step, data.start)} layout={layout}
       selectedKey={current?.key} expanded={expanded}
       onSelect={({ key }) => selectSubagent?.(current?.key === key ? null : { nodeId, key })}
@@ -388,8 +391,9 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
   // React Flow measures the canvas again when a panel opens or the window resizes.
   // Changes to the viewport itself must not trigger another fit.
   const answerHeight = revealSelected && fullDetail ? selected?.measured?.height : undefined
+  const rowBottom = selectedSlot && selected?.type === 'task' ? visibleHeight(selected) : undefined
   const measure = { panelWidth, panelHeight, fitRequest, fitCount, additionCount, visibleSelection, answerHeight, answerWidth,
-    outsideRows, cardHeights }
+    outsideRows, cardHeights, rowBottom, selectedSlot, subagentSelection }
   const lastMeasure = useRef<typeof measure | null>(null)
   const hiddenAtFit = useRef(new Set<string>())
   useLayoutEffect(() => {
@@ -399,6 +403,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
     // Fit must leave room for completed results and question forms that
     // reappear when zooming in. Keep the last full measurements for fitting only.
     if (fullDetail) fullHeights.current = cardHeights
+    if (drag && selectedSlot) return
     const last = lastMeasure.current
     lastMeasure.current = measure
     const resized = last?.panelWidth !== panelWidth || last.panelHeight !== panelHeight
@@ -438,36 +443,63 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
       return
     }
     const promptChanged = (answerHeight && last?.answerHeight !== answerHeight) || (sideMap && last?.answerWidth !== answerWidth)
-    if (!resized && !promptChanged && last?.visibleSelection === visibleSelection) return
+    const sameView = !resized && !promptChanged && last?.visibleSelection === visibleSelection &&
+      last?.subagentSelection === subagentSelection
+    if (sameView && last?.rowBottom === rowBottom && last?.selectedSlot?.left === selectedSlot?.left) return
     if (!visibleSelection) {
       if (previousView.current) void flow.setViewport(previousView.current)
       previousView.current = null
       return
     }
-    // Bring a selected card into view at the current zoom and restore the
-    // user's original pan when the inspector closes.
+    revealCard({ previous: sameView ? last : null })
+  })
+
+  // Opening an inspector preserves the zoom and restores the original pan
+  // on close. Actual size explicitly chooses a new view of the selected row.
+  function revealCard({ actualSize, previous }: { actualSize?: boolean; previous?: typeof measure | null }) {
     const node = groups.viewportNodes.find(n => n.id === visibleSelection)
     if (!node) return
-    const view = flow.getViewport()
+    const view = actualSize ? {
+      x: (panelWidth - width) / 2 - node.position.x,
+      y: (panelHeight - visibleHeight(node)) / 2 - node.position.y,
+      zoom: 1,
+    } : flow.getViewport()
     function nudge(start: number, size: number, space: number) {
       if (size > space - 56) return (space - size) / 2 - start
       return Math.max(28 - start, Math.min(0, space - 28 - start - size))
     }
     const left = view.x + node.position.x * view.zoom
+    const cardTop = view.y + node.position.y * view.zoom
+    const reflow = previous?.selectedSlot
+    // A log update must not bring back a robot the user panned away from.
+    if (reflow && previous?.rowBottom) {
+      const x = left + reflow.left * view.zoom
+      const y = cardTop + previous.rowBottom * view.zoom
+      const size = reflow.size * view.zoom
+      if (x < 0 || x + size > panelWidth || y - size < 0 || y > panelHeight) return
+    }
     // Siblings in the same column share the map gutter even when the
     // selected one is still running and the question is partly offscreen.
     const besideMap = sideMap && fullDetail
-    const x = nudge(left, width * view.zoom, besideMap ? answerWidth : panelWidth)
+    const room = besideMap ? answerWidth : panelWidth
+    const x = selectedSlot && (reflow || width * view.zoom > room)
+      ? nudge(left + selectedSlot.left * view.zoom, selectedSlot.size * view.zoom, room)
+      : nudge(left, width * view.zoom, room)
     const nearMap = mapCorner === 'top-left' ? left + x < map.width + map.margin
       : left + x + width * view.zoom > panelWidth - map.width - map.margin
     const top = !besideMap && nearMap && mapCorner !== 'bottom-right' ? map.height + map.margin : 0
     const bottom = besideMap ? clearance : nearMap && mapCorner === 'bottom-right' ? Math.max(toolbarClearance, map.height + map.margin) : toolbarClearance
-    const y = nudge(view.y + node.position.y * view.zoom - top, visibleHeight(node) * view.zoom, panelHeight - bottom - top)
-    if (x || y) {
-      previousView.current ??= view
+    const start = cardTop - top
+    const size = visibleHeight(node) * view.zoom
+    const space = panelHeight - bottom - top
+    const slot = selectedSlot && selectedSlot.size * view.zoom
+    const y = slot && (reflow || size > space)
+      ? nudge(start + size - slot, slot, space) : nudge(start, size, space)
+    if (x || y || actualSize) {
+      if (!actualSize) previousView.current ??= view
       void flow.setViewport({ x: view.x + x, y: view.y + y, zoom: view.zoom })
     }
-  })
+  }
 
   function apply(change: GraphEdit) {
     if (locked) return
@@ -566,7 +598,8 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
         <CanvasMiniMap onAdjust={adjust} placement={fullDetail && sideMap || mapPlacement} />
       </ReactFlow>
       <CanvasPreview events={events} frame={frame} />
-      <ZoomControls onAdjust={adjust} onActualSize={revealSelected} onFit={() => setFitCount(n => n + 1)} />
+      <ZoomControls onAdjust={adjust} onActualSize={selectedSlot ? () => revealCard({ actualSize: true }) : revealSelected}
+        onFit={() => setFitCount(n => n + 1)} />
       <div className="toolbar">
         <button title="Undo (Ctrl+Z)" aria-label="Undo" onClick={undo} disabled={!undo}><Undo2 /></button>
         <button title="Redo (Ctrl+Shift+Z)" aria-label="Redo" onClick={redo} disabled={!redo}><Redo2 /></button>

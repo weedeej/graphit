@@ -17,6 +17,18 @@ const insideInset = 1 + 14
 // Branches, tile and the larger of the selection ring or badge overhang.
 export const subagentExtension = 40 + outsideTile + Math.max(7, 5 + 2)
 
+// When the whole row cannot fit, reveal the button and its badge. The
+// overflow button follows the last robot, where hidden selections are promoted.
+export function subagentSlot({ placement, capacity }: SubagentLayout, count: number, index?: number) {
+  const slots = Math.min(count, capacity)
+  const lastRobot = count > capacity ? slots - 2 : slots - 1
+  const slot = index === undefined ? slots - 1 : Math.min(index, lastRobot)
+  const inset = placement === 'inside' ? insideInset : 0
+  const size = placement === 'inside' ? insidePitch : outsidePitch
+  const center = inset + (slot + 0.5) * (width - inset * 2) / slots
+  return { left: center - size / 2, size }
+}
+
 function top(node: ViewportNode) {
   const { y } = node.position
   if (node.type !== 'task') return y

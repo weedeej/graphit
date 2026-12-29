@@ -24,7 +24,7 @@ import { UsageButton } from './usage-inspector'
 import { withResultNotes, type Document, type NodeProgress, type Workspace } from './workspace'
 import './node-inspector.css'
 
-function Close({ onClick }: { onClick: () => void }) {
+export function Close({ onClick }: { onClick: () => void }) {
   return <button onClick={onClick} title="Close" aria-label="Close"><X /></button>
 }
 
@@ -157,7 +157,12 @@ function showOutput(section: HTMLElement | null) {
   section?.scrollIntoView({ block: 'start' })
 }
 
-function NodeActivity({ activity, children }: { activity: Activity[]; children: ReactNode }) {
+export function NodeActivity({ activity, label = 'Activity', preservePosition, children }: {
+  activity: readonly Omit<Activity, 'nodeId'>[]
+  label?: string
+  preservePosition?: boolean
+  children: ReactNode
+}) {
   const [expanded, setExpanded] = useState(true)
   const id = useId()
   return (
@@ -168,8 +173,9 @@ function NodeActivity({ activity, children }: { activity: Activity[]; children: 
           Activity <ChevronDown aria-hidden="true" />
         </button>
       </h3>
-      {expanded && (
-        <ActivityFeed id={id} activity={activity} className="activity-feed" role="log" aria-label="Activity" tabIndex={0}>
+      {(expanded || preservePosition) && (
+        <ActivityFeed id={id} activity={activity} className="activity-feed" role="log" aria-label={label} tabIndex={0}
+          hidden={!expanded} preservePositionOnResize={preservePosition}>
           {children}
         </ActivityFeed>
       )}

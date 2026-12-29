@@ -11,14 +11,16 @@ const symbols = {
   blocked: CirclePause, rejected: CircleAlert,
 }
 
-export function Status({ event, rejected, waiting, decorative, state }: {
-  event?: Pick<Progress, 'status'>; rejected?: boolean; waiting?: boolean; decorative?: boolean; state?: SubagentState
+export function Status({ event, rejected, waiting, decorative, state, streaming }: {
+  event?: Pick<Progress, 'status'>; rejected?: boolean; waiting?: boolean; decorative?: boolean
+  state?: SubagentState; streaming?: boolean
 }) {
   const status = rejected ? 'rejected' : waiting ? 'waiting' : state ?? event?.status
   const Icon = status ? symbols[status] : Circle
-  const label = status ? labels[status] : 'Ready'
+  const label = status === 'running' && streaming ? 'Streaming' : status ? labels[status] : 'Ready'
   return (
-    <span className={'status ' + (status ?? '')} title={label} aria-label={label} aria-hidden={decorative}>
+    <span className={'status ' + (status ?? '')} title={label} aria-label={label} aria-hidden={decorative}
+      role={streaming ? 'img' : undefined}>
       <Icon size={17} strokeWidth={status === 'completed' ? 3 : 2} />
     </span>
   )

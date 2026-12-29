@@ -1,9 +1,8 @@
 import { Bot } from 'lucide-react'
 import { ActivityDuration } from './activity-duration'
-import { ActivityEntry } from './activity-entry'
 import { Close, NodeActivity } from './panels'
-import { Status } from './status'
 import type { SubagentActivity } from './subagent-activity'
+import { AgentStatus, SubagentEntries } from './subagent-log'
 import { SubagentWaveform } from './subagent-row'
 import './subagent-inspector.css'
 
@@ -12,10 +11,6 @@ type Props = {
   selected?: SubagentActivity
   select: (agent: SubagentActivity) => void
   close: () => void
-}
-
-function AgentStatus({ agent }: { agent: SubagentActivity }) {
-  return <span className="subagent-status"><Status state={agent.state} decorative />{agent.label}</span>
 }
 
 function AgentLog({ agent }: { agent: SubagentActivity }) {
@@ -27,11 +22,7 @@ function AgentLog({ agent }: { agent: SubagentActivity }) {
         <ActivityDuration timing={agent} active={agent.active} />
       </h3>
       <NodeActivity activity={agent.activity} label={agent.name + ' activity'} preservePosition>
-        {agent.activity.map(item => (
-          <div key={item.id} className={'activity-item subagent ' + item.state}>
-            <ActivityEntry item={item} live={agent.active} active={agent.active && agent.state === 'running'} />
-          </div>
-        ))}
+        <SubagentEntries agent={agent} />
       </NodeActivity>
     </>
   )

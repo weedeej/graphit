@@ -165,3 +165,73 @@ test('blank results, failures and the whole subagent strip are outside the compl
     assert.equal(await preview.isVisible(), false)
   }
 })
+
+test('embedded and outside rows replace completed output with a tooltip only over a robot', async t => {
+  const nodes = [
+    { id: 'review', title: 'Review', instruction: 'Check checkout.', x: 0, y: 0 },
+    { id: 'build', title: 'Build', instruction: 'Build landing page.', x: 0, y: 176 },
+  ]
+  const names = ['Cart', 'Payment', 'Tax', 'Receipt', 'Address', 'Discounts', 'Shipping']
+  const { page, button } = await openCanvas(t, {
+    graph: { title: 'Storefront', nodes, edges: [] },
+    run: { mode: 'run', status: 'completed', dispatchId: 'run' },
+    progress: nodes.map(({ id }) => ({ nodeId: id, status: 'completed', output: lastLine })),
+    activity: nodes.flatMap(({ id }) => names.map(name => lifecycle(id, id + '-attempt', name, name, 'completed'))),
+  })
+  const output = page.getByRole('region', { name: 'Completed node output' })
+  const tip = page.getByRole('tooltip')
+  for (const { title } of nodes) {
+    const card = button(title)
+    const row = page.getByRole('group', { name: title + ' subagents' })
+    const cart = row.getByRole('button', { name: 'Cart, Completed' })
+    const more = row.getByRole('button', { name: /Show all/ })
+    const strip = await row.boundingBox()
+    const parent = await card.boundingBox()
+    assert.equal(strip.y < parent.y + parent.height, title === 'Review')
+    const first = await cart.boundingBox()
+    const second = await row.getByRole('button', { name: 'Payment, Completed' }).boundingBox()
+    const gap = (first.x + first.width + second.x) / 2
+    const y = first.y + first.height / 2
+
+    await card.getByRole('heading').hover()
+    assert.ok(await output.isVisible())
+    await cart.hover()
+    assert.equal(await output.isVisible(), false)
+    assert.ok(await tip.getByText('Cart', { exact: true }).isVisible())
+    const before = await tip.boundingBox()
+    await page.mouse.move(first.x + first.width / 4, first.y + first.height / 4)
+    const after = await tip.boundingBox()
+    assert.ok(after.x < before.x && after.y < before.y)
+
+    // Moving into the tooltip itself must reach the completed card underneath.
+    await page.mouse.move(after.x + after.width / 2, after.y + after.height / 4)
+    assert.equal(await tip.isVisible(), false)
+    assert.ok(await output.isVisible())
+    await cart.hover()
+    assert.ok(await tip.isVisible())
+    await page.mouse.move(gap, y)
+    assert.equal(await tip.isVisible(), false)
+    assert.equal(await output.isVisible(), false)
+
+    // Cross directly from the card into the divider or branches, gap and overflow.
+    for (const move of [
+      () => page.mouse.move(gap, strip.y + 1),
+      () => page.mouse.move(gap, y),
+      () => more.hover(),
+    ]) {
+      await card.getByRole('heading').hover()
+      assert.ok(await output.isVisible())
+      await move()
+      assert.equal(await output.isVisible(), false)
+      assert.equal(await tip.isVisible(), false)
+    }
+    await more.click()
+    assert.equal(await more.getAttribute('aria-expanded'), 'true')
+    await cart.hover()
+    assert.ok(await tip.isVisible())
+    await cart.click()
+    assert.equal(await tip.isVisible(), false)
+    assert.equal(await cart.getAttribute('aria-pressed'), 'true')
+    await cart.click()
+  }
+})

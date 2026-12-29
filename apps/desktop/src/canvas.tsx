@@ -597,7 +597,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
         <Background gap={20} size={1.15} color="var(--dot)" />
         <CanvasMiniMap onAdjust={adjust} placement={fullDetail && sideMap || mapPlacement} />
       </ReactFlow>
-      <CanvasPreview events={events} frame={frame} />
+      <CanvasPreview events={events} subagents={subagents} frame={frame} />
       <ZoomControls onAdjust={adjust} onActualSize={selectedSlot ? () => revealCard({ actualSize: true }) : revealSelected}
         onFit={() => setFitCount(n => n + 1)} />
       <div className="toolbar">

@@ -5,6 +5,7 @@
   --preview-shine: #ffffffee;
   --preview-rim: #7469a83b;
   --preview-shadow: 0 18px 44px -9px #23255140, 0 3px 11px #19193614;
+  --activity-clock-stroke: 1.85;
   position: absolute;
   inset: 0 auto auto 0;
   z-index: 20;
@@ -43,7 +44,6 @@
   line-height: 18px;
 }
 .canvas-preview-summary { gap: 8px; margin-bottom: 9px; }
-.canvas-preview-flag { gap: 5px; font-size: 12px; font-weight: 575; }
 .canvas-preview-excerpt {
   min-height: 0;
   max-height: 182px;
@@ -56,8 +56,55 @@
 }
 .canvas-preview-excerpt:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
 
+.subagent-preview {
+  --activity-gap: 8px;
+  --activity-action-size: 12px;
+  --activity-text-size: 13px;
+  --note-border: color-mix(in srgb, var(--state) 55%, transparent);
+}
+.subagent-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+.subagent-preview-head .lucide-bot { width: 20px; height: 20px; color: var(--state); stroke-width: 2; }
+.subagent-preview-head h3 {
+  margin: 0;
+  font-size: var(--compact-heading-size);
+  font-weight: 660;
+  letter-spacing: -.025em;
+  line-height: 1.25;
+}
+.subagent-preview .canvas-preview-summary {
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--preview-rim);
+}
+.subagent-preview .subagent-status { gap: 5px; font-size: 12px; white-space: normal; }
+.subagent-preview .subagent-status .status { width: 15px; height: 15px; }
+/* Follow the latest entry without creating keyboard stops inside a tooltip. */
+.subagent-preview .canvas-preview-excerpt,
+.subagent-preview .agent-reply :is(pre, .reply-table) { overflow: hidden; }
+.subagent-preview .tool-entry[data-status] {
+  grid-template-columns: 7px minmax(0, 1fr);
+  column-gap: 9px;
+  padding-left: 0;
+  line-height: 18px;
+  letter-spacing: -.02em;
+}
+.subagent-preview .tool-dot { width: 7px; height: 7px; }
+.subagent-preview .output.commentary {
+  margin-left: 4px;
+  padding-left: 10px;
+  border-left: 2px solid var(--note-border);
+  font-weight: 445;
+  line-height: 19px;
+  color: color-mix(in srgb, var(--ink) 64%, var(--text));
+}
+.subagent-preview .activity-item:is(.waiting, .blocked, .failed) .commentary { color: var(--state); }
+.subagent-preview.running .activity-item:last-child .commentary { min-height: 38px; }
+
 .completed-output {
-  --activity-clock-stroke: 1.85;
   width: min(279px, 100% - 34px);
   line-height: 1.52;
 }
@@ -79,12 +126,22 @@
   .completed-output { width: min(265px, 67%); padding: 12px; }
   .completed-output .canvas-preview-excerpt { max-height: 120px; }
 }
+@container (max-width: 345px) {
+  .subagent-preview { padding: 12px; }
+  .subagent-preview-head { gap: 5px; }
+  .subagent-preview-head h3 { font-size: 13px; }
+  .subagent-preview .subagent-status { font-size: 11px; }
+}
 @container (max-width: 325px) {
   .completed-output { font-size: 12px; }
 }
 @container (max-width: 318px) {
+  .subagent-preview .canvas-preview-summary { gap: 4px; }
   .completed-output .canvas-preview-flag { font-size: 12px; gap: 4px; }
   .completed-output .activity-duration { font-size: 11px; gap: 3px; }
+}
+@container (max-width: 300px) {
+  .subagent-preview-head .lucide-bot { display: none; }
 }
 @container (max-width: 289px) {
   .completed-output { width: 80%; }

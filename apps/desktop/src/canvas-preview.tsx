@@ -3,15 +3,28 @@ import { flushSync } from 'react-dom'
 import { CompletedOutput } from './completed-output'
 import { nodeResultPreviewText } from './node-result-preview'
 import type { Progress } from './shared'
+import type { SubagentActivity } from './subagent-activity'
+import { SubagentPreview } from './subagent-preview'
 
-type Source = { card: HTMLElement; id: string; tracking: boolean }
+type Source = { target: HTMLElement; id: string } & (
+  | { kind: 'output'; tracking: boolean }
+  | { kind: 'robot'; key: string; keyboard: boolean }
+)
 type Point = { x: number; y: number }
-const margin = 14
+const outputMargin = 14
 
-function position(rect: DOMRect, popup: HTMLElement, { x, y }: Point) {
+function position(rect: DOMRect, popup: HTMLElement, source: Source, { x, y }: Point) {
   const width = popup.offsetWidth, height = popup.offsetHeight
-  const left = x - rect.left + (rect.width < 661 ? -width / 2 : 12)
-  const top = y - rect.top - height - 10
+  const margin = source.kind === 'robot' ? 9 : outputMargin
+  const left = x - rect.left + (source.kind === 'robot' || rect.width < 661 ? -width / 2 : 12)
+  let top = y - rect.top - height - 10
+  if (source.kind === 'robot') {
+    // Choose a side from the robot's center so moving within the tile won't flip the tip.
+    const robot = source.target.getBoundingClientRect()
+    const center = robot.top + robot.height / 2 - rect.top
+    const above = center > height + 28 || (rect.height - center < height + 28 && center > rect.height / 2)
+    top = y - rect.top + (above ? -height - 18 : 18)
+  }
   const clamp = (value: number, limit: number) => Math.max(margin, Math.min(value, limit - margin))
   popup.style.transform = `translate3d(${clamp(left, rect.width - width)}px, ${clamp(top, rect.height - height)}px, 0)`
 }
@@ -34,8 +47,8 @@ function coversPath(card: HTMLElement, b: DOMRect) {
 function atClippedEdge(canvas: DOMRect, card: HTMLElement, popup: HTMLElement | null, { x, y }: Point) {
   // When zoom hides every approach above and beside the card, leave
   // the preview reachable from the exposed rim or its clamped bottom edge.
-  const bottom = canvas.top + margin + (popup?.offsetHeight ?? 0)
-  if (x >= canvas.left + margin && x <= canvas.right - margin && y >= bottom) return false
+  const bottom = canvas.top + outputMargin + (popup?.offsetHeight ?? 0)
+  if (x >= canvas.left + outputMargin && x <= canvas.right - outputMargin && y >= bottom) return false
   const bounds = card.getBoundingClientRect()
   return bounds.left <= canvas.left && bounds.right >= canvas.right && bounds.top <= canvas.top
 }
@@ -63,43 +76,74 @@ function selecting(popup: HTMLElement) {
 type Props = {
   frame: RefObject<HTMLDivElement | null>
   events: ReadonlyMap<string, Progress>
+  subagents?: ReadonlyMap<string, readonly SubagentActivity[]>
 }
 
-export function CanvasPreview({ frame, events }: Props) {
+export function CanvasPreview({ frame, events, subagents }: Props) {
   const id = useId()
   const popup = useRef<HTMLDivElement>(null)
   const point = useRef<Point>({ x: 0, y: 0 })
   const [source, setSource] = useState<Source>()
-  const event = source && events.get(source.id)
+  const event = source?.kind === 'output' && events.get(source.id)
+  const agent = source?.kind === 'robot' && subagents?.get(source.id)?.find(item => item.key === source.key)
   const current = useEffectEvent(() => ({ source, events }))
 
   useLayoutEffect(() => {
     if (!source) return
     const canvas = frame.current, panel = popup.current
-    const { card } = source
-    if (!canvas || !panel || !canvas.contains(card)) {
+    const { target } = source
+    if (!canvas || !panel || !canvas.contains(target)) {
       setSource(undefined)
       return
     }
-    card.setAttribute('aria-describedby', id)
-    position(canvas.getBoundingClientRect(), panel, point.current)
-    const observer = new ResizeObserver(() => {
-      if (!card.isConnected || !card.getClientRects().length) setSource(undefined)
-      else position(canvas.getBoundingClientRect(), panel, point.current)
-    })
+    target.setAttribute('aria-describedby', id)
+    const keyboard = source.kind === 'robot' && source.keyboard
+    const refresh = () => {
+      if (!target.isConnected || !target.getClientRects().length) return setSource(undefined)
+      const rect = canvas.getBoundingClientRect()
+      if (keyboard) {
+        const box = target.getBoundingClientRect()
+        point.current = { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+        if (!inside(rect, point.current)) return setSource(undefined)
+      }
+      position(rect, panel, source, point.current)
+    }
+    refresh()
+    const observer = new ResizeObserver(refresh)
     observer.observe(canvas)
     observer.observe(panel)
-    observer.observe(card)
+    observer.observe(target)
+    // New siblings, card growth and viewport transforms can move a focused robot without resizing it.
+    const movement = keyboard ? new MutationObserver(refresh) : undefined
+    if (movement) {
+      for (let parent = target.parentElement; parent && parent !== canvas; parent = parent.parentElement) {
+        if (parent.matches('.react-flow__node')) observer.observe(parent)
+        movement.observe(parent, { childList: parent === target.parentElement, attributeFilter: ['style', 'class'] })
+      }
+    }
     return () => {
       observer.disconnect()
-      card.removeAttribute('aria-describedby')
+      movement?.disconnect()
+      target.removeAttribute('aria-describedby')
     }
-  }, [source, event, frame, id])
+  }, [source, event, !!agent, frame, id])
 
   useEffect(() => {
     const canvas = frame.current!
     let hiddenOn: HTMLElement | undefined
     let pressed = false
+
+    function showRobot(target: HTMLElement, at?: Point) {
+      const { source } = current()
+      if (at) point.current = at
+      if (at && source?.kind === 'robot' && !source.keyboard && source.target === target && popup.current) {
+        position(canvas.getBoundingClientRect(), popup.current, source, at)
+        return
+      }
+      const id = target.closest<HTMLElement>('.react-flow__node')?.dataset.id
+      const key = target.dataset.subagentKey
+      if (id && key) flushSync(() => setSource({ kind: 'robot', target, id, key, keyboard: !at }))
+    }
 
     function move(e: PointerEvent) {
       if (e.pointerType === 'touch' || pressed || e.buttons || !(e.target instanceof Element)) return
@@ -108,49 +152,75 @@ export function CanvasPreview({ frame, events }: Props) {
         return
       }
       const { source, events } = current()
-      const panel = popup.current
+      const output = source?.kind === 'output' ? source : undefined
+      const panel = output ? popup.current : null
       // Releasing capture dispatches pointerover before the user's next move.
       if (panel && e.type === 'pointerover' && selecting(panel)) return
       const at = { x: e.clientX, y: e.clientY }
-      const card = e.target.closest<HTMLElement>('.task.completed')
-      if (card !== hiddenOn) hiddenOn = undefined
+      // The whole strip takes precedence, including branches, gaps and overflow.
       if (e.target.closest('.subagent-row')) {
-        if (source) setSource(undefined)
+        const robot = e.target.closest<HTMLElement>('.subagent-robot')
+        if (robot !== hiddenOn) hiddenOn = undefined
+        if (robot && robot !== hiddenOn) showRobot(robot, at)
+        else if (source) setSource(undefined)
         return
       }
+      const card = e.target.closest<HTMLElement>('.task.completed')
+      if (card !== hiddenOn) hiddenOn = undefined
       // A single move can cross the gap and land on the preview while the
       // browser is still targeting a different card behind its transparent layer.
-      if (source && panel && card !== source.card && inside(panel.getBoundingClientRect(), at)) {
-        if (source.tracking) setSource({ ...source, tracking: false })
+      if (output && panel && card !== output.target && inside(panel.getBoundingClientRect(), at)) {
+        const row = strip(output.target)
+        if (row && inside(row, at)) setSource(undefined)
+        else if (output.tracking) setSource({ ...output, tracking: false })
         return
       }
       if (card && card !== hiddenOn && !e.target.closest('.react-flow__handle')) {
         const id = card.closest<HTMLElement>('.react-flow__node')?.dataset.id
         const row = strip(card)
         if (id && (!row || at.y < row.top) && nodeResultPreviewText(events.get(id))) {
-          if (source?.card === card && panel && !source.tracking && coversPath(card, panel.getBoundingClientRect())) return
+          if (output?.target === card && panel && !output.tracking && coversPath(card, panel.getBoundingClientRect())) return
           const rect = canvas.getBoundingClientRect()
           const tracking = !atClippedEdge(rect, card, panel, at)
           point.current = at
           // Mount before a rapid exit or click, then move the layer without rendering again.
-          if (source?.card === card && source.tracking === tracking && panel) position(rect, panel, at)
-          else flushSync(() => setSource({ card, id, tracking }))
+          if (output?.target === card && output.tracking === tracking && panel) position(rect, panel, output, at)
+          else flushSync(() => setSource({ kind: 'output', target: card, id, tracking }))
           return
         }
       }
-      if (!source || !panel) return
-      if (!nearby(source.card, panel.getBoundingClientRect(), at, canvas.clientWidth < 661 ? 11 : 13)) {
+      if (!output || !panel) return
+      if (!nearby(output.target, panel.getBoundingClientRect(), at, canvas.clientWidth < 661 ? 11 : 13)) {
         setSource(undefined)
-      } else if (source.tracking) setSource({ ...source, tracking: false })
+      } else if (output.tracking) setSource({ ...output, tracking: false })
     }
 
+    function leaveRobot(e: PointerEvent) {
+      if (e.pointerType === 'touch') return
+      const { source } = current()
+      if (source?.kind === 'robot' && e.target === source.target) setSource(undefined)
+      if (e.target === hiddenOn) hiddenOn = undefined
+    }
+    function focus(e: FocusEvent) {
+      const target = e.target
+      if (pressed || !(target instanceof HTMLElement) || !target.matches('.subagent-robot:focus-visible')
+        || current().source?.target === target) return
+      hiddenOn = undefined
+      showRobot(target)
+    }
+    function blur(e: FocusEvent) {
+      const { source } = current()
+      if (source?.kind === 'robot' && source.keyboard && e.target === source.target) setSource(undefined)
+    }
     function leave(e: PointerEvent) {
       hiddenOn = undefined
       if (e.pointerType !== 'touch' && !pressed && popup.current
         && (e.type === 'pointermove' || !selecting(popup.current))) setSource(undefined)
     }
     function dismiss() {
-      hiddenOn = current().source?.card
+      // A click elsewhere can arrive before React has committed the pointer leave.
+      const { source } = current()
+      hiddenOn = source?.kind === 'robot' && !source.target.matches(':hover') ? undefined : source?.target
       pressed = false
       setSource(undefined)
     }
@@ -181,6 +251,9 @@ export function CanvasPreview({ frame, events }: Props) {
     const controller = new AbortController()
     const { signal } = controller
     canvas.addEventListener('pointerover', move, { capture: true, signal })
+    canvas.addEventListener('pointerleave', leaveRobot, { capture: true, signal })
+    canvas.addEventListener('focusin', focus, { signal })
+    canvas.addEventListener('focusout', blur, { signal })
     document.addEventListener('pointermove', move, { capture: true, signal })
     canvas.addEventListener('pointerleave', leave, { signal })
     canvas.addEventListener('click', activate, { capture: true, signal })
@@ -192,7 +265,8 @@ export function CanvasPreview({ frame, events }: Props) {
     return () => controller.abort()
   }, [frame])
 
-  if (!source || !event) return null
+  if (agent) return <SubagentPreview key={agent.key} ref={popup} id={id} agent={agent} />
+  if (!event || source?.kind !== 'output') return null
   return <CompletedOutput key={source.id} ref={popup} id={id} event={event} tracking={source.tracking}
     onPointerDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}
     onKeyDown={e => {

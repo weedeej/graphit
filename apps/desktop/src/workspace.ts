@@ -16,6 +16,7 @@ import {
   type ChoicePin, type Graph, type ModelPreferenceScope, type ModelSettings, type OpenedProject, type Progress, type PromptRequest,
   type RunMode, type SettingsChange,
 } from './shared'
+import { closeSelection, moveInStrip, openTab, reopenLast, togglePin, type TabNavigation } from './tab-navigation'
 
 export type PendingPrompt = PromptRequest & { draftKey: object; sending?: boolean }
 
@@ -166,12 +167,14 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   const [projects, setProjects] = useState(initial.projects)
   const [documents, setDocuments] = useState(() => initial.canvases.map(canvas => openDocument(canvas, initial.live)))
   const [autoCompleteDays, setSavedDays] = useState(initial.autoCompleteDays)
-  const [navigation, navigate] = useState({ tabs: initial.tabs, activeId: initial.activeId })
+  const [navigation, navigate] = useState<TabNavigation>(() => ({
+    tabs: initial.tabs, activeId: initial.activeId, pinnedTabs: initial.pinnedTabs ?? [], closed: [],
+  }))
   const [choosing, setChoosing] = useState(false)
   const [prompts, setPrompts] = useState(() => initial.live?.prompts.map(pendingPrompt) ?? [])
   const currentPrompts = useRef(prompts)
   const [error, warn] = useState('')
-  const { tabs, activeId } = navigation
+  const { tabs, activeId, pinnedTabs } = navigation
   // External and reattached runs finish by dispatch ID. Local runs own their invoke promise.
   const active = useRef(new Map<string, { dispatchId?: string; stopping: boolean }>(
     initial.live?.runs.map(({ canvasId, dispatchId, stopping }) => [canvasId, { dispatchId, stopping }]),
@@ -294,25 +297,49 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   const creatingFor = useRef<string | undefined>(undefined)
   const open = useCallback((id: string) => {
     creatingFor.current = undefined
-    navigate(previous => previous.activeId === id ? previous : {
-      tabs: previous.tabs.includes(id) ? previous.tabs : [...previous.tabs, id], activeId: id,
-    })
+    navigate(previous => openTab(previous, id))
   }, [])
 
+  function dismiss(ids: Set<string>) {
+    if (ids.has(activeId)) creatingFor.current = undefined
+    navigate(previous => closeSelection(previous, ids))
+  }
+
   function close(id: string) {
-    if (id === activeId) creatingFor.current = undefined
-    navigate(previous => {
-      const next = previous.tabs.filter(tab => tab !== id)
-      const neighbor = next[previous.tabs.indexOf(id)] ?? next.at(-1) ?? ''
-      return { tabs: next, activeId: previous.activeId === id ? neighbor : previous.activeId }
-    })
+    dismiss(new Set([id]))
+  }
+
+  function closeTabs(id: string, mode: 'others' | 'right' | 'unpinned') {
+    const anchor = tabs.indexOf(id)
+    if (anchor < 0) return
+    const start = mode === 'right' ? Math.max(pinnedTabs.length, anchor + 1) : pinnedTabs.length
+    const ids = new Set(tabs.slice(start))
+    if (mode === 'others') ids.delete(id)
+    dismiss(ids)
+  }
+
+  function reopenTab() {
+    const entry = navigation.closed.at(-1)
+    if (!entry) return
+    creatingFor.current = undefined
+    interact(entry.id)
+    navigate(reopenLast)
+    return entry.id
+  }
+
+  function pinTab(id: string) {
+    navigate(previous => togglePin(previous, id))
+  }
+
+  function moveTab(id: string, toIndex: number) {
+    navigate(previous => moveInStrip(previous, id, toIndex))
   }
 
   const lastNavigation = useRef(navigation)
   useEffect(() => {
     if (lastNavigation.current === navigation) return
     lastNavigation.current = navigation
-    window.graphit.setTabs(tabs, activeId).catch(e => warn(message(e)))
+    window.graphit.setTabs(tabs, activeId, pinnedTabs).catch(e => warn(message(e)))
   }, [navigation])
 
   const openCanvas = useCallback((canvas: CanvasDoc) => {
@@ -325,7 +352,12 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
 
   const openProject = useCallback(({ project, canvas }: OpenedProject) => {
     if (project.id !== creatingFor.current) creatingFor.current = undefined
-    setProjects(prev => prev.some(p => p.id === project.id) ? prev : [...prev, project])
+    setProjects(prev => {
+      const index = prev.findIndex(p => p.id === project.id)
+      if (index < 0) return [...prev, project]
+      // A folder selection can reattach a recovered project while preserving newer settings.
+      return !prev[index].folder && project.folder ? prev.with(index, { ...prev[index], folder: project.folder }) : prev
+    })
     if (canvas) openCanvas(canvas)
     else showSidebar?.()
   }, [openCanvas, showSidebar])
@@ -336,9 +368,7 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
     // Ordinary proposals leave the originating node or Quick Chat in focus.
     if (!lastNavigation.current.activeId) creatingFor.current = undefined
     setDocuments(docs => docs.some(doc => doc.id === canvas.id) ? docs : [...docs, openDocument(canvas)])
-    navigate(prev => prev.tabs.includes(canvas.id) ? prev : {
-      tabs: [...prev.tabs, canvas.id], activeId: prev.activeId || canvas.id,
-    })
+    navigate(prev => openTab(prev, canvas.id, true))
   }), [openProject])
 
   useEffect(() => window.graphit.onResultNotesChanged?.((origin, output, notes) => {
@@ -398,7 +428,7 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
     }
   }
 
-  async function choose(projectId?: string, empty?: boolean) {
+  async function choose({ projectId, empty, recoverProjectId }: { projectId?: string; empty?: boolean; recoverProjectId?: string }) {
     if (choosing) return
     setChoosing(true)
     creatingFor.current = projectId
@@ -408,7 +438,7 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
           project: undefined, canvas: await window.graphit.newCanvas(projectId, undefined, empty),
           interrupted: creatingFor.current !== projectId,
         }
-        : await window.graphit.chooseWorkspace()
+        : await window.graphit.chooseWorkspace(recoverProjectId)
       if (!result) return
       if (result.project) openProject(result)
       else {
@@ -720,7 +750,7 @@ export function useWorkspace(initial: DesktopSession, showSidebar?: () => void) 
   })
 
   return {
-    projects, documents, tabs, activeId, open, close, choose, choosing,
+    projects, documents, tabs, pinnedTabs, activeId, open, close, closeTabs, reopenTab, pinTab, moveTab, choose, choosing,
     autoCompleteDays, setAutoCompleteDays, setModelPreference, forgetProviderPreferences, setCanvasCompleted,
     prompts: livePrompts, answerPrompt, error, warn, update, interact, editGraph, setCanvasModel, travel,
     changeGroups, changeComposer, review, run, stop,

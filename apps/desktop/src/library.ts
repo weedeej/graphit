@@ -11,6 +11,7 @@ import type { GitReviewState } from './git-review'
 import { gitReviewKey, type GitReviewFile } from './git-types'
 import { validateHandoff } from './handoff'
 import { interactionDays } from './interaction-time'
+import { LibraryIndex, validAutoCompleteDays, validExperiment } from './library-index'
 import { chooseModel, newCanvasSelection, withModelPreferences, withoutProviderPreferences } from './model-preferences'
 import { referenceTargets } from './node-context'
 import { activityAfterEdit, afterAgentModelChange, interruptProgress, runOrder, sameModelSettings, settledActivity } from './plan'
@@ -23,8 +24,8 @@ import {
   type PendingDecision,
 } from './run-state'
 import {
-  interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferences, validModelPreferenceScope,
-  validModelSettings, validResultOrigin, type Activity, type CanvasDoc, type Experiment, type Graph, type Library,
+  interruptedUsage, normalizeCanvasGroups, updateUsage, validModelPreferenceScope,
+  validModelSettings, type Activity, type CanvasDoc, type Experiment, type Graph, type Library,
   type ModelPreferences, type ModelPreferenceScope, type ModelSettings, type OpenedProject, type Progress, type Project,
   type RunMode, type Step, type UsageAttempt,
 } from './shared'
@@ -65,6 +66,7 @@ function directory(path: string) {
 }
 
 function checkedFolder({ folder: path, experiment }: Project) {
+  if (!path) throw new Error('Choose a folder for this recovered project.')
   const folder = directory(path)
   if (relative(path, folder)) throw new Error('The project path has changed. Choose the folder again.')
   if (experiment) verifyWorktree(folder, experiment.checkout)
@@ -94,23 +96,16 @@ function resultProposal(projectId: string, instruction: unknown, evidence: unkno
   return createCanvas(projectId, graph)
 }
 
-// A missing or moved checkout must not prevent opening the library.
-function validExperiment(experiment: Experiment) {
-  const checkout = experiment?.checkout
-  return typeof checkout?.root === 'string' && isAbsolute(checkout.root) &&
-    typeof checkout.gitDir === 'string' && isAbsolute(checkout.gitDir) &&
-    typeof checkout.revision === 'string' && commitId.test(checkout.revision) &&
-    [checkout.branch, checkout.identity, experiment.projectId].every(
-      value => typeof value === 'string' && value.trim()) && validResultOrigin(experiment.origin)
-}
-
 function validTabs(ids: string[], tabs: unknown, activeId: unknown) {
   return Array.isArray(tabs) && new Set(tabs).size === tabs.length &&
-    tabs.every(id => ids.includes(id)) && (tabs.length ? tabs.includes(activeId) : activeId === '')
+    [...tabs].every(id => ids.includes(id)) && (tabs.length ? tabs.includes(activeId) : activeId === '')
 }
 
-function validAutoCompleteDays(days: unknown): days is number | undefined {
-  return days === undefined || (typeof days === 'number' && Number.isSafeInteger(days) && days > 0)
+// A disconnected project can still validate its original results against the saved run.
+// Only projectFolder() can supply a working directory for a new run or a resume.
+function checkpointContext(project: Project, { run }: CanvasDoc) {
+  if (project.folder || !run) return project
+  return { folder: run.folder, modelPreferences: { agentNode: run.agentNodeSettings ?? undefined } }
 }
 
 function withPreference(data: Library, project: Project, scope: ModelPreferenceScope, settings?: ModelSettings, canvasEdit = false) {
@@ -218,27 +213,9 @@ function restoredCanvas(doc: CanvasDoc) {
   return settled({ ...doc, usageAttempts: [...attempts.values()] })
 }
 
-function readIndex(path: string) {
-  const manifest = readOptional(path) as (Omit<Library, 'canvases'> & { canvases: string[] }) | undefined
-  if (manifest === undefined) return
-  if (!manifest) throw new Error('Invalid project library at ' + path)
-  const { projects, canvases: ids, tabs, activeId, autoCompleteDays, lastCanvasProjectId } = manifest
-  if (!Array.isArray(projects) || !projects.every(p =>
-    typeof p?.id === 'string' && typeof p.folder === 'string' && isAbsolute(p.folder) &&
-    validModelPreferences(p.modelPreferences) &&
-    (p.experiment === undefined || validExperiment(p.experiment))) ||
-    new Set(projects.map(p => p.id)).size !== projects.length ||
-    (lastCanvasProjectId !== undefined && !projects.some(p => p.id === lastCanvasProjectId && p.modelPreferences?.lastCanvas)) ||
-    !Array.isArray(ids) || !ids.every(id => typeof id === 'string' && /^[\w-]+$/.test(id)) ||
-    new Set(ids).size !== ids.length || !validTabs(ids, tabs, activeId) || !validAutoCompleteDays(autoCompleteDays)) {
-    throw new Error('Invalid project library at ' + path)
-  }
-  return manifest
-}
-
-function loadCanvas(path: string, id: string, projects: Project[]) {
+function loadCanvas(path: string, id: string) {
   const doc = readOptional(path) as (CanvasDoc & { launches?: LaunchReceipt[] }) | undefined
-  if (!doc || doc.id !== id || !projects.some(p => p.id === doc.projectId) ||
+  if (!doc || doc.id !== id || typeof doc.projectId !== 'string' || !doc.projectId.trim() ||
     (doc.completed !== undefined && typeof doc.completed !== 'boolean') ||
     !Array.isArray(doc.progress) || !Array.isArray(doc.activity)) throw new Error('Invalid canvas at ' + path)
   checkGraph(doc.graph)
@@ -298,7 +275,7 @@ function requireResolvedDecisions(canvas: CanvasDoc, nodeId: string) {
 // are a single atomic document update, independent of the visible tab or renderer.
 export class LibraryStore {
   readonly data: Library
-  private readonly index: string
+  private readonly index: LibraryIndex
   private readonly indexedIds: string[] = []
   private readonly unavailable = new Set<string>()
   // A legacy desktop draft can initialize a newly created canvas once.
@@ -312,9 +289,9 @@ export class LibraryStore {
     private readonly profile: string, private readonly checkSelection?: CheckCanvasSelection,
     private readonly onCheckpointsChanged?: (canvas: CanvasDoc) => void,
   ) {
-    this.index = join(profile, 'library.json')
-    const manifest = readIndex(this.index)
-    if (manifest === undefined) {
+    this.index = new LibraryIndex(profile)
+    const library = this.index.open(loadCanvas)
+    if (!library) {
       this.data = { projects: [], canvases: [], tabs: [], activeId: '' }
       const legacy = readOptional(join(profile, 'workspace.json')) as { workspace: string } | undefined
       if (legacy !== undefined && (typeof legacy?.workspace !== 'string' || !isAbsolute(legacy.workspace))) {
@@ -339,29 +316,28 @@ export class LibraryStore {
       this.saveIndex(this.data)
       return
     }
-    const { projects, canvases: ids, tabs, activeId, autoCompleteDays, lastCanvasProjectId } = manifest
+    const { projects, canvases: ids, tabs, activeId, autoCompleteDays, lastCanvasProjectId } = library.index
     this.indexedIds = ids
     const canvases: CanvasDoc[] = []
     const restored: CanvasDoc[] = []
     for (const id of ids) {
-      try {
-        const saved = loadCanvas(join(this.folder(id), 'canvas.json'), id, projects)
-        canvases.push(saved.doc)
-        restored.push(saved.restored)
-        if (saved.launches) this.launches.set(id, saved.launches)
-      } catch {
-        // Keep the original file and its history intact for a later repair.
+      const saved = library.documents.get(id)
+      if (!saved) {
         this.unavailable.add(id)
-        console.error('Could not open saved canvas ' + id)
+        continue
       }
+      canvases.push(saved.doc)
+      restored.push(saved.restored)
+      if (saved.launches) this.launches.set(id, saved.launches)
     }
-    for (const project of projects) checkProjectPins(project, canvases, this.unavailable)
+    const pinnedTabs = library.index.pinnedTabs?.filter(id => !this.unavailable.has(id))
     const open = tabs.filter(id => !this.unavailable.has(id))
     const active = this.unavailable.has(activeId)
       ? tabs.slice(tabs.indexOf(activeId) + 1).find(id => !this.unavailable.has(id)) ?? open.at(-1) ?? ''
       : activeId
     this.data = {
-      projects, canvases, tabs: open, activeId: active, ...(autoCompleteDays !== undefined && { autoCompleteDays }),
+      projects, canvases, tabs: open, activeId: active, ...(pinnedTabs?.length && { pinnedTabs }),
+      ...(autoCompleteDays !== undefined && { autoCompleteDays }),
       ...(lastCanvasProjectId !== undefined && { lastCanvasProjectId }),
     }
     // Check old reference keys only against sources that passed restoration.
@@ -383,7 +359,7 @@ export class LibraryStore {
       removed = false
       restored = restored.map(doc => {
         if (doc.run?.status === 'running') return doc
-        const { folder, modelPreferences } = this.project(doc.projectId)
+        const { folder, modelPreferences } = checkpointContext(this.project(doc.projectId), doc)
         const next = recoverInputs(doc, doc.graph, folder, restored, verifyCheckpoints, modelPreferences,
           this.unavailable, initial)
         if (next.progress.length < doc.progress.length) removed = true
@@ -404,8 +380,9 @@ export class LibraryStore {
     const canvases = data.canvases.map(c => c.id)
     // Failed loads are absent from the editor. Reinsert their IDs in manifest order.
     for (const id of this.unavailable) canvases.splice(this.indexedIds.indexOf(id), 0, id)
-    saveJson(this.index, { ...data, canvases })
+    this.index.save({ ...data, canvases })
     Object.assign(this.data, data)
+    if (!data.pinnedTabs) delete this.data.pinnedTabs
     if (data.lastCanvasProjectId === undefined) delete this.data.lastCanvasProjectId
   }
 
@@ -569,24 +546,33 @@ export class LibraryStore {
     return create({})
   }
 
-  openProject(path: string, includeProject?: ProjectAccess): OpenedProject {
+  openProject(path: string, includeProject?: ProjectAccess, recoverProjectId?: string): OpenedProject {
     const folder = directory(path)
     // An apparently local alias may resolve to a network share.
     if (includeProject && /^[\\/]{2}/.test(folder)) throw new Error('Project unavailable.')
     const { activeId, tabs, canvases, projects } = this.data
-    const known = projects.find(p => !relative(p.folder, folder))
-    const project = known ?? { id: randomUUID(), folder }
+    const known = projects.find(p => p.folder && !relative(p.folder, folder))
+    const recovered = recoverProjectId === undefined ? undefined : this.project(recoverProjectId)
+    const project = recovered ? { ...recovered, folder } : known ?? { id: randomUUID(), folder }
     requireProjectAccess(project, includeProject)
+    if (recovered) {
+      if (recovered.folder || known) throw new Error('This project or folder is already connected.')
+      if (canvases.some(c => c.projectId === recovered.id && c.run && relative(c.run.folder, folder))) {
+        throw new Error('Choose the original folder for this recovered project.')
+      }
+    }
     const canvas = [activeId, ...tabs].map(id => canvases.find(c => c.id === id))
       .find(c => c?.projectId === project.id) ?? canvases.find(c => c.projectId === project.id)
     if (!canvas) {
+      if (recovered) throw new Error('No recovered canvas is available for this project.')
       checkedFolder(project)
       if (!known) this.saveIndex({ ...this.data, projects: [...projects, project] })
       return { project, canvas: null }
     }
-    this.interact(canvas.id)
+    if (!recovered) this.interact(canvas.id)
     this.saveIndex({
       ...this.data,
+      projects: recovered ? projects.map(p => p === recovered ? project : p) : projects,
       tabs: tabs.includes(canvas.id) ? tabs : [...tabs, canvas.id],
       activeId: canvas.id,
     })
@@ -664,7 +650,7 @@ export class LibraryStore {
     const project = { id: randomUUID(), folder: directory(folder), experiment }
     const canvas = resultProposal(project.id, instruction, evidence, checkout.branch)
     const save = (selection: CanvasSelection) => {
-      if (this.data.projects.some(p => !relative(p.folder, project.folder))) {
+      if (this.data.projects.some(p => p.folder && !relative(p.folder, project.folder))) {
         throw new Error('This worktree already belongs to a project.')
       }
       checkedFolder(project)
@@ -691,9 +677,15 @@ export class LibraryStore {
     return canvas
   }
 
-  setTabs(tabs: unknown, activeId: unknown) {
+  setTabs(tabs: unknown, activeId: unknown, pinnedTabs?: unknown) {
     if (!validTabs(this.data.canvases.map(c => c.id), tabs, activeId)) throw new Error('Invalid canvas tabs.')
-    this.saveIndex({ ...this.data, tabs: tabs as string[], activeId: activeId as string })
+    const order = tabs as string[]
+    const { pinnedTabs: previous = [], ...data } = this.data
+    const pins = pinnedTabs === undefined ? order.filter(id => previous.includes(id)) : pinnedTabs
+    if (!Array.isArray(pins) || !isDeepStrictEqual(pins, order.slice(0, pins.length))) {
+      throw new Error('Invalid pinned canvas tabs.')
+    }
+    this.saveIndex({ ...data, tabs: order, activeId: activeId as string, ...(pins.length && { pinnedTabs: pins }) })
   }
 
   setCanvasCompleted(id: unknown, completed: unknown) {
@@ -798,7 +790,8 @@ export class LibraryStore {
 
   private updateGraph(canvas: CanvasDoc, graph: Graph, groups: unknown = canvas.groups) {
     const project = this.project(canvas.projectId)
-    const next = recoverInputs(settled(canvas), graph, project.folder, this.data.canvases, false, project.modelPreferences,
+    const { folder, modelPreferences } = checkpointContext(project, canvas)
+    const next = recoverInputs(settled(canvas), graph, folder, this.data.canvases, false, modelPreferences,
       this.unavailable)
     if (groups !== undefined) next.groups = normalizeCanvasGroups(graph, groups)
     const activity = activityAfterEdit(graph, canvas.activity)

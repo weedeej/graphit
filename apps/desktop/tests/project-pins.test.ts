@@ -126,11 +126,14 @@ test('an unavailable source cannot excuse malformed pins or sources absent from 
   writeFileSync(join(profile, 'canvases', source.canvasId, 'canvas.json'), '{')
   const manifest = JSON.parse(readFileSync(path, 'utf8'))
   for (const change of [{ revision: 0 }, { source: { ...source, canvasId: 'unknown' } }]) {
-    manifest.projects[0].pins = [{ ...pin, ...change }]
-    const contents = JSON.stringify(manifest)
-    writeFileSync(path, contents)
-    assert.throws(open, /project pin/i)
-    assert.equal(readFileSync(path, 'utf8'), contents)
+    const broken = structuredClone(manifest)
+    broken.projects[0].pins = [{ ...pin, ...change }]
+    writeFileSync(path, JSON.stringify(broken))
+    const recovered = open()
+    assert.deepEqual(recovered.project(projectId).pins, [pin])
+    assert.throws(() => recovered.canvas(source.canvasId), /unavailable/i)
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).projects, manifest.projects)
+    assert.equal(readFileSync(join(profile, 'canvases', source.canvasId, 'canvas.json'), 'utf8'), '{')
   }
 })
 
@@ -164,8 +167,8 @@ test('invalid drafts, forged metadata and failed writes leave all pins unchanged
   assert.deepEqual(pinsFor(open().project(projectId)), [pin])
 })
 
-test('reopening rejects invalid pin data, foreign canvases and mismatched attempts', t => {
-  const { store, path, open, source, projectId, other } = setup(t)
+test('recovery rejects invalid pin data, foreign canvases and mismatched attempts', t => {
+  const { profile, store, path, open, source, projectId, other } = setup(t)
   const foreign = store.newCanvas(store.openProject(other).project.id)
   store.usage(source.canvasId, { nodeId: source.nodeId, attemptId: 'run', status: 'completed' })
   const [pin] = store.createPin(projectId, { ...source, attemptId: 'run' }, draft)
@@ -177,9 +180,12 @@ test('reopening rejects invalid pin data, foreign canvases and mismatched attemp
     [{ ...pin, source: { ...source, canvasId: foreign.id, nodeId: foreign.graph.nodes[0].id } }],
     [{ ...pin, source: { ...pin.source, nodeId: 'docs' } }], [{ ...pin, source: { ...source, extra: true } }],
   ]) {
-    manifest.projects[0].pins = pins
-    writeFileSync(path, JSON.stringify(manifest))
-    assert.throws(open)
+    const broken = structuredClone(manifest)
+    broken.projects[0].pins = pins
+    writeFileSync(path, JSON.stringify(broken))
+    assert.deepEqual(open().project(projectId).pins, [pin])
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), manifest)
+    assert.deepEqual(JSON.parse(readFileSync(join(profile, 'library.backup.json'), 'utf8')), manifest)
   }
 })
 

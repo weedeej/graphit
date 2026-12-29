@@ -26,7 +26,15 @@ The first-run tour shows your step number and advances as you work. Use **Next**
 
 If you choose a folder you've already added, Graphit returns to the existing project. Each project can have multiple saved canvases. Use **+** beside the project or in the tab row to add a canvas and edit its title to rename it.
 
-Switch canvases by clicking a tab or a canvas in the sidebar. Closing a tab leaves the saved canvas in the sidebar. Each canvas keeps its graph, results and activity.
+Switch canvases by clicking a tab or a canvas in the sidebar. Tabs shrink to fit. Drag a tab to reorder it or right-click it to choose **Pin Tab** or **Unpin Tab**. Pinned tabs stay on the left. **Close Others**, **Close to the Right** and **Close All Unpinned** leave pinned tabs open. Closing a tab keeps the canvas in the sidebar and lets active runs continue.
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Cycle through recently used tabs forward or backward |
+| `Ctrl+PageUp` / `Ctrl+PageDown` | Move left or right in tab order |
+| `Ctrl+T` | Create a canvas in the active tab’s project |
+| `Ctrl+W` | Close the current tab |
+| `Ctrl+Shift+T` | Reopen the last tab closed in this session |
 
 Type `@` in a node title, its instructions or Quick Chat and select a canvas. The agent can check live progress on that canvas and steer its running nodes. In Quick Chat, select the canvas in each message that needs this access.
 
@@ -108,9 +116,13 @@ On a node or Quick Chat result, choose **Try an isolated branch**. Check the sta
 
 ## Local storage
 
-On Windows, enter `%APPDATA%\graphit-prototype` in the File Explorer address bar to open Graphit's default profile. The `library.json` file lists projects, canvas IDs and open tabs. Each `canvases\<canvas-id>\canvas.json` stores that canvas's graph, run results, progress and activity. Upgrading imports the previous `workspace.json` and `graph.json` once and leaves them and the old `versions` folder intact.
+On Windows, enter `%APPDATA%\graphit-prototype` in the File Explorer address bar to open Graphit's default profile. The `library.json` file lists projects, folders, canvas IDs, open and pinned tabs, project pins and model preferences. Each `canvases\<canvas-id>\canvas.json` stores that canvas's graph, run results, progress and activity.
 
-If a `canvas.json` file is missing or damaged, Graphit skips that canvas at startup and keeps its ID in the library. You can still open healthy canvases from their tabs or expand the project in the sidebar and select a canvas. Look under **Completed** for canvases marked done. A damaged `library.json` can still prevent the library from opening.
+Graphit keeps a single local backup of the index in `library.backup.json`. Changes replace that backup without copying canvas files or their history. On startup, Graphit repairs invalid tab entries, restores a missing or damaged index from a usable backup and checks for saved canvases missing from the index. Recovered canvases appear in the sidebar. Look under **Completed** for canvases marked done.
+
+If both index copies are lost, Graphit groups readable canvases by their saved project IDs. Open a recovered canvas and click **Choose folder** to reconnect its project to the original folder before running it. Canvas files alone cannot restore projects without canvases, project pins, preferences or tab order. Back up your profile separately to protect against drive loss. Keep copies private because they may contain local paths, instructions and results.
+
+When upgrading from a version that predates the library, Graphit imports `workspace.json` and `graph.json` once and leaves them and the old `versions` folder intact. If a `canvas.json` file is missing or damaged, Graphit skips that canvas at startup and keeps its indexed ID so you can restore it later. Other canvases remain available.
 
 On linked canvases, Graphit clears results that depended on the unavailable canvas. After restoring the source, click **Resume** to rerun the affected tasks and reuse independent results. If no progress remains, click **Run**.
 

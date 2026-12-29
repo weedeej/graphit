@@ -45,6 +45,119 @@ function setup(t) {
   return { profile, first, second, session }
 }
 
+function savedTabs(t, tabs) {
+  const { profile, first, second, session } = setup(t)
+  const projects = [{ id: 'site', folder: first }, { id: 'reports', folder: second }]
+  writeFileSync(join(profile, 'library.json'), JSON.stringify({ projects, canvases: tabs, tabs, activeId: tabs[0] }))
+  for (const id of tabs) {
+    const folder = join(profile, 'canvases', id)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'canvas.json'), JSON.stringify({
+      id, projectId: id === tabs.at(-1) ? 'reports' : 'site',
+      graph: { title: id, nodes: [], edges: [] }, progress: [], activity: [],
+    }))
+  }
+  return session
+}
+
+test('canvas tabs cycle by recent use or position and reopen the same canvas after Ctrl+W', async t => {
+  const session = savedTabs(t, ['Overview', 'Brief', 'Roadmap', 'Totals'])
+  await session(async ({ page, tab }) => {
+    const selected = name => tab(name, true).waitFor()
+    const press = async (key, name) => {
+      await page.keyboard.press(key)
+      await selected(name)
+    }
+    await selected('Overview')
+    for (const name of ['Roadmap', 'Brief', 'Totals']) {
+      await tab(name).click()
+      await selected(name)
+    }
+    // Most recent first: Totals, Brief, Roadmap, Overview.
+    await page.keyboard.down('Control')
+    try {
+      await press('Tab', 'Brief')
+      await press('Tab', 'Roadmap')
+      await press('Shift+Tab', 'Brief')
+    } finally {
+      await page.keyboard.up('Control')
+    }
+    await press('Control+Tab', 'Totals')
+    await press('Control+Tab', 'Brief')
+    await press('Control+PageUp', 'Overview')
+    await press('Control+PageDown', 'Brief')
+
+    await tab('Totals').click()
+    await press('Control+t', 'Untitled canvas')
+    const before = await page.evaluate(() => window.graphit.load())
+    assert.equal(before.canvases.find(doc => doc.id === before.activeId).projectId, 'reports')
+    await page.keyboard.press('Control+w')
+    await tab('Untitled canvas').waitFor({ state: 'detached' })
+    await press('Control+Shift+t', 'Untitled canvas')
+    await t.waitFor(async () => {
+      const after = await page.evaluate(() => window.graphit.load())
+      assert.equal(after.activeId, before.activeId)
+      assert.deepEqual(after.canvases.map(doc => doc.id), before.canvases.map(doc => doc.id))
+    })
+  })
+})
+
+test('canvas tabs remember drag order and pins on restart and preserve pinned tabs in bulk closes', async t => {
+  const session = savedTabs(t, ['Overview', 'Brief', 'Roadmap', 'Totals'])
+  const action = async ({ page, tab }, name, item) => {
+    await tab(name).click({ button: 'right' })
+    await page.getByRole('menuitem', { name: item, exact: true }).click()
+  }
+  const check = (page, tabs, pins = ['Overview']) => t.waitFor(async () => {
+    assert.deepEqual(await page.getByRole('tab').evaluateAll(items => items.map(item => item.ariaLabel)), tabs)
+    const saved = await page.evaluate(() => window.graphit.load())
+    assert.deepEqual(saved.tabs, tabs)
+    assert.deepEqual(saved.pinnedTabs ?? [], pins)
+  })
+  const reordered = ['Overview', 'Totals', 'Brief', 'Roadmap']
+  await session(async ui => {
+    await action(ui, 'Overview', 'Pin Tab')
+    await ui.tab('Totals').dragTo(ui.tab('Brief'), { targetPosition: { x: 3, y: 10 } })
+    await check(ui.page, reordered)
+  })
+  await session(async ui => {
+    await check(ui.page, reordered)
+    await action(ui, 'Brief', 'Close to the Right')
+    await check(ui.page, ['Overview', 'Totals', 'Brief'])
+    await action(ui, 'Totals', 'Close Others')
+    await check(ui.page, ['Overview', 'Totals'])
+    await action(ui, 'Totals', 'Close All Unpinned')
+    await check(ui.page, ['Overview'])
+    await action(ui, 'Overview', 'Unpin Tab')
+    await check(ui.page, ['Overview'], [])
+  })
+})
+
+test('canvas tabs fit long titles in a compact window without horizontal scrolling', async t => {
+  const names = Array.from({ length: 18 }, (_, index) => 'ImplementationPlan' + index)
+  const session = savedTabs(t, names)
+  await session(async ({ app, page, tab, button }) => {
+    const win = await app.browserWindow(page)
+    await win.evaluate(window => window.setSize(...window.getMinimumSize()))
+    await button('Show sidebar').waitFor()
+    const list = page.getByRole('tablist', { name: 'Open canvases' })
+    const fits = () => t.waitFor(async () => {
+      assert.equal(await list.getByRole('tab').count(), names.length)
+      assert.ok(await list.evaluate(el => {
+        const bounds = el.getBoundingClientRect()
+        return el.scrollWidth <= el.clientWidth && [...el.querySelectorAll('[role=tab]')].every(button => {
+          const box = button.getBoundingClientRect()
+          return box.width > 0 && box.left >= bounds.left && box.right <= bounds.right
+        })
+      }))
+    })
+    await fits()
+    await tab(names.at(-1)).click()
+    await tab(names.at(-1), true).waitFor()
+    await fits()
+  })
+})
+
 async function guidedProject({ app, page, button }) {
   // Only simulate the CLI probes in this disposable desktop.
   await app.evaluate(() => {
@@ -96,6 +209,37 @@ test('Settings opens before choosing a folder and the library stays empty after 
     assert.equal(await days.inputValue(), '1')
     await ui.button('Close settings').click()
   })
+})
+
+test('a rebuilt canvas reconnects from Choose folder and keeps its project and graph after restart', async t => {
+  const { profile, second, session } = setup(t)
+  const id = 'saved-canvas', projectId = 'saved-project'
+  const dir = join(profile, 'canvases', id)
+  mkdirSync(dir, { recursive: true })
+  const graph = {
+    title: 'Report', startId: 'task', edges: [],
+    nodes: [{ id: 'task', title: 'Read', instruction: 'Read the report.', x: 0, y: 0 }],
+  }
+  writeFileSync(join(dir, 'canvas.json'), JSON.stringify({ id, projectId, graph, progress: [], activity: [] }))
+  async function connected({ page, button, tab }) {
+    await button('Choose workspace folder, currently ' + second).waitFor()
+    await tab('Report', true).waitFor()
+    assert.ok(await button('Quick Chat for Reports').isEnabled())
+    assert.ok(await button('Run').isEnabled())
+    const saved = await page.evaluate(() => window.graphit.load())
+    assert.deepEqual(saved.projects, [{ id: projectId, folder: second }])
+    assert.deepEqual(saved.canvases.map(doc => [doc.id, doc.projectId, doc.graph]), [[id, projectId, graph]])
+  }
+  await session(async ui => {
+    const { page, button, sidebar, tab } = ui
+    await (await sidebar()).getByRole('button', { name: 'Report', exact: true }).click()
+    await tab('Report', true).waitFor()
+    assert.ok(await button('Run').isDisabled())
+    assert.ok(await button('Quick Chat for Choose folder').isDisabled())
+    await page.locator('header').getByRole('button', { name: 'Choose folder', exact: true }).click()
+    await connected(ui)
+  })
+  await session(connected)
 })
 
 test('selecting a saved empty project again keeps the same project without creating a canvas', async t => {

@@ -403,9 +403,16 @@ export function createExternalMcpServer(
 
   tool('graphit_open_project', 'write',
     'Open an absolute local folder, reusing its project if known. Return the project and a saved canvas or null. ' +
-    'Use graphit_create_canvas to create a canvas.',
-    { folder: z.string().refine(localFolder, 'Use an absolute local folder path.') },
-    async ({ folder }, scope) => openedProject(await application.openProject(folder, scope), scope))
+    'Use graphit_create_canvas to create a canvas. With access to all projects, supply recoverProjectId to reconnect ' +
+    'a recovered project whose folder is empty to its original folder.',
+    { folder: z.string().refine(localFolder, 'Use an absolute local folder path.'), recoverProjectId: id.optional() },
+    async ({ folder, recoverProjectId }, scope) => {
+      // Reconnecting an existing ID can grant access to a previously unknown folder.
+      if (recoverProjectId !== undefined && (allProjects?.() !== true || !scope(recoverProjectId))) {
+        throw new ExternalTargetError(targetUnavailable)
+      }
+      return openedProject(await application.openProject(folder, scope, recoverProjectId), scope)
+    })
 
   tool('graphit_get_canvas', 'read', 'Read the saved canvas graph, groups and this connection’s canUndo and canRedo flags.',
     canvasIds, ({ projectId, canvasId }, includeProject) => {

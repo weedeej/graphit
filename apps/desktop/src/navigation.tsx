@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useM
 import { flushSync } from 'react-dom'
 import {
   ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleQuestionMark, Folder, FolderOpen, FolderPlus,
-  GitBranch, LoaderCircle, MessageCircleMore, Minus, PanelLeft, PanelLeftClose, Plus, Settings, Workflow, X,
+  GitBranch, LoaderCircle, MessageCircleMore, Minus, PanelLeft, PanelLeftClose, Pin, Plus, Settings, Workflow, X,
 } from 'lucide-react'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { AgentReply } from './agent-reply'
@@ -27,6 +27,7 @@ import { useChatSteeringTarget } from './selection-steering'
 import type { useSetupTour } from './setup-tour'
 import { canvasName, hasPending, projectName, type ChatSessionEvent, type ModelSettings, type Project } from './shared'
 import { sidebarProgress } from './sidebar-progress'
+import { useTabShortcuts } from './tab-shortcuts'
 import { UsageButton } from './usage-inspector'
 import { message, type Document, type Workspace } from './workspace'
 import './sidebar.css'
@@ -605,7 +606,7 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
                   <button id={'project-chat-' + id} title="Quick Chat" aria-label={'Quick Chat for ' + label}
                     ref={visible && tour?.result?.projectId === id ? tour.guideChat : undefined}
                     aria-description={chatWaiting ? waitingLabel : undefined}
-                    aria-pressed={!!chat}
+                    aria-pressed={!!chat} disabled={!folder}
                     onClick={() => {
                       if (chat?.registration === 'failed') chats.updateStatus(chat.id, { registration: undefined })
                       if (chat && chat.id === chats.expandedId) focusChat(document.getElementById('quick-chat-' + chat.id))
@@ -680,55 +681,100 @@ export function Sidebar({ workspace, visible, toggle, activate, choose, chats, h
 type TabsProps = Omit<SidebarProps, 'hideOverlay'> & { closeTab: (id: string) => void }
 
 export function Tabs({ workspace, visible, toggle, activate, choose, chats, closeTab, openSettings, tour }: TabsProps) {
-  const { trigger, menu } = useCanvasMenu(workspace)
-  const { tabs, documents, activeId, choosing, close } = workspace
+  useTabShortcuts(workspace, activate, choose, closeTab)
+  const { trigger, menu } = useCanvasMenu(workspace, 'tab')
+  const { tabs, pinnedTabs, documents, activeId, choosing, close } = workspace
   const current = documents.find(doc => doc.id === activeId)
   const list = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    list.current?.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [activeId, visible])
+  const [dragging, setDragging] = useState<string>()
+  const [destination, setDestination] = useState<number>()
+  const source = dragging ? tabs.indexOf(dragging) : -1
+
+  function finishDrag() {
+    setDragging(undefined)
+    setDestination(undefined)
+  }
+
+  function dropIndex(x: number) {
+    const items = list.current!.children
+    // Hovering a sibling moves into its slot. Keep the insertion line on
+    // the same side of the pin boundary as the source, even past either end.
+    const first = source < pinnedTabs.length ? 0 : pinnedTabs.length
+    const last = source < pinnedTabs.length ? pinnedTabs.length - 1 : tabs.length - 1
+    for (let i = first; i < last; i++) {
+      if (x < items[i].getBoundingClientRect().right) return i
+    }
+    return last
+  }
+
   return (
-    <div className="tabs-row">
+    <div className="tabs-row"
+      onDragOver={event => {
+        if (source < 0) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        setDestination(dropIndex(event.clientX))
+      }}
+      onDragLeave={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDestination(undefined)
+      }}
+      onDrop={event => {
+        if (!dragging || source < 0) return
+        event.preventDefault()
+        const to = dropIndex(event.clientX)
+        finishDrag()
+        if (source !== to) workspace.moveTab(dragging, to)
+      }}>
       {!visible && <SidebarToggle visible={visible} toggle={toggle} ref={tour?.guideChat}
         waiting={chats.list.some(chat => chat.needsInput) ||
           workspace.prompts.some(request => request.canvasId !== undefined && !tabs.includes(request.canvasId))} />}
-      <div className="tabs" role="tablist" aria-label="Open canvases" ref={list}
-        onWheel={event => { if (!event.deltaX) event.currentTarget.scrollLeft += event.deltaY }}>
+      <div className="tabs" role="tablist" aria-label="Open canvases" ref={list}>
         {tabs.map((id, index) => {
           const doc = documents.find(d => d.id === id)!
           const name = canvasName(doc, documents)
           const pending = hasPending(doc.graph)
           const waiting = workspace.prompts.some(request => request.canvasId === id)
+          const pinned = pinnedTabs.includes(id)
+          const description = [pinned && 'Pinned', pending && 'Pending', waiting && waitingLabel].filter(Boolean).join(', ')
           const folder = workspace.projects.find(p => p.id === doc.projectId)!.folder
+          const marker = index !== destination || source === destination ? undefined : index < source ? 'before' : 'after'
           return (
             <div key={id} className={'tab' + (id === activeId ? ' active' : '')}
-              onFocus={event => {
-                if (event.target.matches(':focus-visible')) event.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-              }}
+              data-name={name} data-drop={marker} data-dragging={dragging === id || undefined}
               onAuxClick={event => { if (event.button === 1) close(id) }}>
-              <button
-                role="tab" aria-selected={id === activeId} aria-label={name} title={name + '\n' + folder}
-                aria-description={pending ? 'Pending' : waiting ? waitingLabel : undefined}
-                tabIndex={id === activeId ? 0 : -1}
-                {...trigger(id)}
-                onClick={() => activate(id)}
-                onKeyDown={event => {
-                  const key = event.key
-                  const next = key === 'ArrowRight' ? (index + 1) % tabs.length
-                    : key === 'ArrowLeft' ? (index - 1 + tabs.length) % tabs.length
-                    : key === 'Home' ? 0 : key === 'End' ? tabs.length - 1 : undefined
-                  if (next === undefined) return
-                  event.preventDefault()
-                  activate(tabs[next])
-                  list.current?.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus()
-                }}
-              >
-                <CanvasIcon doc={doc} waiting={waiting} /><span>{name}</span>
-                {pending && <span className="pending-badge">Pending</span>}
-              </button>
-              <button className="close-tab" aria-label={'Close ' + name} title="Close tab" onClick={() => closeTab(id)}>
-                <X />
-              </button>
+              <div className="tab-body">
+                <button
+                  role="tab" aria-selected={id === activeId} aria-label={name} title={name + '\n' + folder}
+                  aria-description={description || undefined}
+                  tabIndex={id === activeId ? 0 : -1}
+                  {...trigger(id)}
+                  draggable
+                  onDragStart={event => {
+                    event.dataTransfer.effectAllowed = 'move'
+                    setDragging(id)
+                  }}
+                  onDragEnd={finishDrag}
+                  onClick={() => activate(id)}
+                  onKeyDown={event => {
+                    const key = event.key
+                    const next = key === 'ArrowRight' ? (index + 1) % tabs.length
+                      : key === 'ArrowLeft' ? (index - 1 + tabs.length) % tabs.length
+                      : key === 'Home' ? 0 : key === 'End' ? tabs.length - 1 : undefined
+                    if (next === undefined) return
+                    event.preventDefault()
+                    activate(tabs[next])
+                    list.current?.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus()
+                  }}
+                >
+                  {pinned && <Pin />}
+                  <CanvasIcon doc={doc} waiting={waiting} /><span className="tab-title">{name}</span>
+                  {pending && <span className="pending-badge">Pending</span>}
+                </button>
+                <button className="close-tab" aria-label={'Close ' + name} title="Close tab"
+                  {...trigger(id)} onClick={() => closeTab(id)}>
+                  <X />
+                </button>
+              </div>
             </div>
           )
         })}

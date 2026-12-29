@@ -17,7 +17,7 @@ const graphit: Graphit = {
   load: () => invoke('load'),
   connect: () => invoke('connect'),
   connected: () => invoke('connected'),
-  chooseWorkspace: () => invoke('choose-workspace'),
+  chooseWorkspace: recoverProjectId => invoke('choose-workspace', recoverProjectId),
   onProjectOpened(callback) {
     const receive = (_event: IpcRendererEvent, ...args: Parameters<typeof callback>) => callback(...args)
     ipcRenderer.on('project-opened', receive)
@@ -91,7 +91,7 @@ const graphit: Graphit = {
     return () => ipcRenderer.removeListener('canvas-completion', receive)
   },
   reviewCanvas: (...args) => invoke('review-canvas', ...args),
-  setTabs: (tabs, activeId) => invoke('set-tabs', tabs, activeId),
+  setTabs: (tabs, activeId, pinnedTabs) => invoke('set-tabs', tabs, activeId, pinnedTabs),
   interact: canvasId => invoke('interact', canvasId),
   setCanvasGroups: (...args) => invoke('set-canvas-groups', ...args),
   save: (...args) => invoke('save', ...args),

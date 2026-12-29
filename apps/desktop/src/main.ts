@@ -137,7 +137,7 @@ function startDesktop() {
     connection.queue = undefined
     for (const delivery of queue) send(...delivery)
   })
-  handle('choose-workspace', async () => {
+  handle('choose-workspace', async (recoverProjectId?: string) => {
     if (choosing) throw new Error('The workspace picker is already open.')
     choosing = true
     try {
@@ -145,7 +145,7 @@ function startDesktop() {
       const frame = win.webContents.mainFrame
       const origin = connection
       const result = await dialog.showOpenDialog(win, {
-        title: 'New Project',
+        title: recoverProjectId ? 'Choose folder' : 'New Project',
         defaultPath: application.workspaceFolder(),
         properties: ['openDirectory'],
       })
@@ -153,7 +153,7 @@ function startDesktop() {
       if (win !== currentWindow() || win.webContents.mainFrame !== frame || origin !== connection) {
         throw new Error('Unknown Graphit window.')
       }
-      return await commands.openProject(result.filePaths[0])
+      return await commands.openProject(result.filePaths[0], recoverProjectId)
     } finally {
       choosing = false
     }

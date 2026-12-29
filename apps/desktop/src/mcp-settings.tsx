@@ -52,7 +52,7 @@ export function McpSettings({ projects, busy, setSaving }: McpSettingsProps) {
   const counts = new Map<string, number>()
   for (const name of names.values()) counts.set(name, (counts.get(name) ?? 0) + 1)
   for (const project of projects) {
-    if (counts.get(projectName(project)) !== 1) names.set(project.id, project.folder)
+    if (counts.get(projectName(project)) !== 1) names.set(project.id, project.folder || project.id)
   }
 
   async function change(operation: () => Promise<void>) {

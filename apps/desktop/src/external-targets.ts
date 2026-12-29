@@ -1,7 +1,6 @@
-import { win32 } from 'node:path'
 import type { DesktopSession } from './background'
 import { startNodeId } from './plan'
-import { canvasName, hasPending, type CanvasDoc } from './shared'
+import { canvasName, hasPending, projectName, type CanvasDoc } from './shared'
 
 type ProjectTarget = { projectId: string }
 type CanvasTarget = ProjectTarget & { canvasId: string }
@@ -50,9 +49,9 @@ function uniqueIds<T extends { id: string }>(items: T[]) {
 export function externalProjects(session: DesktopSession, includeProject: (projectId: string) => boolean) {
   return uniqueIds(session.projects)
     .filter(project => includeProject(project.id))
-    .map(({ id, folder, experiment }) => ({
-      projectId: id, name: experiment?.checkout.branch || win32.basename(folder) || folder, folder,
-      ...(experiment && { branch: experiment.checkout.branch }),
+    .map(project => ({
+      projectId: project.id, name: projectName(project), folder: project.folder,
+      ...(project.experiment && { branch: project.experiment.checkout.branch }),
     }))
 }
 

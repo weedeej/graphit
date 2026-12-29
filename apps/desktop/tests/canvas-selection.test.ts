@@ -181,9 +181,10 @@ test('an invalid last canvas source cannot silently redirect new canvases', t =>
   const path = join(profile, 'library.json')
   const manifest = JSON.parse(readFileSync(path, 'utf8'))
   for (const lastCanvasProjectId of ['missing', store.data.projects[0].id, null]) {
-    const contents = JSON.stringify({ ...manifest, lastCanvasProjectId })
-    writeFileSync(path, contents)
-    assert.throws(() => open(), /Invalid project library/)
-    assert.equal(readFileSync(path, 'utf8'), contents)
+    writeFileSync(path, JSON.stringify({ ...manifest, lastCanvasProjectId }))
+    const recovered = open()
+    assert.equal(recovered.data.lastCanvasProjectId, undefined)
+    assert.deepEqual(recovered.data, store.data)
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), manifest)
   }
 })

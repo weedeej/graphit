@@ -1,6 +1,9 @@
 // node_modules/.bin/esbuild tests/library.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import {
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync,
+  utimesSync, writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -53,7 +56,7 @@ test('choosing a folder saves one project across restarts and waits for explicit
   assert.deepEqual(restored.openProject(folder), { project, canvas: null })
   assert.deepEqual(restored.data, empty)
   assert.deepEqual(readdirSync(folder), [])
-  assert.deepEqual(readdirSync(profile).sort(), ['library.json', 'project'])
+  assert.deepEqual(readdirSync(profile).sort(), ['library.backup.json', 'library.json', 'project'])
 
   const first = await restored.newCanvasForProject(project.id)
   assert.equal(restored.workspace(first.id), folder)
@@ -97,6 +100,15 @@ test('a legacy workspace without a saved graph reopens without a canvas or tab',
   assert.deepEqual(data, { projects: data.projects, canvases: [], tabs: [], activeId: '' })
   assert.deepEqual(open().data, data)
   assert.equal(readFileSync(path, 'utf8'), original)
+})
+
+test('an empty canvases directory still permits a one-time legacy import', t => {
+  const { profile, a, open } = setup(t)
+  mkdirSync(join(profile, 'canvases'))
+  const imported = open()
+  assert.equal(imported.workspace(imported.data.activeId), a)
+  assert.deepEqual(imported.canvas(imported.data.activeId).graph, example)
+  assert.deepEqual(open().data, imported.data)
 })
 
 test('a legacy graph without a saved workspace reopens in its own empty project folder', t => {
@@ -153,17 +165,20 @@ test('model preferences ignore unfinished provider choices and reject invalid or
   assert.deepEqual(open().project(id).modelPreferences, expected)
 })
 
-test('model preferences reject malformed saved scopes or settings without rewriting the library', t => {
+test('malformed saved model settings are replaced from the validated backup', t => {
   const { profile, open } = setup(t)
-  open()
+  const store = open()
+  const project = store.data.projects[0]
+  const preferences = store.setModelPreference(project.id, 'quickChat', { model: 'saved' })
   const path = join(profile, 'library.json')
   const library = JSON.parse(readFileSync(path, 'utf8'))
   for (const invalid of [null, [], { other: {} }, { quickChat: { provider: 'pending' } }, { agentNode: { apiKey: 'private' } }]) {
-    library.projects[0].modelPreferences = invalid
-    const contents = JSON.stringify(library)
-    writeFileSync(path, contents)
-    assert.throws(open, /Invalid project library/)
-    assert.equal(readFileSync(path, 'utf8'), contents)
+    const broken = structuredClone(library)
+    broken.projects[0].modelPreferences = invalid
+    writeFileSync(path, JSON.stringify(broken))
+    assert.deepEqual(open().project(project.id).modelPreferences, preferences)
+    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), library)
+    assert.deepEqual(JSON.parse(readFileSync(join(profile, 'library.backup.json'), 'utf8')), library)
   }
 })
 
@@ -273,6 +288,56 @@ test('open tabs survive restart and closed canvases keep their project and run f
   assert.deepEqual(closed.data.tabs, [other.id])
   assert.equal(closed.data.activeId, other.id)
   assert.throws(() => closed.workspace('../outside'))
+})
+
+test('pinned tabs keep their order across edits, recovery and restart, and unpinning clears their saved IDs', t => {
+  const { profile, open } = setup(t)
+  const store = open()
+  const first = store.canvas(store.data.activeId)
+  const second = store.newCanvas(first.projectId)
+  const third = store.newCanvas(first.projectId)
+  const tabs = [third.id, first.id, second.id]
+  const pinned = [third.id, first.id]
+  store.setTabs(tabs, second.id, pinned)
+  assert.throws(() => store.setTabs(tabs, second.id, ['missing']))
+  assert.throws(() => store.setTabs(tabs, second.id, [first.id, first.id]))
+  const next = store.newCanvas(first.projectId)
+  const index = join(profile, 'library.json')
+  const updated = [...tabs, next.id]
+  assert.deepEqual(open().data.pinnedTabs, pinned)
+  rmSync(index)
+  const recovered = open()
+  assert.deepEqual(recovered.data.tabs, updated)
+  assert.deepEqual(recovered.data.pinnedTabs, pinned)
+  assert.equal(recovered.data.activeId, next.id)
+  recovered.setTabs(updated, second.id, [])
+  assert.equal(open().data.pinnedTabs, undefined)
+  for (const name of ['library.json', 'library.backup.json']) {
+    assert.ok(!('pinnedTabs' in JSON.parse(readFileSync(join(profile, name), 'utf8'))))
+  }
+})
+
+test('tab recovery keeps only valid open pins and excludes damaged canvases from visible pins', t => {
+  const { profile, open } = setup(t)
+  const store = open()
+  const first = store.canvas(store.data.activeId)
+  const second = store.newCanvas(first.projectId)
+  const third = store.newCanvas(first.projectId)
+  const closed = store.newCanvas(first.projectId)
+  store.setTabs([first.id, third.id, second.id], third.id)
+  const index = join(profile, 'library.json')
+  const saved = JSON.parse(readFileSync(index, 'utf8'))
+  const pinnedTabs = [first.id, 'missing', closed.id, first.id, second.id]
+  writeFileSync(index, JSON.stringify({ ...saved, pinnedTabs }))
+  const repaired = open()
+  assert.deepEqual(repaired.data.tabs, [first.id, second.id, third.id])
+  assert.deepEqual(repaired.data.pinnedTabs, [first.id, second.id])
+  assert.equal(repaired.data.activeId, third.id)
+  assert.deepEqual(JSON.parse(readFileSync(index, 'utf8')).pinnedTabs, [first.id, second.id])
+  writeFileSync(join(profile, 'canvases', first.id, 'canvas.json'), '{')
+  const reopened = assertUnavailableCanvas(profile, first.id)
+  assert.deepEqual(reopened.data.tabs, [second.id, third.id])
+  assert.deepEqual(reopened.data.pinnedTabs, [second.id])
 })
 
 test('a damaged active canvas survives healthy edits and index changes and reopens after repair', t => {
@@ -638,32 +703,242 @@ test('retries and fresh runs append activity even when a streaming item ID is re
   assert.deepEqual(progress.map(p => p.output), ['Restart'])
 })
 
-test('invalid library data cannot overwrite a saved canvas or silently revert to an old project', t => {
+test('existing libraries get a single compact backup and clean restarts leave both indexes untouched', t => {
   const { profile, open } = setup(t)
   const store = open()
-  const path = join(profile, 'canvases', store.data.activeId, 'canvas.json')
-  const contents = readFileSync(path, 'utf8')
-  writeFileSync(join(profile, 'library.json'), '{')
-  assert.throws(open)
-  assert.equal(readFileSync(path, 'utf8'), contents)
-  assert.equal(readFileSync(join(profile, 'library.json'), 'utf8'), '{')
+  const index = join(profile, 'library.json')
+  const backup = join(profile, 'library.backup.json')
+  const first = store.canvas(store.data.activeId)
+  const second = store.newCanvas(first.projectId)
+  rmSync(backup)
+  const migrated = open()
+  assert.deepEqual(migrated.data, store.data)
+  assert.deepEqual(readFileSync(backup), readFileSync(index))
+  const files = readdirSync(profile).sort()
+  for (const tab of [second.id, first.id, second.id, first.id]) {
+    migrated.setTabs([second.id, first.id], tab)
+    assert.deepEqual(readFileSync(backup), readFileSync(index))
+  }
+  assert.deepEqual(readdirSync(profile).sort(), files)
+  assert.deepEqual(JSON.parse(readFileSync(backup, 'utf8')).canvases, [first.id, second.id])
+  for (const file of [index, backup]) utimesSync(file, 1, 1)
+  const times = [index, backup].map(file => statSync(file).mtimeMs)
+  const reopened = open()
+  reopened.setTabs(reopened.data.tabs, reopened.data.activeId)
+  assert.deepEqual([index, backup].map(file => statSync(file).mtimeMs), times)
 })
 
-test('invalid canvas IDs and tab metadata still invalidate the index even when a canvas is unreadable', t => {
+test('a failed backup refresh leaves the new primary usable and catches up on restart', t => {
+  const { profile, open } = setup(t)
+  const store = open()
+  const backup = join(profile, 'library.backup.json')
+  const before = readFileSync(backup)
+  mkdirSync(backup + '.tmp')
+  store.setTabs([], '')
+  assert.deepEqual(readFileSync(backup), before)
+  rmdirSync(backup + '.tmp')
+  assert.deepEqual(open().data, store.data)
+  assert.deepEqual(readFileSync(backup), readFileSync(join(profile, 'library.json')))
+})
+
+test('tab repair retains newer project data and valid tab order even with a stale backup', t => {
+  const { profile, b, open } = setup(t)
+  const store = open()
+  const index = join(profile, 'library.json')
+  const backup = join(profile, 'library.backup.json')
+  const stale = readFileSync(index)
+  const first = store.data.activeId
+  const other = store.newCanvas(store.openProject(b).project.id)
+  const current = JSON.parse(readFileSync(index, 'utf8'))
+  writeFileSync(backup, stale)
+  writeFileSync(index, JSON.stringify({
+    ...current, tabs: [other.id, 'missing', first, other.id], activeId: 'missing', autoCompleteDays: -1,
+  }))
+  const repaired = open()
+  assert.deepEqual(repaired.data, { ...store.data, tabs: [other.id, first], activeId: first })
+  assert.deepEqual(open().data, repaired.data)
+  assert.deepEqual(JSON.parse(readFileSync(index, 'utf8')), { ...current, tabs: [other.id, first], activeId: first })
+  assert.deepEqual(readFileSync(backup), readFileSync(index))
+})
+
+test('an unreadable or missing library restores the latest saved index without reverting to a legacy project', t => {
+  const { profile, b, open } = setup(t)
+  const store = open()
+  const first = store.canvas(store.data.activeId)
+  store.edit(first.id, { ...first.graph, title: 'Work after migration' })
+  const files = readCanvasFiles(profile, first.id)
+  const extra = store.newCanvas(first.projectId)
+  store.openProject(b)
+  store.setModelPreference(first.projectId, 'lastCanvas', { model: 'saved' })
+  store.setAutoCompleteDays(3)
+  store.setTabs([extra.id, first.id], first.id, [extra.id])
+  const index = join(profile, 'library.json')
+  const expected = JSON.parse(readFileSync(index, 'utf8'))
+  for (const damage of ['{', null, JSON.stringify({ ...expected, projects: undefined })]) {
+    if (damage === null) rmSync(index)
+    else writeFileSync(index, damage)
+    assert.deepEqual(open().data, store.data)
+    assert.deepEqual(readCanvasFiles(profile, first.id), files)
+    assert.deepEqual(JSON.parse(readFileSync(index, 'utf8')), expected)
+    assert.deepEqual(JSON.parse(readFileSync(join(profile, 'library.backup.json'), 'utf8')), expected)
+  }
+})
+
+test('a damaged primary can recover from a backup with a stale active tab', t => {
+  const { profile, b, open } = setup(t)
+  const store = open()
+  const first = store.canvas(store.data.activeId)
+  const next = store.newCanvas(first.projectId)
+  store.openProject(b)
+  store.setModelPreference(first.projectId, 'quickChat', { model: 'saved' })
+  store.setTabs([next.id, first.id], first.id, [next.id])
+  const primary = join(profile, 'library.json')
+  const backup = join(profile, 'library.backup.json')
+  const expected = JSON.parse(readFileSync(primary, 'utf8'))
+  const stale = JSON.stringify({ ...expected, activeId: 'missing' })
+  for (const missing of [false, true]) {
+    writeFileSync(backup, stale)
+    if (missing) rmSync(primary)
+    else writeFileSync(primary, '{')
+    assert.deepEqual(open().data, store.data)
+    for (const file of [primary, backup]) assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), expected)
+  }
+
+  store.setTabs([first.id], first.id, [])
+  writeFileSync(backup, stale)
+  assert.deepEqual(open().data, store.data)
+  assert.deepEqual(readFileSync(backup), readFileSync(primary))
+})
+
+test('a failed index save leaves a discoverable canvas without granting access to linked folders', t => {
+  const { profile, b, open } = setup(t)
+  const store = open()
+  const first = store.canvas(store.data.activeId)
+  const index = join(profile, 'library.json')
+  const before = readFileSync(index)
+  mkdirSync(index + '.tmp')
+  assert.throws(() => store.newCanvas(first.projectId))
+  rmdirSync(index + '.tmp')
+  assert.deepEqual(readFileSync(index), before)
+  assert.deepEqual(readFileSync(join(profile, 'library.backup.json')), before)
+  const root = join(profile, 'canvases')
+  const unlisted = readdirSync(root).find(id => id !== first.id)!
+  const path = join(root, unlisted, 'canvas.json')
+  const contents = readFileSync(path, 'utf8')
+  const outside = join(b, 'canvas.json')
+  const foreign = JSON.stringify({ ...first, id: 'linked' })
+  writeFileSync(outside, foreign)
+  symlinkSync(b, join(root, 'linked'), 'junction')
+  mkdirSync(join(root, 'mismatch'))
+  writeFileSync(join(root, 'mismatch', 'canvas.json'), foreign)
+  const restored = open()
+  assert.deepEqual(restored.data.canvases, [first, JSON.parse(contents)])
+  assert.deepEqual(restored.data.tabs, [first.id])
+  assert.equal(restored.data.activeId, first.id)
+  assert.deepEqual(JSON.parse(readFileSync(index, 'utf8')).canvases, [first.id, unlisted])
+  assert.deepEqual(open().data, restored.data)
+  assert.equal(readFileSync(path, 'utf8'), contents)
+  assert.equal(readFileSync(outside, 'utf8'), foreign)
+})
+
+test('a stale backup folder cannot redirect a saved run or erase its results during recovery', t => {
+  const { profile, a, b, open } = setup(t)
+  const store = open()
+  const { id, projectId } = store.canvas(store.data.activeId)
+  store.begin(id, 'run')
+  store.checkpoint(id, { nodeId: 'files', status: 'completed', output: 'Original folder' })
+  store.interrupt(id)
+  const path = join(profile, 'canvases', id, 'canvas.json')
+  const contents = readFileSync(path)
+  const backup = join(profile, 'library.backup.json')
+  const stale = JSON.parse(readFileSync(backup, 'utf8'))
+  stale.projects[0].folder = b
+  writeFileSync(backup, JSON.stringify(stale))
+  writeFileSync(join(profile, 'library.json'), '{')
+  const restored = open()
+  assert.throws(() => restored.workspace(id))
+  assert.deepEqual(restored.canvas(id), store.canvas(id))
+  assert.deepEqual(readFileSync(path), contents)
+  restored.openProject(a, undefined, projectId)
+  assert.deepEqual(open().begin(id, 'resume'), store.canvas(id).progress)
+})
+
+test('disk-only recovery groups canvases by project and preserves checkpoints until the original folder is chosen', t => {
+  const { profile, a, b, open } = setup(t)
+  const store = open()
+  const first = store.canvas(store.data.activeId)
+  store.edit(first.id, { ...first.graph, title: 'Current canvas' })
+  const second = store.newCanvas(first.projectId)
+  const other = store.newCanvas(store.openProject(b).project.id)
+  store.begin(first.id, 'run')
+  store.activity(first.id, { nodeId: 'files', id: 'message', kind: 'commentary', text: 'Inspecting files' })
+  store.checkpoint(first.id, { nodeId: 'files', status: 'completed', output: 'README.md' })
+  store.interrupt(first.id)
+  const files = readCanvasFiles(profile, first.id)
+  const indexes = [join(profile, 'library.json'), join(profile, 'library.backup.json')]
+  for (const file of indexes) rmSync(file)
+  const restored = open()
+  assert.deepEqual(new Set(restored.data.projects.map(p => p.id)), new Set([first.projectId, other.projectId]))
+  assert.equal(restored.data.canvases.length, 3)
+  for (const doc of [first, second, other]) {
+    assert.deepEqual(restored.canvas(doc.id), doc)
+    assert.equal(restored.project(doc.projectId).folder, '')
+    assert.throws(() => restored.workspace(doc.id))
+  }
+  assert.throws(() => restored.begin(first.id, 'resume'))
+  assert.throws(() => restored.openProject(b, undefined, first.projectId))
+  assert.throws(() => restored.openProject(a, () => false, first.projectId))
+  assert.deepEqual(open().data, restored.data)
+  for (const file of indexes) writeFileSync(file, '{')
+  const reopened = open()
+  assert.deepEqual(reopened.data, restored.data)
+  assert.deepEqual(readCanvasFiles(profile, first.id), files)
+  const linked = reopened.openProject(a, undefined, first.projectId)
+  assert.equal(linked.project.id, first.projectId)
+  const connected = open()
+  assert.equal(connected.workspace(first.id), a)
+  assert.equal(connected.workspace(second.id), a)
+  assert.throws(() => connected.workspace(other.id))
+  assert.throws(() => connected.openProject(a, undefined, other.projectId))
+  assert.deepEqual(connected.begin(first.id, 'resume'), first.progress)
+  assert.equal(open().openProject(b, undefined, other.projectId).project.id, other.projectId)
+  assert.equal(open().workspace(other.id), b)
+})
+
+test('recovery removes unsafe and duplicated IDs and repairs tabs while retaining an unreadable canvas', t => {
   const { profile, open } = setup(t)
   const { activeId } = open().data
   const index = join(profile, 'library.json')
   const saved = JSON.parse(readFileSync(index, 'utf8'))
-  writeFileSync(join(profile, 'canvases', activeId, 'canvas.json'), '{')
+  const path = join(profile, 'canvases', activeId, 'canvas.json')
+  writeFileSync(path, '{')
   for (const change of [
     { canvases: [activeId, '../outside'] }, { canvases: [activeId, activeId] },
     { tabs: [activeId, 'unknown'] }, { tabs: [activeId, activeId] }, { activeId: 'unknown' },
   ]) {
-    const contents = JSON.stringify({ ...saved, ...change })
-    writeFileSync(index, contents)
-    assert.throws(open, /Invalid project library/)
-    assert.equal(readFileSync(index, 'utf8'), contents)
+    writeFileSync(index, JSON.stringify({ ...saved, ...change }))
+    const restored = assertUnavailableCanvas(profile, activeId)
+    assert.deepEqual(restored.data.tabs, [])
+    assert.equal(restored.data.activeId, '')
+    assert.deepEqual(JSON.parse(readFileSync(index, 'utf8')), saved)
+    assert.equal(readFileSync(path, 'utf8'), '{')
   }
+})
+
+test('reconnecting a project with no readable canvas cannot duplicate it or grant folder access', t => {
+  const { profile, a, open } = setup(t)
+  const store = open()
+  const { projectId, id } = store.canvas(store.data.activeId)
+  const index = join(profile, 'library.json')
+  rmSync(index)
+  rmSync(join(profile, 'library.backup.json'))
+  assert.equal(open().project(projectId).folder, '')
+  writeFileSync(join(profile, 'canvases', id, 'canvas.json'), '{')
+  const detached = open()
+  const before = readFileSync(index)
+  assert.throws(() => detached.openProject(a, undefined, projectId))
+  assert.deepEqual(detached.data.projects, [{ id: projectId, folder: '' }])
+  assert.deepEqual(readFileSync(index), before)
 })
 
 const proposal = {

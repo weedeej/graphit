@@ -364,7 +364,7 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
             close={() => select(null)} remove={pending ? undefined : remove}
             start={!pending && start !== selected.id
               ? singleClick(() => edit(editGraph(graph, doc.groups, { kind: 'start', nodeId: selected.id }).graph)) : undefined}
-            retry={results.has(selected.id) || retryAfterModelChange(doc.run, selected.id)
+            retry={folder && (results.has(selected.id) || retryAfterModelChange(doc.run, selected.id))
               ? () => run({ retry: selected.id }) : undefined}
             update={(updated, field) => {
               const nodes = graph.nodes.map(node => node === selected ? updated : node)
@@ -456,9 +456,9 @@ function App({ initial }: { initial: DesktopSession }) {
     workspace.open(id)
     hideOverlay()
   }
-  async function choose(id?: string) {
+  async function choose(id?: string, recoverProjectId?: string) {
     const opener = document.activeElement
-    const result = await workspace.choose(id, setup?.project && setup.project.projectId === id)
+    const result = await workspace.choose({ projectId: id, empty: setup?.project && setup.project.projectId === id, recoverProjectId })
     if (result?.canvas) {
       if (setup?.project) {
         const { projectId } = setup.project
@@ -503,7 +503,7 @@ function App({ initial }: { initial: DesktopSession }) {
         {doc && project ? (
           <ReactFlowProvider key={doc.id}>
             <Editor workspace={workspace} doc={doc} project={project} tour={overlay ? undefined : tour}
-              choose={() => choose()} viewports={viewports.current} />
+              choose={() => project.folder ? choose() : choose(undefined, project.id)} viewports={viewports.current} />
           </ReactFlowProvider>
         ) : (
           <div className="no-tabs">

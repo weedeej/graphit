@@ -194,6 +194,55 @@ test('scoped HTTP clients can use healthy canvases while a damaged canvas stays 
   assert.deepEqual(readFileSync(path), partial)
 })
 
+test('HTTP and desktop reconnect recovered canvases without allowing a scoped key to grant folder access', async t => {
+  const { host, connect, restart } = await fixture(t, { Connection: 'close' }, { empty: true })
+  const folder = join(host.root, 'project')
+  const other = join(host.root, 'other')
+  mkdirSync(other)
+  const { project } = await host.desktop.openProject(folder)
+  const { project: second } = await host.desktop.openProject(other)
+  const original = await host.desktop.newCanvas(project.id)
+  const sibling = await host.desktop.newCanvas(second.id)
+  const scoped = await host.desktop.createMcpKey([project.id])
+  const { token } = await host.desktop.createMcpKey('all')
+  for (const file of ['library.json', 'library.backup.json']) writeFileSync(join(host.userData, file), '{')
+  const full = await restart(await connect(token), token)
+  const limited = await connect(scoped.token)
+  const tool = (await full.listTools()).tools.find(item => item.name === 'graphit_open_project')
+  assert.equal(tool.inputSchema.properties.recoverProjectId.type, 'string')
+  const { projects } = await call(limited, 'graphit_list_projects')
+  assert.deepEqual(projects, [{ projectId: project.id, name: 'Choose folder', folder: '' }])
+  const target = { folder, recoverProjectId: project.id }
+  const before = host.desktop.snapshot()
+  for (const [name, args] of [
+    ['graphit_open_project', target],
+    ['graphit_open_chat', { projectId: project.id }],
+    ['graphit_get_project_rules', { projectId: project.id }],
+  ]) {
+    assert.equal((await limited.callTool({ name, arguments: args })).isError, true, name)
+  }
+  assert.deepEqual(host.desktop.snapshot(), before)
+
+  const opened = await call(full, 'graphit_open_project', target)
+  assert.deepEqual(opened.project, { projectId: project.id, name: 'project', folder })
+  assert.equal(opened.canvas.canvasId, original.id)
+  assert.deepEqual(opened.canvas.graph, original.graph)
+  const local = await host.desktop.openProject(other, second.id)
+  assert.deepEqual(local.project, second)
+  assert.equal(local.canvas.id, sibling.id)
+  assert.deepEqual((await call(limited, 'graphit_list_projects')).projects, [opened.project])
+  assert.equal((await full.callTool({ name: 'graphit_open_project', arguments: { ...target, folder: other } })).isError, true)
+  const restored = await restart(full, token)
+  const saved = host.desktop.snapshot()
+  assert.equal(saved.projects.length, 2)
+  assert.equal(saved.canvases.length, 2)
+  for (const expected of [project, second]) {
+    assert.deepEqual(saved.projects.find(p => p.id === expected.id), expected)
+    const summary = await call(restored, 'graphit_get_project', { projectId: expected.id })
+    assert.equal(summary.project.folder, expected.folder)
+  }
+})
+
 test('HTTP clients reuse known folders and inspect the same projects, rules and canvases as the desktop', async t => {
   const { host: { desktop, root }, connect } = await fixture(t)
   const folder = join(root, 'design brief')

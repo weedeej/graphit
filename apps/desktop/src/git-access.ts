@@ -24,7 +24,7 @@ export function gitAccess(store: LibraryStore, { projectId, includeProject, allP
     // left in the discovered root to establish project membership.
     const location = await realpath(root).catch(() => undefined)
     if (!location || relative(root, location)) return false
-    const projects = store.data.projects
+    const projects = store.data.projects.filter(project => project.folder)
     // A nested project has its own grant even inside a larger workspace.
     const parent = projects.filter(p => contains(p.folder, root)).sort((a, b) => b.folder.length - a.folder.length)[0]
     for (const project of projects) {

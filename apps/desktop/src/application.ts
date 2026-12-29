@@ -75,7 +75,7 @@ export type ApplicationEvent =
 type Observer = (...event: ApplicationEvent) => void
 type McpSettings = 'mcpServerStatus' | 'createMcpKey' | 'revokeMcpKey'
 type UserOperations = Omit<Required<Graphit>, 'connect' | 'connected' | 'chooseWorkspace' | 'answerPrompt' | McpSettings | `on${string}`> & {
-  openProject(folder: string): Promise<OpenedProject>
+  openProject(folder: string, recoverProjectId?: string): Promise<OpenedProject>
   snapshot(): DesktopSession
   subscribe(observer: Observer): () => void
 }
@@ -132,7 +132,7 @@ export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanva
   getQuickChat(projectId: string, chatId: string): ChatView
   startQuickChat(...args: Parameters<Graphit['sendChat']>): Promise<ChatView>
   closeQuickChat(projectId: string, chatId: string): Promise<void>
-  openProject(folder: string, includeProject?: ProjectAccess): Promise<OpenedProject>
+  openProject(folder: string, includeProject?: ProjectAccess, recoverProjectId?: string): Promise<OpenedProject>
   newCanvas(projectId: string, modelSettings?: ModelSettings, includeProject?: ProjectAccess, empty?: boolean): Promise<CanvasDoc>
   proposeCanvas(projectId: string, input: unknown, includeProject?: ProjectAccess): Promise<CanvasDoc>
   proposeResultFollowUp(projectId: string, instruction: string, evidence: ResultEvidence, includeProject: ProjectAccess): Promise<CanvasDoc>
@@ -345,7 +345,7 @@ export function createApplication({
   }
   function workspaceFolder() {
     const active = library().data.activeId
-    return active ? store.project(store.canvas(active).projectId).folder : undefined
+    return active ? store.project(store.canvas(active).projectId).folder || undefined : undefined
   }
   function attachDesktop() {
     const session = snapshot(load())
@@ -762,7 +762,8 @@ export function createApplication({
     }
     if (chat) return chat
     // Git review can start in a new Quick Chat before its first message.
-    const preferences = store.project(projectId).modelPreferences
+    const { folder, modelPreferences: preferences } = store.project(projectId)
+    if (!folder) throw new Error('Choose a project folder before opening Quick Chat.')
     const created: Chat = {
       transcript: { id: chatId, projectId, turns: [], settings: resolveModelSettings({ kind: 'quickChat', preferences }) },
       revision: 0,
@@ -1051,9 +1052,10 @@ export function createApplication({
   // Bind the adapter's permission check outside the command's IPC arguments.
   function projectCommands(includeProject?: ProjectAccess): Pick<UserOperations, 'openProject' | 'newCanvas'> {
     return {
-      openProject: command(folder => {
+      openProject: command((folder, recoverProjectId) => {
         if (typeof folder !== 'string' || !isAbsolute(folder)) throw new Error('Invalid project folder.')
-        return store.openProject(folder, includeProject)
+        if (recoverProjectId !== undefined) checkProjectId(recoverProjectId)
+        return store.openProject(folder, includeProject, recoverProjectId)
       }, ({ project, canvas }) => ({ project: structuredClone(project), canvas: canvas && copyCanvas(canvas) })),
       newCanvas: command((projectId, settings, empty) => {
         checkModelSelection(settings)
@@ -1360,7 +1362,7 @@ export function createApplication({
       return previews.open(store.projectFolder(projectId), source, { html })
     }),
     closeBrowserPreview: command(url => previews.close(url)),
-    setTabs: command((tabs, activeId) => store.setTabs(tabs, activeId)),
+    setTabs: command((tabs, activeId, pinnedTabs) => store.setTabs(tabs, activeId, pinnedTabs)),
     setCanvasCompleted: command((id, completed) => {
       const canvas = store.setCanvasCompleted(id, completed)
       if (canvas) send('canvas-completion', [canvas.id], completed, completed ? undefined : canvas.lastInteractedAt)
@@ -1465,8 +1467,8 @@ export function createApplication({
     }),
     getModelSettings: command(getModelSettings),
     setModelSettings: command(setModelSettings),
-    async openProject(folder, includeProject) {
-      const result = await projectCommands(includeProject).openProject(folder)
+    async openProject(folder, includeProject, recoverProjectId) {
+      const result = await projectCommands(includeProject).openProject(folder, recoverProjectId)
       desktopEvents.publish('project-opened', result)
       return result
     },

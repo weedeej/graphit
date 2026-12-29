@@ -16,7 +16,7 @@
   min-width: 0;
   min-height: 0;
 }
-.workbench :is(.sidebar, .tabs, .activity-feed, .node-inspector, .project-list, .chat-entry, .chat-messages, .chat-prompts, .chat-composer textarea) {
+.workbench :is(.sidebar, .activity-feed, .node-inspector, .project-list, .chat-entry, .chat-messages, .chat-prompts, .chat-composer textarea) {
   scrollbar-width: thin;
   scrollbar-color: var(--outline) transparent;
 }
@@ -41,7 +41,9 @@
   margin: 0;
   color: var(--ink);
 }
-.tab span, .activity-node span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dropdown.canvas-context-menu button { display: flex; }
+.canvas-context-menu hr { margin: 5px; border: none; border-top: 1px solid var(--line); }
+.tab-title, .activity-node span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quick-chat:not([hidden]) { display: flex; }
 .quick-chat, .node-inspector, .activity-panel {
   --panel-inset: clamp(14px, 1.25vw, 20px);
@@ -119,45 +121,112 @@
 .tabs {
   display: flex;
   align-self: stretch;
-  gap: 2px;
   min-width: 0;
-  overflow-x: auto;
+  overflow: clip;
 }
-.tabs::-webkit-scrollbar { display: none; }
-.workbench .tabs { scrollbar-width: none; }
 .tab {
-  display: flex;
-  flex: none;
-  align-items: center;
+  position: relative;
   max-width: clamp(178px, 18vw, 236px);
-  border: 1px solid transparent;
-  border-bottom: none;
+  min-width: 0;
+  overflow: clip;
   border-radius: 8px 8px 0 0;
-  padding-right: 6px;
   font-size: 13px;
+  font-weight: 500;
   letter-spacing: -.023em;
 }
-.tab:hover { color: var(--ink); background: var(--hover); }
+/* Size the slot to its title and controls independently of the container
+   queries inside it. Short titles then leave room for longer neighbors. */
+.tab::before {
+  content: attr(data-name);
+  display: block;
+  visibility: hidden;
+  white-space: nowrap;
+  width: max-content;
+  max-width: inherit;
+  box-sizing: border-box;
+  padding-right: 76px;
+}
 .tab:has(.pending-badge) { max-width: 236px; }
+.tab:has(.pending-badge)::before { padding-right: 146px; }
+.tab:has(.lucide-pin + .status)::before { padding-left: 26px; }
+.tab-body {
+  container-type: inline-size;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+}
+.tab:hover { color: var(--ink); background: var(--hover); }
 .tab.active {
+  min-width: 130px;
+  font-weight: 620;
   color: var(--ink);
-  border-color: var(--line);
-  box-shadow: inset 0 2px var(--accent);
+  box-shadow: inset 0 2px var(--accent), inset 1px 0 var(--line), inset -1px 0 var(--line);
   background: var(--panel);
 }
+.tab[data-dragging] { opacity: .55; }
+.tab[data-drop]::after {
+  content: "";
+  position: absolute;
+  inset-block: 2px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.tab[data-drop=before]::after { left: 0; }
+.tab[data-drop=after]::after { right: 0; }
 .workbench .tabs button[role=tab] {
+  flex: 1;
   justify-content: flex-start;
   min-width: 0;
   padding: 0 8px 0 11px;
   height: 100%;
-  font-weight: 500;
+  font-weight: inherit;
 }
 .tabs button[role=tab]:hover:not(:disabled) { background: transparent; }
-.tabs .tab.active button[role=tab] { font-weight: 620; }
-.tab.active .lucide-workflow { color: var(--accent); }
-.workbench .tabs-row button.close-tab { flex: none; height: 24px; width: 24px; padding: 0; color: var(--soft); }
+.tab .lucide-pin + .lucide-workflow { display: none; }
+.tab .lucide-pin, .tab.active .lucide-workflow { color: var(--accent); }
+.workbench .tabs-row button.close-tab { flex: none; height: 24px; width: 24px; margin-right: 6px; padding: 0; color: var(--soft); }
 .workbench .tabs-row button.close-tab:hover { color: var(--ink); background: var(--line); }
 .workbench .tabs-row .close-tab .lucide { width: 14px; height: 14px; }
+@container (width < 178px) {
+  .workbench .tabs button[role=tab] { padding-inline: 8px 2px; gap: 5px; }
+  .tab .pending-badge { width: 6px; height: 6px; padding: 0; font-size: 0; background: var(--accent); }
+  .workbench .tabs-row button.close-tab { margin-right: 2px; }
+}
+@container (width < 140px) {
+  .tab .lucide-workflow { display: none; }
+}
+@container (width < 100px) {
+  .workbench .tabs button[role=tab] { padding-inline: 5px; gap: 3px; }
+  .tab .close-tab { display: none; }
+  .tab .lucide-pin:has(+ .status) { display: none; }
+  .tab:not(:first-child, .active, .active + .tab) button[role=tab]::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    inset-block: 10px;
+    width: 1px;
+    background: var(--outline);
+  }
+}
+@container (width < 64px) {
+  .workbench .tabs button[role=tab] { padding-inline: min(3px, 10cqi); }
+  .tab .pending-badge { position: absolute; top: 4px; right: 2px; }
+}
+@container (width < 52px) {
+  .workbench .tabs button[role=tab] { justify-content: center; }
+  .tab :is(.lucide-pin, .status) ~ .tab-title { display: none; }
+}
+@container (width < 28px) {
+  .tab .lucide-workflow { display: block; }
+  .tab-title { display: none; }
+}
+@container (width < 20px) {
+  .workbench .tabs button[role=tab] :is(.status, .lucide) { width: 80cqi; height: 80cqi; }
+  .tab .pending-badge { width: 50cqi; height: 50cqi; right: 0; }
+}
 .canvas-page > header {
   container-type: inline-size;
   height: var(--header-height);

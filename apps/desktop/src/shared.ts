@@ -250,6 +250,7 @@ export type Library = {
   canvases: CanvasDoc[]
   tabs: string[]
   activeId: string
+  pinnedTabs?: string[]
   autoCompleteDays?: number
   lastCanvasProjectId?: string
 }
@@ -298,7 +299,7 @@ export interface Graphit {
   load(): Promise<Library>
   connect?(): Promise<import('./background').DesktopSession>
   connected?(): Promise<void>
-  chooseWorkspace(): Promise<OpenedProject | null>
+  chooseWorkspace(recoverProjectId?: string): Promise<OpenedProject | null>
   onProjectOpened(callback: (opened: OpenedProject) => void): () => void
   newCanvas(projectId: string, modelSettings?: ModelSettings, empty?: boolean): Promise<CanvasDoc>
   setModelPreference(projectId: string, scope: ModelPreferenceScope, settings?: ModelSettings): Promise<ModelPreferences>
@@ -334,7 +335,7 @@ export interface Graphit {
   setAutoCompleteDays(days?: number): Promise<void>
   onCanvasCompletion(callback: (ids: string[], completed: boolean, lastInteractedAt?: number) => void): () => void
   reviewCanvas(id: string, decision: 'accept' | 'reject', nodeId?: string, base?: CanvasBase): Promise<CanvasDoc>
-  setTabs(tabs: string[], activeId: string): Promise<void>
+  setTabs(tabs: string[], activeId: string, pinnedTabs?: string[]): Promise<void>
   interact?(canvasId: string): Promise<void>
   setCanvasGroups(canvasId: string, groups: CanvasGroupState[], base?: CanvasBase): Promise<void>
   save(graph: Graph, canvasId: string, groups?: CanvasGroupState[], base?: CanvasBase): Promise<void>

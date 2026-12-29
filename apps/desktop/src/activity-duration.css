@@ -1,0 +1,29 @@
+.activity-duration {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--ink) 65%, var(--text));
+  font-size: 12px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+.activity-duration[data-variant] > svg.lucide-clock {
+  width: 14px;
+  height: 14px;
+  stroke-width: var(--activity-clock-stroke, 2);
+}
+.activity-duration[data-variant=source] {
+  gap: 4px;
+  color: var(--text);
+  font-weight: 520;
+}
+.activity-duration[data-variant=entry] {
+  color: var(--text);
+  font-size: var(--activity-duration-size, 11px);
+  font-weight: 500;
+  line-height: 1.4;
+}

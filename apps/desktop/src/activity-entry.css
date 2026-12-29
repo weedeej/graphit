@@ -1,7 +1,8 @@
 .node-inspector [role=log], .activity-feed {
   --activity-gap: 12px;
-  --activity-action-size: var(--section-heading-size);
+  --activity-action-size: var(--compact-heading-size);
   --activity-text-size: var(--compact-heading-size);
+  --activity-duration-size: 12px;
 }
 
 /* Keep the first and last rows flush with the card's scrolling viewport. */
@@ -20,6 +21,7 @@
   grid-template-columns: 18px minmax(0, 1fr);
   column-gap: 8px;
   padding-left: 0;
+  line-height: 20px;
 }
 :is(.activity-feed, .node-inspector [role=log]) .output.commentary {
   margin-left: 8px;
@@ -41,7 +43,13 @@
   font-size: var(--activity-action-size, 15px);
   line-height: 1.4;
 }
-.tool-entry[data-status] > .output { font-family: var(--mono); line-height: inherit; }
+.tool-entry[data-status] > .output { font-family: var(--mono); line-height: inherit; align-self: baseline; }
+/* Create the last column only when a duration is available. */
+.tool-entry[data-status] > time {
+  grid-column: 3;
+  align-self: baseline;
+  padding-inline-start: 3px;
+}
 .tool-dot {
   justify-self: center;
   width: 8px;

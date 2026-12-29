@@ -28,7 +28,7 @@
   overflow: hidden;
 }
 .node-inspector.live > .inspector-head { margin-inline: var(--panel-inset); }
-.node-inspector.live .inspector-icon {
+.inspector-head .inspector-icon {
   display: grid;
   flex: none;
   place-items: center;
@@ -39,7 +39,7 @@
   background: var(--wash);
   color: var(--accent);
 }
-.node-inspector.live .inspector-icon svg { width: 18px; height: 18px; }
+.inspector-head .inspector-icon svg { width: 18px; height: 18px; }
 .node-inspector.live .inspector-head > h2 {
   flex: 1;
   min-width: 0;
@@ -100,7 +100,7 @@
   color: var(--accent);
 }
 .node-inspector.live .inspector-turn.waiting > h3 { color: var(--amber); }
-.node-inspector.live .inspector-turn > h3 svg { width: 18px; height: 18px; }
+.node-inspector.live .inspector-turn > h3 .status svg { width: 18px; height: 18px; }
 .node-inspector.live .chat-composer + .output { margin-top: var(--panel-gap); }
 
 /* ActivityFeed follows the latest entries within its own scrolling area. */

@@ -40,7 +40,7 @@ const symbols = {
 }
 
 export function Status({ event, rejected, waiting, decorative }: {
-  event?: Progress; rejected?: boolean; waiting?: boolean; decorative?: boolean
+  event?: Pick<Progress, 'status'>; rejected?: boolean; waiting?: boolean; decorative?: boolean
 }) {
   const status = rejected ? 'rejected' : waiting ? 'waiting' : event?.status
   const Icon = status ? symbols[status] : Circle
@@ -66,8 +66,8 @@ function taskTitle(step: Step, start: boolean) {
 }
 
 // Dragging a card changes its position without changing the log.
-const TaskActivity = memo(function TaskActivity({ activity, active, title }: {
-  activity: readonly Activity[]; active: boolean; title: string
+const TaskActivity = memo(function TaskActivity({ activity, live, waiting, title }: {
+  activity: readonly Activity[]; live: boolean; waiting: boolean; title: string
 }) {
   return (
     <ActivityFeed activity={activity} preservePositionOnResize className="task-activity nowheel nodrag nopan nokey"
@@ -80,7 +80,7 @@ const TaskActivity = memo(function TaskActivity({ activity, active, title }: {
         if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase())) event.preventDefault()
       }}
     >
-      {activity.map(item => <ActivityEntry key={item.id} item={item} active={active} />)}
+      {activity.map(item => <ActivityEntry key={item.id} item={item} active={live && !waiting} live={live} />)}
     </ActivityFeed>
   )
 })
@@ -126,7 +126,7 @@ function Task({ data: { projectId, step, start, number, blockedReason, event, wa
       </div>
       {step.instruction && <p>{step.instruction}</p>}
       {!!activity?.length && (
-        <TaskActivity key={activity[0].id} activity={activity} title={title} active={event?.status === 'running' && !waiting} />
+        <TaskActivity key={activity[0].id} activity={activity} title={title} live={event?.status === 'running'} waiting={waiting} />
       )}
       <NodeResultPreview projectId={projectId} event={event} />
       {questions && (

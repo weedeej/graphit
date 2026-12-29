@@ -1,4 +1,5 @@
 import { ChartColumn } from 'lucide-react'
+import { ActivityDuration } from './activity-duration'
 import { Status } from './canvas'
 import { InspectorPopover } from './inspector-popover'
 import type { CanvasDoc, UsageAttempt } from './shared'
@@ -32,7 +33,10 @@ function UsageGroup({ label, attempts, attempt }: {
     <div role="group" aria-label={label}>
       <div className="usage-head">
         <strong>{label}</strong>
-        {attempt && <span><Status event={attempt} />{statuses[attempt.status]}</span>}
+        {attempt && <span>
+          <Status event={attempt} />{statuses[attempt.status]}
+          <ActivityDuration timing={attempt} active={attempt.status === 'running'} />
+        </span>}
       </div>
       <dl>
         {attempt && <>

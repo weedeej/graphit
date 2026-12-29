@@ -83,7 +83,7 @@ function Checks({ results }: { results: Results }) {
   return <div className="comparison-scroll">
     {results.map(({ source, output, checks, status }, index) => (
       <div key={index} className="comparison-result">
-        <strong>{status !== 'completed' && <Status event={{ nodeId: source, status }} />}{source}</strong>
+        <strong>{status !== 'completed' && <Status event={{ status }} />}{source}</strong>
         {checks.map(({ text, status }, i) => (
           <div className="tool-entry" key={i} title={status[0].toUpperCase() + status.slice(1)}>
             {status === 'completed' ? <Check aria-label="Completed" />

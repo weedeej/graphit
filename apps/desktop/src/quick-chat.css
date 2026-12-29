@@ -4,7 +4,14 @@
 }
 .quick-chat .chat-messages { font-size: var(--activity-text-size); }
 .quick-chat .chat-messages > :not(:first-child) { margin-top: var(--activity-gap); }
-.quick-chat .chat-messages > .output.user {
+.quick-chat .chat-turn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.quick-chat .chat-turn > .activity-duration { margin-left: 0; }
+.quick-chat .chat-turn > .output.user {
+  min-width: 0;
   padding: 10px 12px;
   border-radius: 13px 13px 4px;
   line-height: 1.52;

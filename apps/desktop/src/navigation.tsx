@@ -4,6 +4,7 @@ import {
   ChevronDown, ChevronRight, ChevronUp, CircleAlert, CircleCheck, CircleQuestionMark, Folder, FolderOpen, FolderPlus,
   GitBranch, LoaderCircle, MessageCircleMore, Minus, PanelLeft, PanelLeftClose, Pin, Plus, Settings, Workflow, X,
 } from 'lucide-react'
+import { ActivityDuration } from './activity-duration'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { AgentReply } from './agent-reply'
 import { applyChatProgress, type ChatTurn, type DesktopSession, type LiveChat } from './background'
@@ -381,15 +382,20 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
           if (visible) follow.current = element.scrollTop + element.clientHeight >= element.scrollHeight - 1
         }}
       >
-        {turns.map(({ text, activity, reply, status, resultNotes }, index) => {
+        {turns.map((turn, index) => {
+          const { text, activity, reply, status, resultNotes } = turn
           const source = 'Quick Chat · Turn ' + (index + 1)
-          const origin = { projectId: project.id, chatId: id, turn: index + 1, attemptId: turns[index].usageAttempts?.at(-1)?.attemptId }
+          const origin = { projectId: project.id, chatId: id, turn: index + 1, attemptId: turn.usageAttempts?.at(-1)?.attemptId }
           return (
             <Fragment key={index}>
-              <div className="output user">{text}</div>
+              <div className="chat-turn">
+                <div className="output user">{text}</div>
+                <ActivityDuration timing={turn} active={status === 'waiting'} variant="source" />
+              </div>
               {activity.map(item => (
                 <div key={item.id} className="activity-item" {...(item === runningTool && waitingStatus)}>
-                  <ActivityEntry item={item} active={status === 'waiting' && running} followUp={{ projectId: project.id, source }} />
+                  <ActivityEntry item={item} active={status === 'waiting' && running} live={status === 'waiting'}
+                    followUp={{ projectId: project.id, source }} />
                 </div>
               ))}
               {reply && (status === 'waiting' ? <div className="output agent"><AgentReply text={reply} /></div> : (

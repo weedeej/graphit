@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode, type Ref } from 'react'
 import { ChevronDown, Ellipsis, Flag, NotepadText, PanelTop, Play, RotateCcw, Trash2, X } from 'lucide-react'
+import { ActivityDuration } from './activity-duration'
 import { ActivityEntry, ActivityFeed } from './activity-entry'
 import { Status, waitingLabel } from './canvas'
 import { ChatComposer, type ComposerState } from './chat-composer'
@@ -36,37 +37,98 @@ type ActivityProps = {
   results: Map<string, Progress>
 }
 
+const runLabels = {
+  running: 'In progress', completed: 'Completed', failed: 'Failed', stopped: 'Stopped', interrupted: 'Interrupted',
+}
+
+function RunStatus({ doc, waiting }: Pick<ActivityProps, 'doc' | 'waiting'>) {
+  const { run, busy, progress } = doc
+  const live = busy && run?.status === 'running'
+  if (run?.startedAt === undefined || (!live && run.endedAt === undefined)) return null
+  const needsInput = live && progress.some(event => waiting(event.nodeId))
+  const status = run.status === 'interrupted' ? 'stopped' : run.status
+  return (
+    <h3 className="activity-run">
+      <Status event={{ status }} waiting={needsInput} decorative />
+      {needsInput ? waitingLabel : runLabels[run.status]}
+      <ActivityDuration timing={run} active={live} />
+    </h3>
+  )
+}
+
+function activityRows(doc: Document, activity: Activity[], progressFor: (id: string) => Progress | undefined) {
+  const attempts = new Map(doc.usageAttempts?.map(attempt => [attempt.attemptId, attempt]))
+  const latest = new Map(doc.usageAttempts?.map(attempt => [attempt.nodeId, attempt]))
+  const { run } = doc
+  const dispatchId = doc.activityScope?.dispatchId ?? run?.dispatchId
+  return activity.map(item => {
+    const event = progressFor(item.nodeId)
+    // Older canvases encode the attempt in dispatch:attempt:item or attempt:item.
+    const [dispatch, id] = item.id.split(':', 2)
+    const attempt = item.attemptId ? attempts.get(item.attemptId) : attempts.get(id) ?? attempts.get(dispatch)
+    const last = latest.get(item.nodeId)
+    const otherDispatch = dispatchId !== undefined && id !== undefined && dispatch !== dispatchId
+    let source = event
+    if (attempt) {
+      // A node can span multiple handoff steps, but a retry replaces its progress.
+      if (attempt.nodeId !== item.nodeId) source = undefined
+      else if (!event) source = attempt
+      else if (event.startedAt !== undefined && attempt.startedAt !== undefined) {
+        if (attempt.startedAt < event.startedAt) source = attempt
+      } else if (dispatch !== dispatchId && attempt !== last) source = attempt
+    } else if (event?.startedAt !== undefined && dispatch !== dispatchId) {
+      // Untracked rows from another dispatch cannot borrow a retry's clock.
+      // A retained sibling still has its original progress and dispatch.
+      const retained = run?.startedAt !== undefined && event.startedAt < run.startedAt
+      if (otherDispatch && !retained) source = undefined
+      if (item.startedAt !== undefined && item.startedAt < event.startedAt) source = undefined
+    }
+    const live = doc.busy && event?.status === 'running' && source === event &&
+      (attempt ? attempt === last && attempt.status === 'running' : !otherDispatch)
+    return { item, source, live }
+  })
+}
+
 export function ActivityPanel({ doc, title: canvasTitle, results, waiting, select, close }: ActivityProps) {
   const { activity, progress, graph } = doc
-
-  const logged = new Set(activity.map(item => item.nodeId))
+  const rows = activityRows(doc, activity, id => results.get(id))
+  const logged = new Set(rows.map(row => row.source))
   const nodes = new Map(graph.nodes.map(node => [node.id, node]))
   const start = startNodeId(graph)
   function nodeName(id: string) {
     return nodes.get(id)?.title.trim() || (id === start ? 'Start Node' : 'Untitled node')
   }
-  function link(id: string) {
+  function link(id: string, source?: Progress) {
     const title = nodeName(id)
+    const live = doc.busy && source?.status === 'running' && source === results.get(id)
+    const needsInput = live && waiting(id)
+    const timed = source?.startedAt !== undefined && (live || source.endedAt !== undefined)
     return (
       <button className="activity-node" key={id} aria-label={'Show ' + title} onClick={() => select(id)}
-        aria-description={waiting(id) ? waitingLabel : undefined}>
-        <Status event={results.get(id)} waiting={waiting(id)} />
+        aria-description={needsInput ? waitingLabel : source && runLabels[source.status]}>
+        {timed && !needsInput && (live || source.status === 'completed')
+          ? <PanelTop aria-hidden="true" /> : <Status event={source} waiting={needsInput} />}
         <span>{title}</span>
+        {source && <ActivityDuration timing={source} active={live} variant="source" />}
       </button>
     )
   }
   return (
     <aside className="activity-panel" aria-label="Activity">
-      <div className="inspector-head"><h2>Activity</h2><Close onClick={close} /></div>
+      <div className="inspector-head">
+        <span className="inspector-icon" aria-hidden="true"><PanelTop /></span>
+        <h2>Activity</h2><Close onClick={close} />
+      </div>
+      <RunStatus doc={doc} waiting={waiting} />
       <ActivityFeed activity={activity} progress={progress} className="activity-feed" role="log">
-        {activity.map((item, index) => (
+        {rows.map(({ item, source, live }, index) => (
           <div className="activity-item" key={JSON.stringify([item.nodeId, item.id])}>
-            {item.nodeId !== activity[index - 1]?.nodeId && link(item.nodeId)}
-            <ActivityEntry item={item} active={results.get(item.nodeId)?.status === 'running' && !waiting(item.nodeId)}
+            {(item.nodeId !== activity[index - 1]?.nodeId || source !== rows[index - 1]?.source) && link(item.nodeId, source)}
+            <ActivityEntry item={item} live={live} active={live && !waiting(item.nodeId)}
               followUp={{ projectId: doc.projectId, source: canvasTitle + ' · ' + nodeName(item.nodeId) }} />
           </div>
         ))}
-        {progress.filter(event => !logged.has(event.nodeId)).map(event => link(event.nodeId))}
+        {progress.filter(event => !logged.has(event)).map(event => link(event.nodeId, event))}
       </ActivityFeed>
     </aside>
   )
@@ -201,8 +263,11 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
       </div>)}
     </>
   )
-  const entries = activity.map(item => <ActivityEntry key={item.id} item={item} active={event?.status === 'running' && !questions}
-    followUp={{ projectId: doc.projectId, source: origin }} />)
+  const running = doc.busy && event?.status === 'running'
+  const entries = activityRows(doc, activity, () => event).map(({ item, live }) => (
+    <ActivityEntry key={item.id} item={item} live={live} active={live && !questions}
+      followUp={{ projectId: doc.projectId, source: origin }} />
+  ))
   if (live) {
     const Icon = isStart ? name.toLowerCase() === 'start node' ? Play : NotepadText : PanelTop
     const status = questions ? waitingLabel : 'Running'
@@ -226,7 +291,11 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
               const button = target.querySelector<HTMLButtonElement>('button[type="submit"]:enabled')
               if (button) submitted.current = { button, attemptId }
             }}>
-            <h3 aria-live="polite" aria-label={status}><Status event={event} waiting={!!questions} />{status}</h3>
+            <h3 aria-label={status}>
+              <Status event={event} waiting={!!questions} />
+              <span aria-live="polite">{status}</span>
+              {event && <ActivityDuration timing={event} active={running} />}
+            </h3>
             {questions || (event && changeComposer && (
               <ChatComposer {...source} input={steerInput} excludeNodeId={node.id} steerId={event.steerId}
                 state={event.composer} change={state => changeComposer(event, state)} />
@@ -265,6 +334,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
             <Status event={event} waiting={!!questions} decorative={event.status === 'stopped'} />
             {questions ? waitingLabel : event.status === 'failed' ? 'Error'
               : event.status === 'running' ? 'Running' : event.status === 'stopped' ? 'Stopped' : 'Output'}
+            <ActivityDuration timing={event} active={running} />
           </h3>
           {event.status !== 'running' && event.composer?.error && (
             <div className="output composer-error" role="alert">{event.composer.error}{'\n'}{event.composer.text}</div>

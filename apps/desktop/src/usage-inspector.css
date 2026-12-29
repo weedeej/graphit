@@ -10,7 +10,7 @@
   align-items: center;
   gap: 6px;
 }
-.usage-head { justify-content: space-between; }
+.usage-head { justify-content: space-between; flex-wrap: wrap; }
 .usage-head strong { color: var(--ink); font-weight: 620; }
 .usage-head > span { font-size: 12px; }
 .usage-inspector dl {

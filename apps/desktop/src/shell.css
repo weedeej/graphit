@@ -313,8 +313,8 @@
 }
 .inspector-head:not(.inspector-tools) { border-bottom: 1px solid var(--line); }
 .node-inspector .inspector-head:not(.inspector-tools) { margin-bottom: var(--panel-gap); }
-:is(.activity-panel, .node-inspector:not(.live)) > .inspector-head { padding-block: 7px; }
-:is(.activity-panel, .node-inspector:not(.live)) > .inspector-head h2 { font-size: var(--compact-heading-size); }
+.node-inspector:not(.live) > .inspector-head { padding-block: 7px; }
+.node-inspector:not(.live) > .inspector-head h2 { font-size: var(--compact-heading-size); }
 .workbench .inspector-head > button { flex: none; width: 30px; padding: 0; }
 .inspector-head:not(.inspector-tools) > button:last-child { margin-right: -6px; }
 .node-inspector label { font-size: 12px; }
@@ -331,7 +331,21 @@
 .node-actions .lucide { height: 14px; width: 14px; }
 .node-actions .retry { color: var(--accent); background: var(--wash); border-color: transparent; }
 .activity-panel { display: flex; flex-direction: column; }
-.activity-panel > .inspector-head { margin-bottom: 6px; }
+.activity-panel > .inspector-head { padding-block: 13px; }
+.activity-run {
+  flex: none;
+  margin: 0;
+  padding-block: 13px;
+  gap: 7px;
+  border-bottom: 1px solid var(--line);
+  line-height: 18px;
+  font-weight: 575;
+}
+.activity-run > .status { width: 16px; height: 16px; }
+.activity-run:has(> .running) { color: var(--accent); }
+.activity-run:has(> .waiting) { color: var(--amber); }
+.activity-run:has(> .completed) { color: var(--green); }
+.activity-run:has(> .failed) { color: var(--red); }
 .activity-feed {
   flex: 1;
   min-height: 0;
@@ -344,21 +358,23 @@
   outline-offset: 1px;
   border-radius: 6px;
 }
+.activity-panel > .activity-feed {
+  padding-top: 10px;
+  padding-right: 16px;
+}
 .activity-node {
   width: calc(100% + 10px);
   height: 30px;
   justify-content: flex-start;
+  gap: 7px;
   padding: 0 5px;
   margin-left: -5px;
   color: var(--ink);
-  font-size: var(--compact-heading-size);
-  font-weight: 645;
+  font-size: 13px;
+  font-weight: 640;
 }
+.activity-node > .lucide-panel-top { color: var(--text); }
 .activity-node:focus-visible { outline-offset: -2px; }
-.activity-feed > .activity-item + .activity-item:has(> .activity-node) {
-  border-top: 1px solid var(--line);
-  padding-top: 10px;
-}
 .activity-item + .activity-node { margin-top: var(--activity-gap); }
 .commentary { color: var(--text); }
 .tool-entry {

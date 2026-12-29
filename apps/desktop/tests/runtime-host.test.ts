@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { BroadcastChannel } from 'node:worker_threads'
 import { buildSync } from 'esbuild'
-import type { Steer } from '../src/live-canvases'
+import { LiveCanvases, type Steer } from '../src/live-canvases'
 import { runGraph } from '../src/runner'
 import { startRuntime } from '../src/runtime-host'
 import type { Graph, Progress, UsageAttempt } from '../src/shared'
@@ -55,6 +55,12 @@ function appServer() {
       if (text === 'provider error') {
         const error = { message: 'Provider refused the turn.' }
         return event('turn/completed', { turn: { id: scope.turnId, status: 'failed', error } })
+      }
+      if (text === 'rename node') {
+        const scope = params.input.find((item: { text: string }) => item.text.includes('"liveCanvasIds"'))
+        const ids = scope && JSON.parse(scope.text.split('\n').at(-1)).liveCanvasIds
+        output.liveCanvasIds = ids
+        return tool('rename', 'graphit_edit_node', { canvasId: ids?.[0] ?? 'release', nodeId: 'draft', title: 'Write' })
       }
       if (text === 'edit') {
         const changes = [{ path: '../private.txt' }]
@@ -273,6 +279,32 @@ test('a provider failure leaves the same worker available for a retry', async t 
   assert.ok(runtime.loaded('graphit_canvas_progress'))
   const result = await runtime.runNode(cwd, 'retry', t.signal, unscoped)
   assert.equal(JSON.parse(result.output).task, 'retry')
+})
+
+test('a replacement worker discovers node editing and respects each turn’s canvas access', async t => {
+  const { cwd, runtime } = await setup(t)
+  assert.ok(runtime.loaded('graphit_edit_node'))
+  const node = { id: 'draft', title: 'Draft', instruction: 'Write the release notes.', x: 0, y: 0 }
+  const graph = { title: 'Release', nodes: [node], edges: [] }
+  const doc = { id: 'release', projectId: 'website', graph, progress: [], activity: [] }
+  const live = new LiveCanvases(() => [doc], () => assert.fail(), () => assert.fail(),
+    (_canvasId, _nodeId, patch) => Object.assign(node, patch))
+  async function rename(referenced: boolean) {
+    const mentions = referenced ? [{ id: doc.id, start: 0, end: 8 }] : []
+    const call = live.forMentions(doc.projectId, mentions, { canvasId: 'editor', nodeId: 'plan' })
+    const result = await runtime.runNode(cwd, 'rename node', t.signal, unscoped, {
+      live: { call, liveCanvasIds: () => call?.canvasIds ?? [] },
+    })
+    const output = JSON.parse(result.output)
+    assert.ok(output.tools.includes('graphit_edit_node'))
+    assert.deepEqual(output.liveCanvasIds, referenced ? [doc.id] : undefined)
+    return output.rename
+  }
+  assert.deepEqual(await rename(true), {
+    canvasId: doc.id, nodeId: node.id, title: 'Write', instruction: node.instruction,
+  })
+  assert.equal(node.title, 'Write')
+  assert.equal((await rename(false)).success, false)
 })
 
 test('a replacement cannot offer a canvas tool the running host cannot serve', async t => {

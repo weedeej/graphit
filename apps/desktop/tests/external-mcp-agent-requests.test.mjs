@@ -142,7 +142,10 @@ for (const connected of [false, true]) {
         assert.equal(turn.invalid, false)
         assert.equal(turn.handoff, index === 0)
         assert.equal(turn.repeat, false)
-        const tools = ['graphit_request_user_input', 'graphit_canvas_progress', 'graphit_steer_node', 'graphit_propose_canvas']
+        const tools = [
+          'graphit_request_user_input', 'graphit_canvas_progress', 'graphit_edit_node',
+          'graphit_steer_node', 'graphit_propose_canvas',
+        ]
         if (!index) tools.push('graphit_handoff')
         else {
           if (!target.chatId) tools.push('graphit_ancestor_output')

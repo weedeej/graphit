@@ -110,6 +110,7 @@ const instructions = (live?: Live) => [
 type RequestId = number | string
 export type Live = {
   projectPins?: () => ProjectPin[]
+  liveCanvasIds?: () => string[]
   verifyExperiment?: () => void
   checkWrite?: (path: string) => void
   respond?: CodexResponder
@@ -793,7 +794,7 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
   }
 
   function startThread() {
-    // Proposals are project-scoped. Reading or steering still requires a reference on this turn.
+    // Proposals are project-scoped. Reading, editing and steering require a whole-canvas mention.
     const live = turn?.live
     // Quick Chat registers tools once, but each message authorizes its own calls.
     const tools = [
@@ -832,6 +833,11 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
       onUsage: turn.onUsage,
     })
     // Read at dispatch, including queued work and each fresh handoff step.
+    const liveCanvasIds = turn.live?.liveCanvasIds?.()
+    if (liveCanvasIds?.length) {
+      input.push('\n\nGraphit whole-canvas mentions for this task or message only (JSON).\n' +
+        JSON.stringify({ liveCanvasIds }))
+    }
     // A continuing Quick Chat also needs to learn when its last pin was retired.
     const pins = turn.live?.projectPins?.() ?? []
     if (pins.length || previousPins) {

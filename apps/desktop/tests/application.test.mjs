@@ -17,7 +17,9 @@ const { outputFiles } = await build({
 const service = {}
 compileFunction(outputFiles[0].text, ['module', 'require'])(service, createRequire(import.meta.url))
 const { createApplication } = service.exports
-const commonTools = ['graphit_canvas_progress', 'graphit_propose_canvas', 'graphit_request_user_input', 'graphit_steer_node']
+const commonTools = [
+  'graphit_canvas_progress', 'graphit_edit_node', 'graphit_propose_canvas', 'graphit_request_user_input', 'graphit_steer_node',
+]
 
 async function appServer(withWorkers) {
   const input = require('node:readline').createInterface({ input: process.stdin })

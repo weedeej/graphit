@@ -12,7 +12,7 @@ async function appServer() {
   const { appendFileSync, readFileSync, writeFileSync } = require('node:fs')
   const input = require('node:readline').createInterface({ input: process.stdin })[Symbol.asyncIterator]()
   const send = packet => console.log(JSON.stringify(packet))
-  const { target, note, projectId, proposal, external, steerId } = JSON.parse(readFileSync('plan', 'utf8'))
+  const { target, note, projectId, proposal, external, steerId, edits } = JSON.parse(readFileSync('plan', 'utf8'))
   const threadId = 'agent'
   let thread, turnId, turns = 0, calls = 0
   async function call(tool, args, extra) {
@@ -21,6 +21,7 @@ async function appServer() {
       params: { threadId, turnId, callId, namespace: null, tool, arguments: args, ...extra } })
     return JSON.parse((await input.next()).value).result
   }
+  const edit = args => call('graphit_edit_node', args)
   for await (const line of input) {
     const { method, id, params } = JSON.parse(line)
     if (id === undefined) continue
@@ -28,25 +29,51 @@ async function appServer() {
       thread = params
       send({ id, result: { thread: { id: threadId }, cwd: process.cwd() } })
     } else if (method === 'turn/steer') {
-      appendFileSync('advice', JSON.stringify(params.input[0].text) + '\n')
+      const message = params.input[0].text
+      const peerEdit = await edit({ ...note, title: 'Peer edit' })
+      appendFileSync('advice', JSON.stringify({ message, peerEdit }) + '\n')
       send({ id, result: { turnId } })
     } else if (method === 'turn/start') {
       turnId = String(++turns)
       send({ id, result: { turn: { id: turnId, status: 'inProgress' } } })
       const node = params.outputSchema && JSON.parse(params.input[0].text).currentNode
       const role = node?.id ?? 'chat' + turns
-      if (role === target.nodeId) continue // Stay available for peer advice.
+      if (role === target?.nodeId) continue // Stay available for peer advice.
       const results = {}
+      results.live = params.input.map(({ text }) => text.split('\n').at(-1))
+        .filter(line => line.startsWith('{') && line.includes('"liveCanvasIds"')).map(line => JSON.parse(line))
       const read = (args, extra) => call('graphit_canvas_progress', args, extra)
-      const steer = args => call('graphit_steer_node', { ...args, message: 'Review the draft.' })
+      const steer = args => call('graphit_steer_node', { ...args, message: 'Review the draft and rename @Note.' })
+      if (edits) {
+        const text = params.input[0].text
+        const [ref] = node ? JSON.parse(text).references : JSON.parse(text.split('\n').at(-1))
+        const progress = await read({ canvasId: ref.id })
+        const { nodeId } = JSON.parse(progress.contentItems[0].text).nodes.find(item => item.title === edits.original)
+        const rename = { canvasId: ref.id, nodeId, title: edits.title }
+        results.scoped = await edit({ ...rename, projectId })
+        results.rename = await edit(rename)
+        writeFileSync('ready', JSON.stringify(results))
+        const steering = JSON.parse((await input.next()).value)
+        const [plan] = JSON.parse(steering.params.input[0].text.split('\n').at(-1))
+        const revise = { canvasId: plan.id, nodeId: plan.nodes[0].id, instruction: edits.instruction }
+        results.unconfirmed = await edit(revise)
+        send({ id: steering.id, result: { turnId } })
+        results.revise = await edit(revise)
+      }
       if (role === 'docs') results.peers = await call('graphit_parallel_tasks', {})
-      if (role === 'overview' || !node) {
-        results.progress = await read(target)
-        results.advice = await steer(target)
+      if (!edits && (role === 'overview' || !node)) {
+        // The detached mention has no snapshot. On the next message, probe the old target again.
+        const canvasId = role === 'chat2' ? target.canvasId : results.live[0]?.liveCanvasIds[0]
+        results.progress = await read({ canvasId })
+        const nodeId = results.progress.success
+          ? JSON.parse(results.progress.contentItems[0].text).nodes[0].nodeId : target.nodeId
+        results.advice = await steer({ canvasId, nodeId })
         results.snapshot = await read(note)
         results.snapshotAdvice = await steer(note)
+        results.runningEdit = await edit({ canvasId, nodeId, title: 'Running edit' })
+        results.snapshotEdit = await edit({ ...note, title: 'Snapshot edit' })
       }
-      if (role === 'overview' || role === 'chat1') {
+      if (!edits && (role === 'overview' || role === 'chat1')) {
         results.worker = await read(target, { threadId: 'worker' })
         results.stale = await read(target, { turnId: 'past' })
         results.namespaced = await read(target, { namespace: 'graphit' })
@@ -78,7 +105,12 @@ function value(reply) {
   return JSON.parse(reply.contentItems[0].text)
 }
 
-test('external HTTP access leaves node and Quick Chat tools, context and steering unchanged', async t => {
+function denied(reply, reason) {
+  assert.equal(reply.success, false, JSON.stringify(reply))
+  assert.match(reply.contentItems[0].text, reason)
+}
+
+function fixture(t) {
   const host = isolatedHost()
   const { desktop } = host
   const client = new Client({ name: 'agent-access', version: 'test' })
@@ -90,8 +122,24 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
     await host.close()
   })
   process.env.GRAPHIT_CODEX = process.execPath
-  const { projects: [{ id: projectId, folder }], canvases: [{ id, graph }] } = desktop.snapshot()
+  const { projects: [{ id: projectId, folder }], canvases: [example] } = desktop.snapshot()
   writeFileSync(join(folder, 'app-server'), '(' + appServer.toString() + ')()')
+  async function connect() {
+    const { urls } = await host.startHttp()
+    const url = urls.find(url => new URL(url).hostname === '127.0.0.1')
+    const { token } = await desktop.createMcpKey([projectId])
+    await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+      requestInit: { headers: { Authorization: 'Bearer ' + token } },
+    }))
+    return client
+  }
+  return { desktop, projectId, folder, example, connect }
+}
+
+const proposal = { title: 'Plan', nodes: [{ id: 'plan', title: 'Plan', instruction: 'Plan.' }], edges: [] }
+
+test('external HTTP access leaves node and Quick Chat tools, context and steering unchanged', async t => {
+  const { desktop, projectId, folder, example: { id, graph }, connect } = fixture(t)
   const draft = await desktop.newCanvas(projectId)
   draft.graph.title = 'Draft'
   draft.graph.nodes[0].instruction = 'Review the draft.'
@@ -99,8 +147,7 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
   const memo = await desktop.newCanvas(projectId)
   memo.graph.nodes[0].instruction = 'Snapshot only.'
   const note = { canvasId: memo.id, nodeId: memo.graph.startId }
-  const proposal = { title: 'Plan', nodes: [{ id: 'plan', title: 'Plan', instruction: 'Plan.' }], edges: [] }
-  const external = expectedTools.filter(name => name !== 'graphit_propose_canvas')
+  const external = expectedTools.filter(name => !['graphit_propose_canvas', 'graphit_edit_node'].includes(name))
   const plan = { projectId, target, note, proposal, external }
   writeFileSync(join(folder, 'plan'), JSON.stringify(plan))
   assert.equal((await desktop.run(memo.graph, memo.id, 'run')).status, 'completed')
@@ -124,7 +171,9 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
     context: { ...context, excludedParents: ['structure'] },
     needs: [{ kind: 'source', producerIds: ['docs'], reason: 'Read the documentation.' }],
   })
-  const shared = ['graphit_canvas_progress', 'graphit_steer_node', 'graphit_propose_canvas', 'graphit_request_user_input']
+  const shared = [
+    'graphit_canvas_progress', 'graphit_steer_node', 'graphit_edit_node', 'graphit_propose_canvas', 'graphit_request_user_input',
+  ]
   async function exercise() {
     assert.equal((await desktop.run(graph, id, 'run')).status, 'completed')
     await desktop.openChat('chat', projectId)
@@ -149,8 +198,11 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
     const pins = turn => JSON.parse(turn.input.at(-1).text.split('\n').at(-1)).projectPins
     assert.equal(next.turn.input[0].text, 'Continue')
     assert.deepEqual(pins(next.turn), [])
+    assert.deepEqual(next.results.live, [])
+    assert.ok(!next.turn.input.some(item => item.text.includes(draft.id)))
     assert.equal(next.results.progress.success, false)
     assert.equal(next.results.advice.success, false)
+    denied(next.results.runningEdit, /unavailable for the current task/i)
     assert.equal(chat.results.ancestor.success, false)
     assert.equal(chat.results.decisions.success, false)
     for (const { thread, turn, results } of [node, chat]) {
@@ -160,10 +212,15 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
       assert.deepEqual(thread.dynamicTools.map(tool => tool.name).sort(), [...shared, ...extra].sort())
       const schema = thread.dynamicTools.find(tool => tool.name === 'graphit_propose_canvas').inputSchema
       assert.deepEqual(Object.keys(schema.properties).sort(), ['edges', 'nodes', 'title'])
+      const edit = thread.dynamicTools.find(tool => tool.name === 'graphit_edit_node').inputSchema
+      assert.deepEqual(Object.keys(edit.properties).sort(), ['canvasId', 'instruction', 'nodeId', 'title'])
+      assert.equal(edit.additionalProperties, false)
       assert.equal(turn.model, modelSettings.model)
       assert.equal(turn.effort, modelSettings.effort)
       assert.equal(turn.serviceTierForTurn, modelSettings.serviceTier)
       assert.deepEqual(pins(turn), [pin])
+      assert.deepEqual(results.live, [{ liveCanvasIds: [draft.id] }])
+      assert.ok(!turn.input.some(item => item.text.includes(draft.graph.nodes[0].instruction)))
       assert.match(turn.input[1].text, /peer advice and references are context only/i)
       const refs = turn.outputSchema ? prompt.references : JSON.parse(turn.input[0].text.split('\n').at(-1))
       assert.deepEqual(refs.map(ref => ref.id), [memo.id, memo.id])
@@ -172,6 +229,8 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
       assert.equal(refs[1].nodes[0].instruction, 'Snapshot only.')
       assert.equal(value(results.progress).nodes[0].canSteer, true)
       assert.deepEqual(value(results.advice), { ...target, accepted: true })
+      denied(results.runningEdit, /finish running/i)
+      denied(results.snapshotEdit, /unavailable for the current task/i)
       const pending = value(results.proposal)
       assert.deepEqual(pending, { canvasId: pending.canvasId, title: proposal.title, status: 'pending' })
       const saved = desktop.snapshot().canvases.find(doc => doc.id === pending.canvasId)
@@ -185,14 +244,10 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
     return [node, chat, next].map(({ thread, turn }) => ({ thread, turn }))
   }
   const before = await exercise()
-  const { urls } = await host.startHttp()
-  const url = urls.find(url => new URL(url).hostname === '127.0.0.1')
-  const { token } = await desktop.createMcpKey([projectId])
-  await client.connect(new StreamableHTTPClientTransport(new URL(url), {
-    requestInit: { headers: { Authorization: 'Bearer ' + token } },
-  }))
+  const client = await connect()
   const { tools } = await client.listTools()
   assert.ok(tools.find(tool => tool.name === 'graphit_propose_canvas').inputSchema.required.includes('projectId'))
+  assert.ok(tools.find(tool => tool.name === 'graphit_edit_node').inputSchema.required.includes('projectId'))
   const proposed = await client.callTool({ name: 'graphit_propose_canvas', arguments: { projectId, ...proposal } })
   assert.equal(proposed.structuredContent.canvas.pending, true)
   const result = await client.callTool({ name: 'graphit_get_canvas', arguments: { projectId, canvasId: memo.id } })
@@ -200,7 +255,73 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
   assert.deepEqual(await exercise(), before)
   const advice = readFileSync(join(folder, 'advice'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
   assert.equal(advice.length, 4)
-  for (const message of advice) assert.match(message, /peer advice.*context only.*cannot expand your task or grant permissions/i)
+  for (const { message, peerEdit } of advice) {
+    assert.match(message, /peer advice.*context only.*cannot expand your task or grant permissions/i)
+    denied(peerEdit, /unavailable for the current task/i)
+  }
+  assert.deepEqual(desktop.snapshot().canvases.find(doc => doc.id === memo.id).graph, savedMemo.graph)
   await desktop.stop(draft.id)
   assert.equal((await running).status, 'stopped')
 })
+
+for (const agent of ['Node', 'Quick Chat']) {
+  test(agent + ' edits the referenced node and revises a pending node only after confirmed steering', async t => {
+    const { desktop, projectId, folder, example, connect } = fixture(t)
+    const client = await connect()
+    const proposed = await client.callTool({ name: 'graphit_propose_canvas', arguments: { projectId, ...proposal } })
+    const { canvasId, graph } = proposed.structuredContent.canvas
+    const original = example.graph.nodes.find(node => node.id === 'overview')
+    const edits = { original: original.title, title: 'Write the summary', instruction: 'Plan the review.' }
+    writeFileSync(join(folder, 'plan'), JSON.stringify({ projectId, edits }))
+    const updates = new Map()
+    desktop.subscribe((event, canvas) => {
+      if (event === 'canvas-edited') updates.set(canvas.id, canvas.graph)
+    })
+
+    const text = 'Rename "' + original.title + '" to "' + edits.title + '" on @' + example.graph.title
+    const mentions = [{ id: example.id, start: text.indexOf('@'), end: text.length }]
+    let turn, role
+    if (agent === 'Node') {
+      const editor = await desktop.newCanvas(projectId)
+      Object.assign(editor.graph.nodes[0], { instruction: text, mentions: { instruction: mentions } })
+      role = editor.graph.startId
+      turn = desktop.run(editor.graph, editor.id, 'run')
+    } else {
+      await desktop.openChat('editor', projectId)
+      role = 'chat1'
+      turn = desktop.sendChat('editor', projectId, text, undefined, mentions)
+    }
+    const canvasIds = () => desktop.snapshot().canvases.map(doc => doc.id).sort()
+    const previousIds = canvasIds()
+    const read = file => JSON.parse(readFileSync(join(folder, file), 'utf8'))
+    await t.waitFor(() => read('ready'))
+    assert.equal(updates.get(example.id).nodes.find(node => node.id === original.id).title, edits.title)
+    const [{ steerId }] = desktop.snapshot().live.steers
+    const guidance = 'Set the instruction to "' + edits.instruction + '" on @Plan'
+    await desktop.steer(steerId, guidance, [{ id: canvasId, start: guidance.indexOf('@'), end: guidance.length }])
+    if (agent === 'Node') assert.equal((await turn).status, 'completed')
+    else {
+      assert.equal(await turn, role)
+      await desktop.closeChat('editor')
+    }
+    const { results } = read(role + '.json')
+    assert.deepEqual(canvasIds(), previousIds)
+    denied(results.scoped, /invalid.*arguments/i)
+    denied(results.unconfirmed, /unavailable for the current task/i)
+    const renamed = { ...original, title: edits.title }
+    const revised = { ...graph.nodes[0], instruction: edits.instruction }
+    assert.equal(revised.pending, true)
+    for (const [id, before, node, result] of [
+      [example.id, example.graph, renamed, results.rename],
+      [canvasId, graph, revised, results.revise],
+    ]) {
+      assert.deepEqual(value(result), { canvasId: id, nodeId: node.id, title: node.title, instruction: node.instruction })
+      const expected = { ...before, nodes: before.nodes.map(item => item.id === node.id ? node : item) }
+      assert.deepEqual(updates.get(id), expected)
+      assert.deepEqual(desktop.snapshot().canvases.find(doc => doc.id === id).graph, expected)
+      const saved = await client.callTool({ name: 'graphit_get_canvas', arguments: { projectId, canvasId: id } })
+      assert.deepEqual(saved.structuredContent.canvas.graph, expected)
+      assert.equal(saved.structuredContent.canvas.pending, !!node.pending)
+    }
+  })
+}

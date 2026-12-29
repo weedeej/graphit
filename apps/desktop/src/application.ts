@@ -19,7 +19,7 @@ import { gitStage } from './git-stage'
 import { gitReviewKey, type GitReviewAction, type GitReviewFile, type GitStageAction, type GitTarget } from './git-types'
 import type { createGitHubUpdates } from './github-updates'
 import { resultRevisions } from './git-worktree'
-import { editGraph, type GraphEdit } from './graph-edits'
+import { editGraph, task, type GraphEdit } from './graph-edits'
 import { historyStep, reviewedHistory, updatedGroups, type GraphHistory } from './graph-history'
 import { checkGraph, validModelSettings } from './graph-store'
 import { minute } from './interaction-time'
@@ -260,7 +260,13 @@ export function createApplication({
   let store: LibraryStore
   const providers = new ProviderStore(userData, safeStorage)
   const mcp = new McpHost(userData, notifyIdle)
-  const live = new LiveCanvases(() => store.data.canvases, logSteer, proposeCanvas())
+  const live = new LiveCanvases(() => store.data.canvases, logSteer, proposeCanvas(),
+    command((id: string, nodeId: string, patch: Pick<NodeInputPatch, 'title' | 'instruction'>) => {
+      if (runs.has(id)) throw new Error('Wait for this canvas to finish running before editing it.')
+      const { graph } = applyGraphEdit(id, { kind: 'edit', nodeId, ...patch }, send)
+      const { title, instruction } = task(graph, nodeId)
+      return { title, instruction }
+    }))
   type ActiveRun = { controller: AbortController; dispatchId: string; stopping: boolean; connectionId?: string }
   const runs = new Map<string, ActiveRun>()
   type ChatSession = {
@@ -454,6 +460,7 @@ export function createApplication({
     const source = 'canvasId' in target ? target : undefined
     const turn: Live = {
       call: live.forMentions(projectId, mentions, source),
+      liveCanvasIds: () => turn.call?.canvasIds ?? [],
       projectPins: () => pinsFor(store.project(projectId), source?.canvasId, source?.nodeId),
       onSteer(steer) {
         const attemptId = activeAttempt(target)
@@ -1196,6 +1203,20 @@ export function createApplication({
     if (origin) events.publish('canvas-edited', canvas, canvas.graph !== previous ? 'graph' : 'groups')
   }
 
+  function applyGraphEdit(id: string, edit: GraphEdit, publish: Observer, connectionId?: string) {
+    const canvas = store.canvas(id)
+    const { graph, groups } = canvas
+    if (runs.has(id) && edit.kind === 'clean') {
+      throw new Error('Wait for this canvas to finish running before editing it.')
+    }
+    const { graph: next, groups: frames, ...result } = editGraph(graph, groups ?? [], edit)
+    save(next, id, { groups: frames, connectionId })
+    const saved = canvas.graph
+    if (saved !== graph) publish('canvas-edited', canvas, 'graph')
+    else if (canvas.groups !== groups) publish('canvas-edited', canvas, 'groups')
+    return { graph: saved, result }
+  }
+
   function draftCommand<Arg, Result>(
     operation: (graph: Graph, id: string, input: Arg, base?: CanvasBase) => Result | Promise<Result>,
   ) {
@@ -1607,18 +1628,7 @@ export function createApplication({
       save(step.graph, id, { groups: history.groups, connectionId, step })
       desktopEvents.publish('canvas-edited', canvas, 'graph')
     }),
-    editGraph: command((id, edit, connectionId) => {
-      const canvas = store.canvas(id)
-      const { graph, groups } = canvas
-      if (runs.has(id) && edit.kind === 'clean') {
-        throw new Error('Wait for this canvas to finish running before editing it.')
-      }
-      const { graph: next, groups: frames, ...result } = editGraph(graph, groups ?? [], edit)
-      save(next, id, { groups: frames, connectionId })
-      if (canvas.graph !== graph) desktopEvents.publish('canvas-edited', canvas, 'graph')
-      else if (canvas.groups !== groups) desktopEvents.publish('canvas-edited', canvas, 'groups')
-      return result
-    }),
+    editGraph: command((id, edit, connectionId) => applyGraphEdit(id, edit, desktopEvents.publish, connectionId).result),
     getNodeInputs: command((id, nodeId) => {
       const canvas = store.canvas(id)
       return readNodeInputs(canvas, nodeId, store.project(canvas.projectId))

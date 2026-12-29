@@ -3,11 +3,11 @@ import { runOrder, startNodeId } from './plan'
 import { canvasName, type CanvasDoc, type Mention, type Step } from './shared'
 
 export type Steer = (message: string) => Promise<void>
-export type CanvasCall = (tool: string, args: unknown) => Promise<unknown>
+export type CanvasCall = ((tool: string, args: unknown) => Promise<unknown>) & { canvasIds?: string[] }
 
 const referenceIds = { canvasId: { type: 'string' }, nodeId: { type: 'string' } }
 
-const referenceTools = [
+const progressTools = [
   {
     type: 'function' as const,
     name: 'graphit_canvas_progress',
@@ -29,6 +29,20 @@ const referenceTools = [
     },
   },
 ]
+
+const editTool = {
+  type: 'function' as const,
+  name: 'graphit_edit_node',
+  description: 'On a whole canvas explicitly mentioned in this project, replace a node’s title, instruction or both. ' +
+    'An empty string clears a field. Running canvases are locked. Pending nodes stay pending. ' +
+    'Returns the saved title and instruction with canvasId and nodeId.',
+  inputSchema: {
+    type: 'object', additionalProperties: false, required: ['canvasId', 'nodeId'], minProperties: 3,
+    properties: { ...referenceIds, title: { type: 'string' }, instruction: { type: 'string' } },
+  },
+}
+
+const referenceTools = [...progressTools, editTool]
 
 const needFields = {
   producerIds: { type: 'array', items: { type: 'string' }, minItems: 1, uniqueItems: true },
@@ -96,8 +110,11 @@ export function canvasInstructions() {
       'Connect prerequisites to consumers. Branch independent work from a meaningful start to run in parallel. Join branches only where their results are needed together.',
     )
   }
-  if (referenceTools.every(tool => canvasTools.includes(tool))) {
+  if (progressTools.every(tool => canvasTools.includes(tool))) {
     guidance.push('For a whole canvas explicitly mentioned in the current task, message or new user steering, refresh results with graphit_canvas_progress. Send relevant advice via graphit_steer_node only if canSteer=true.')
+    if (canvasTools.includes(editTool)) {
+      guidance.push('When asked to edit a node on that canvas, get its nodeId from graphit_canvas_progress and call graphit_edit_node with only the requested title or instruction changes. Editing a pending node leaves it pending review.')
+    }
   }
   return guidance
 }
@@ -107,8 +124,10 @@ function parseArguments(tool: string, args: unknown) {
   if (!schema) throw new Error('Unknown Graphit tool.')
   if (!args || typeof args !== 'object' || Object.getPrototypeOf(args) !== Object.prototype ||
     !schema.required.every(key => Object.hasOwn(args, key)) ||
+    (tool === editTool.name && !Object.hasOwn(args, 'title') && !Object.hasOwn(args, 'instruction')) ||
     Object.entries(args).some(([key, value]) =>
-      !Object.hasOwn(schema.properties, key) || typeof value !== 'string' || !value.trim())) {
+      !Object.hasOwn(schema.properties, key) || typeof value !== 'string' ||
+      (key !== 'title' && key !== 'instruction' && !value.trim()))) {
     throw new Error('Invalid Graphit tool arguments.')
   }
   return args as Record<string, string>
@@ -119,6 +138,7 @@ function nodeKey(canvasId: string, nodeId: string) {
 }
 
 type Source = { canvasId: string; nodeId: string }
+type NodeText = Pick<Step, 'title' | 'instruction'>
 
 function senderName(canvases: CanvasDoc[], source?: Source) {
   if (!source) return 'Quick Chat'
@@ -135,6 +155,7 @@ export class LiveCanvases {
     private readonly getCanvases: () => CanvasDoc[],
     private readonly onSteer: (target: Source, text: string, sender: string) => void,
     private readonly propose?: (projectId: string, input: unknown) => CanvasDoc | Promise<CanvasDoc>,
+    private readonly editNode?: (canvasId: string, nodeId: string, patch: Partial<NodeText>) => NodeText | Promise<NodeText>,
   ) {}
 
   register(canvasId: string, nodeId: string, steer: Steer) {
@@ -154,18 +175,24 @@ export class LiveCanvases {
       .filter(doc => doc.projectId === projectId && selected.has(doc.id)).map(doc => doc.id))
     if (!allowed.size && !this.propose) return
 
-    return async (tool, args) => {
+    const call: CanvasCall = async (tool, args) => {
       if (tool === proposalTool.name && this.propose) {
         // The turn fixes the project. Creating a proposal grants no access to it.
         const proposal = await this.propose(projectId, args)
         return { canvasId: proposal.id, title: proposal.graph.title, status: 'pending' }
       }
-      const { canvasId, nodeId, message } = parseArguments(tool, args)
+      const { canvasId, nodeId, message, ...patch } = parseArguments(tool, args)
       const canvas = this.getCanvases().find(doc => doc.id === canvasId && doc.projectId === projectId)
       if (!allowed.has(canvasId) || !canvas) throw new Error('This canvas is unavailable for the current task.')
       const { graph, progress, activity } = canvas
       const nodes = nodeId === undefined ? graph.nodes : graph.nodes.filter(node => node.id === nodeId)
       if (nodeId !== undefined && !nodes.length) throw new Error('Unknown node on the referenced canvas.')
+
+      if (tool === editTool.name) {
+        if (!this.editNode) throw new Error('Node editing is unavailable for this task.')
+        const { title, instruction } = await this.editNode(canvasId, nodeId, patch)
+        return { canvasId, nodeId, title, instruction }
+      }
 
       const results = new Map(progress.map(event => [event.nodeId, event]))
       const isSelf = (id: string) => source?.canvasId === canvasId && source.nodeId === id
@@ -212,5 +239,8 @@ export class LiveCanvases {
         }),
       }
     }
+    // Only expose IDs. Detached mentions grant live access without a snapshot.
+    call.canvasIds = [...allowed]
+    return call
   }
 }

@@ -5,8 +5,9 @@ import { pathToFileURL } from 'node:url'
 import { createApplication, errorMessage } from './application'
 import { BrowserPreviews, previewScheme } from './browser-preview'
 import { installPreviewInspection } from './preview-inspection'
+import type { GraphitSource } from './project-rules'
 
-declare const GRAPHIT_SOURCE_ROOT: string
+declare const GRAPHIT_SOURCE_ROOT: GraphitSource
 const page = join(__dirname, 'index.html')
 const profile = app.commandLine.getSwitchValue('user-data-dir') || join(app.getPath('appData'), 'graphit-prototype')
 mkdirSync(profile, { recursive: true })

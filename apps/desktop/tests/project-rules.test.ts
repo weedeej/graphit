@@ -1,5 +1,6 @@
 // node_modules/.bin/esbuild apps/desktop/tests/project-rules.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -69,6 +70,31 @@ test('a standalone checkout works without the planning workspace or its instruct
   assert.deepEqual(await read(source), [local])
   mkdirSync(join(root, 'graphit-workspace'))
   assert.deepEqual(await read(source), [local])
+})
+
+test('a distributed app only shares planning rules with its original checkout', async t => {
+  const { root, source, other, write } = setup(t)
+  const checkout = {
+    name: 'graphit',
+    id: createHash('sha256').update(process.platform === 'win32' ? source.toLowerCase() : source).digest('hex'),
+  }
+  const copy = join(other, 'graphit')
+  for (const path of [source, copy]) {
+    mkdirSync(join(path, 'apps', 'desktop'), { recursive: true })
+    mkdirSync(join(path, '.git'))
+  }
+  const workspace = join(root, 'graphit-workspace')
+  const unrelated = join(other, 'graphit-workspace')
+  mkdirSync(workspace)
+  mkdirSync(unrelated)
+  const original = write(source, 'Original rules')
+  const planning = write(workspace, 'Shared rules')
+  const local = write(copy, 'Project rules')
+  write(unrelated, 'Unrelated workspace')
+  for (const suffix of ['', 'apps/desktop']) {
+    assert.deepEqual(await projectRules(join(source, suffix), checkout), [original, planning])
+    assert.deepEqual(await projectRules(join(copy, suffix), checkout), [local])
+  }
 })
 
 test('rules never preview hard-linked files or follow a redirected shared folder', async t => {

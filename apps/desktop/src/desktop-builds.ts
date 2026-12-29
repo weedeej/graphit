@@ -265,7 +265,13 @@ async function share(root: string, cache: string, target: string, before: Snapsh
   }
 }
 
-export function desktopBuilds(folder: string, repository: string, userData: string): BuildBackend {
+export function desktopBuilds(folder: string, checkout: string | undefined, userData: string): BuildBackend {
+  const loaded = (capability: string) => runtimeCapabilities.includes(capability)
+  if (!checkout) {
+    const unavailable = async () => { throw new BuildError('This project has no registered Graphit build recipe.') }
+    return { loaded, inspect: unavailable, build: unavailable }
+  }
+  const repository = checkout
   const root = join(repository, 'apps', 'desktop')
   const cache = join(userData, 'intermediate-builds', hash(root))
   const pending = new WeakMap<BuildTarget, Snapshot>()
@@ -286,7 +292,7 @@ export function desktopBuilds(folder: string, repository: string, userData: stri
   }
 
   return {
-    loaded: capability => runtimeCapabilities.includes(capability),
+    loaded,
     async inspect(need, signal) {
       signal.throwIfAborted()
       const target = need.kind === 'runtime' ? desktop : need.target

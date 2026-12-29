@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { copyFile, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 import { build } from 'esbuild'
@@ -66,13 +67,18 @@ async function copyAssets() {
 }
 
 async function buildNode(entries) {
+  // Match the developer's checkout without publishing its absolute path.
+  const checkout = {
+    name: basename(repository),
+    id: createHash('sha256').update(process.platform === 'win32' ? repository.toLowerCase() : repository).digest('hex'),
+  }
   // Capture exactly the registry esbuild reads, even if a producer edits it mid-build.
   let capabilities
   const { outputFiles } = await bundle({
     entryPoints: entries.map(name => 'src/' + name + '.ts'),
     platform: 'node',
     external: ['electron'],
-    define: { GRAPHIT_SOURCE_ROOT: JSON.stringify(repository) },
+    define: { GRAPHIT_SOURCE_ROOT: JSON.stringify(checkout) },
     target: 'node22',
     outExtension: { '.js': '.cjs' },
     write: false,

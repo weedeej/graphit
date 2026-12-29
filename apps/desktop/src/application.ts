@@ -31,7 +31,7 @@ import { editNodeInputs, pinChoices as chatPins, readNodeInputs, type NodeInputP
 import { pinChoices, pinResult } from './pin-sources'
 import { checkResume, RunReadinessError } from './plan'
 import { pinsFor } from './project-pins'
-import { projectRules } from './project-rules'
+import { graphitCheckout, projectRules, type GraphitSource } from './project-rules'
 import { decisionKind, PromptRegistry, sameTarget } from './prompt-registry'
 import { boundProvider, ProviderStore } from './providers'
 import { checkChatSelections } from './quick-chat'
@@ -151,7 +151,7 @@ export type ExternalApplication = Omit<UserOperations, 'openProject' | 'newCanva
 
 type ApplicationOptions = {
   userData: string
-  sourceRoot: string
+  sourceRoot: GraphitSource
   safeStorage: ConstructorParameters<typeof ProviderStore>[1]
   previews?: BrowserPreviews
   openWeb?: (href: string) => Promise<void>
@@ -571,7 +571,7 @@ export function createApplication({
       await runGraph(runGraphSnapshot, folder, emit, controller.signal, respond, {
         mode, plan, onUsage, onActivity, mentionContext, resolveProvider: providers.resolve,
         modelPreferences: { agentNode: agentNodeSettings ?? undefined },
-        buildBackend: desktopBuilds(folder, sourceRoot, userData),
+        buildBackend: desktopBuilds(folder, graphitCheckout(folder, sourceRoot), userData),
         onBuildDecisions(decisions) {
           if (!active()) return
           const first = !store.canvas(canvasId).run?.buildDecisions

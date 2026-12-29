@@ -1,65 +1,28 @@
-import { useId } from 'react'
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, type Edge, type EdgeProps } from '@xyflow/react'
 import { X } from 'lucide-react'
 import { ConnectionStatus, type WireStatus } from './connection-status'
-import './canvas-wire.css'
 
 export type Wire = Edge<{ remove: () => void; status?: WireStatus }, 'wire'>
 
-type WireState = {
-  selected: boolean; active: boolean; disconnected: boolean; blocked: boolean
-  sourceStart: boolean; completed: boolean; targetSelected: boolean; targetCompleted: boolean
-}
+type WireState = { selected: boolean; active: boolean; disconnected: boolean; blocked: boolean; completed: boolean }
 
-export function wireAppearance(state: WireState) {
-  const emphasis = state.selected ? 'var(--focus)' : state.blocked ? 'var(--amber)'
-    : state.disconnected ? 'var(--outline)' : state.targetSelected ? 'var(--focus)' : undefined
-  const source = state.sourceStart ? 'var(--accent)' : state.completed ? 'var(--green)' : 'var(--wire)'
-  const target = state.active ? 'var(--accent)' : state.targetCompleted ? 'var(--green)' : 'var(--wire)'
+export function wireAppearance({ selected, active, disconnected, blocked, completed }: WireState) {
+  const color = selected || active ? 'var(--focus)' : blocked ? 'var(--amber)'
+    : completed ? 'var(--green)' : disconnected ? 'var(--outline)' : 'var(--wire)'
   return {
-    style: {
-      color: emphasis ?? source,
-      stroke: emphasis ?? target,
-      strokeWidth: state.selected ? 3 : 2.4,
-      strokeDasharray: state.disconnected ? '5 5' : undefined,
-    },
+    style: { stroke: color, strokeWidth: selected || active ? 2.6 : 2, strokeDasharray: disconnected ? '5 5' : undefined },
   }
 }
 
-export function Connection({ selected, animated, data, style, ...props }: EdgeProps<Wire>) {
-  const gradient = useId()
-  const { sourceX, sourceY, targetX, targetY } = props
-  const [path, x, y] = getBezierPath(props)
-  const offsetPath = 'path("' + path + '")'
-  const blend = style?.color !== style?.stroke
-  const stroke = blend ? 'url(#' + gradient + ')' : style?.stroke
-  // Flank a running branch with two fine curves sharing the exact same ports.
-  const spread = Math.min(9, (targetX - sourceX) / 2)
+export function Connection({ selected, data, style, ...props }: EdgeProps<Wire>) {
+  const targetX = props.targetX - 5
+  const [path, x, y] = getBezierPath({ ...props, targetX })
   return (
     <>
-      {blend && (
-        <defs>
-          <linearGradient id={gradient} gradientUnits="userSpaceOnUse" x1={sourceX} y1={sourceY} x2={targetX} y2={targetY}>
-            <stop stopColor={style?.color} />
-            <stop offset="1" stopColor={style?.stroke} />
-          </linearGradient>
-        </defs>
-      )}
-      {animated && spread > 0 && sourceY !== targetY && (
-        <g fill="none" stroke={stroke} strokeWidth={1.3} opacity={0.8} pointerEvents="none">
-          {[x - spread, x + spread].map((control, i) => (
-            <path key={i} d={`M${sourceX},${sourceY} C${control},${sourceY} ${control},${targetY} ${targetX},${targetY}`} />
-          ))}
-        </g>
-      )}
-      <BaseEdge id={props.id} path={path} style={{ ...style, stroke }} />
-      <polyline className="wire-arrow" style={{ offsetPath }} points="-4,-5 2.5,0 -4,5" stroke={style?.stroke} />
-      {animated && !selected && !data?.status && (
-        <g className="wire-progress" style={{ offsetPath }} pointerEvents="none">
-          <circle r={13} fill="var(--halo)" />
-          <circle r={5.8} fill="var(--accent)" stroke="var(--panel)" strokeWidth={1.7} />
-        </g>
-      )}
+      <BaseEdge id={props.id} path={path} style={style} />
+      {/* Every input faces left. A real arrow gives even horizontal edges visible bounds. */}
+      <polygon className="wire-arrow" transform={`translate(${targetX} ${props.targetY})`} points="-5,-4 0,0 -5,4"
+        fill={style?.stroke} stroke={style?.stroke} strokeLinejoin="round" />
       {data?.status && <ConnectionStatus x={x} y={y} status={data.status} />}
       {selected && (
         <EdgeLabelRenderer>

@@ -115,6 +115,60 @@ test('a grouped drag saves absolute positions and minimap zoom persists when the
   assert.ok(await instructions.isVisible())
 })
 
+test('incoming connections share one filled arrow and animate only while their dependent runs', async t => {
+  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ reducedMotion: 'no-preference' })
+  // Align Plan and Draft while the two branches still converge on Publish.
+  const nodes = graph.nodes.map(node => node.id === 'plan' ? { ...node, y: 0 } : node)
+  await installCanvas(page, { ...graph, nodes }, [[
+    { nodeId: 'plan', status: 'completed' }, { nodeId: 'draft', status: 'completed' },
+    { nodeId: 'review', status: 'completed' }, { nodeId: 'publish', status: 'running' }, 'pause',
+    { nodeId: 'publish', status: 'completed' },
+  ]])
+  await page.route('https://graphit.test/', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }))
+  await page.goto('https://graphit.test/')
+  await page.addStyleTag({ content: outputFiles.find(file => file.path.endsWith('.css')).text })
+  await page.addScriptTag({ content: outputFiles.find(file => file.path.endsWith('.js')).text })
+  await page.getByLabel('Edge from plan to draft').click()
+  await page.getByRole('button', { name: 'Remove connection' }).waitFor()
+  const wires = page.getByLabel(/^Edge from (draft|review) to publish$/).locator('.react-flow__edge-path')
+  const check = (color, running) => t.waitFor(async () => {
+    const states = await wires.evaluateAll((paths, color) => paths.map(path => {
+      const style = getComputedStyle(path)
+      const arrow = path.parentNode.querySelector('.wire-arrow')
+      const probe = document.createElementNS(path.namespaceURI, 'path')
+      probe.style.stroke = 'var(' + color + ')'
+      path.parentNode.append(probe)
+      const expected = getComputedStyle(probe).stroke
+      probe.remove()
+      const end = path.getPointAtLength(path.getTotalLength()).matrixTransform(path.getScreenCTM())
+      const [tip, upper, lower] = [...arrow.points].map(point => point.matrixTransform(arrow.getScreenCTM()))
+        .sort((a, b) => b.x - a.x || a.y - b.y)
+      return {
+        x: tip.x, y: tip.y,
+        right: tip.x > upper.x && upper.y < tip.y && lower.y > tip.y && tip.x === end.x && tip.y === end.y,
+        line: style.stroke === expected,
+        arrow: getComputedStyle(arrow).fill === expected,
+        dashed: style.strokeDasharray !== 'none',
+        moving: path.getAnimations().some(animation => animation.effect.getComputedTiming().iterations === Infinity),
+      }
+    }), color)
+    assert.equal(states.length, 2)
+    const { x, y } = states[0]
+    for (const state of states) {
+      assert.deepEqual(state, { x, y, right: true, line: true, arrow: true, dashed: running, moving: running })
+    }
+  })
+  const run = page.getByRole('button', { name: 'Run', exact: true })
+  await check('--wire', false)
+  await run.click()
+  await check('--focus', true)
+  await page.evaluate(() => window.finishRun())
+  await run.waitFor()
+  await check('--green', false)
+})
+
 test('a collapsed connection keeps its indicator, deletion guard and dependency trace', async t => {
   const { page, button, inspector, review } = await groupedCanvas(t)
   const failure = page.getByRole('img', { name: 'Build failed for Review' })

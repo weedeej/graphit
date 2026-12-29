@@ -1,6 +1,19 @@
+import { createHash } from 'node:crypto'
 import { lstat } from 'node:fs/promises'
-import { dirname, join, relative } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { openResultSource } from './result-source'
+
+// The application can supply a local root directly. Distributed builds carry
+// only its basename and fingerprint, including workers that run from memory.
+export type GraphitSource = string | { name: string; id: string }
+
+export function graphitCheckout(folder: string, source: GraphitSource) {
+  if (typeof source === 'string') return source
+  const candidates = [resolve(folder), resolve(folder, '../..')]
+  if (!relative(resolve(folder, '..', 'graphit-workspace'), folder)) candidates.push(resolve(folder, '..', source.name))
+  return candidates.find(path =>
+    createHash('sha256').update(process.platform === 'win32' ? path.toLowerCase() : path).digest('hex') === source.id)
+}
 
 async function entry(path: string) {
   try {
@@ -49,7 +62,7 @@ export async function sharedGraphitRule(folder: string, sourceRoot: string) {
   return rule
 }
 
-export async function projectRules(folder: string, sourceRoot: string) {
+export async function projectRules(folder: string, source: GraphitSource) {
   if (/^[\\/]{2}/.test(folder)) throw new Error('Could not read project rules from a network share.')
   const rules = []
   for (const directory of await ruleFolders(folder)) {
@@ -60,7 +73,8 @@ export async function projectRules(folder: string, sourceRoot: string) {
       break
     }
   }
-  const shared = await sharedGraphitRule(folder, sourceRoot)
+  const sourceRoot = graphitCheckout(folder, source)
+  const shared = sourceRoot && await sharedGraphitRule(folder, sourceRoot)
   if (shared) rules.push(shared)
   return rules
 }

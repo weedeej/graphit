@@ -1,5 +1,6 @@
 // ../../node_modules/.bin/esbuild tests/desktop-builds.test.ts --bundle --platform=node | node
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, symlink, watch, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -7,6 +8,7 @@ import { basename, dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import type { BuildBackend } from '../src/build-needs'
 import { desktopBuilds } from '../src/desktop-builds'
+import { graphitCheckout } from '../src/project-rules'
 
 const signal = new AbortController().signal
 const artifact = (target: string) => ({ kind: 'artifact' as const, target, producerIds: ['producer'], reason: 'Inspect it.' })
@@ -110,6 +112,25 @@ test('only exact local recipes are allowed, and missing capabilities cannot trig
   const { target } = await backend.inspect(artifact('Graphit'), signal)
   await assert.rejects(foreign.inspect(artifact('Graphit'), signal), /recipe/)
   await assert.rejects(foreign.build(target, signal), /recipe/)
+  assert.equal(existsSync(profile), false)
+})
+
+test('a release keeps local build support without granting recipes to a different checkout', async t => {
+  const { repository, root, profile } = await fixture(t)
+  const source = {
+    name: basename(repository),
+    id: createHash('sha256').update(process.platform === 'win32' ? repository.toLowerCase() : repository).digest('hex'),
+  }
+  const backend = (folder: string) => desktopBuilds(folder, graphitCheckout(folder, source), profile)
+  const need = artifact('Graphit')
+  const { target } = await backend(repository).inspect(need, signal)
+  for (const folder of [root, join(repository, '..', 'graphit-workspace')]) {
+    assert.deepEqual((await backend(folder).inspect(need, signal)).target, target)
+  }
+  const copy = backend(join(profile, basename(repository)))
+  assert.ok(copy.loaded('graphit_canvas_progress'))
+  await assert.rejects(copy.inspect(need, signal), /recipe/)
+  await assert.rejects(copy.build(target, signal), /recipe/)
   assert.equal(existsSync(profile), false)
 })
 

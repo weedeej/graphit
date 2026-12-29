@@ -195,7 +195,8 @@ button.run svg { width: 15px; }
 .react-flow__attribution a { color: var(--soft); }
 .canvas .react-flow__node:focus-visible { outline: 2px solid var(--focus); outline-offset: 5px; border-radius: var(--xy-node-border-radius); }
 .react-flow__edge-path { stroke-linecap: round; transition: stroke 160ms; }
-.react-flow__edge.selectable:hover path.react-flow__edge-path { stroke: var(--focus) !important; }
+.react-flow__edge.selectable:is(:hover, :focus-visible) path.react-flow__edge-path { stroke: var(--focus) !important; }
+.react-flow__edge.selectable:is(:hover, :focus-visible) .wire-arrow { fill: var(--focus); stroke: var(--focus); }
 .react-flow__edge.selectable { cursor: pointer; }
 
 .task {

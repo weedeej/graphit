@@ -11,13 +11,13 @@ import type { AgentNames } from './codex-subagents'
 import { canvasInstructions, canvasTools, type CanvasCall, type Steer } from './live-canvases'
 import { PatchScope } from './patch-scope'
 import type { ProjectPin } from './project-pins'
-import { sharedGraphitRule } from './project-rules'
+import { graphitCheckout, sharedGraphitRule, type GraphitSource } from './project-rules'
 import type { ResolveProvider } from './providers'
 import { additionKey, cyberAccessPrograms, isManagedProvider, type Activity, type Addition, type ChatProgress,
   type CodexStatus, type ModelCatalog, type ModelOption, type ModelSettings, type TokenCounts, type UsageSnapshot } from './shared'
 import { trackUsage } from './usage-tracker'
 
-declare const GRAPHIT_SOURCE_ROOT: string
+declare const GRAPHIT_SOURCE_ROOT: GraphitSource
 
 // Resolve the native binary directly. Never put node instructions in a shell command.
 function executable() {
@@ -845,11 +845,12 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
             throw new Error('Codex could not use the selected provider.')
           }
           if (relative(cwd, session.cwd)) throw new Error('Codex could not use the selected folder at ' + cwd)
-          if (typeof GRAPHIT_SOURCE_ROOT !== 'undefined') {
-            const shared = await sharedGraphitRule(cwd, GRAPHIT_SOURCE_ROOT)
+          const sourceRoot = typeof GRAPHIT_SOURCE_ROOT !== 'undefined' && graphitCheckout(cwd, GRAPHIT_SOURCE_ROOT)
+          if (sourceRoot) {
+            const shared = await sharedGraphitRule(cwd, sourceRoot)
             if (closed) return
             if (shared) {
-              const local = join(GRAPHIT_SOURCE_ROOT, 'AGENTS.md')
+              const local = join(sourceRoot, 'AGENTS.md')
               if (!session.instructionSources?.some(path => !relative(local, path))) {
                 throw new Error('Codex could not load workspace instructions from ' + local)
               }

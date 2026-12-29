@@ -309,11 +309,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
       ...edge, id: edge.source + ':' + edge.target, type: 'wire',
       className: trace?.edgeClass(edge),
       selected, selectable, focusable: selectable, animated: active, data: { remove, status: statuses.get(edge) },
-      ...wireAppearance({
-        selected, active, disconnected, blocked: !!trace?.isBlocker(edge),
-        sourceStart: edge.source === startId, completed: from === 'completed',
-        targetSelected: edge.target === selectedId, targetCompleted: to === 'completed',
-      }),
+      ...wireAppearance({ selected, active, disconnected, blocked: !!trace?.isBlocker(edge), completed: from === 'completed' }),
     }
   })
   const groups = useCanvasGroups(nodes, edges, groupState, onGroupsChange,

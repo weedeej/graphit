@@ -247,7 +247,8 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
         <Close onClick={close} />
       </div>
       {node.additionOf ? instructions : (
-        <div className="node-fields" role="group" aria-label="Title and instructions" ref={guideInstructions?.ref}
+        <div className="node-fields" ref={guideInstructions?.ref}
+          role={guideInstructions && 'group'} aria-label={guideInstructions && 'Title and instructions'}
           onBlur={event => {
             if (!guideInstructions || !node.title.trim() || !node.instruction.trim()) return
             const next = event.relatedTarget

@@ -1,3 +1,5 @@
+<img src="apps/desktop/assets/icon.svg" width="64" height="64" alt="">
+
 # Graphit
 
 On Windows, open the packaged Graphit folder in File Explorer and double-click `Graphit.exe`. Keep the other files and folders alongside it. To build Graphit locally, see [Run from source](#run-from-source).

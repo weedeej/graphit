@@ -835,7 +835,7 @@ function openSession({ cwd, signal, respond, kind, history, agentNames }: {
     // Read at dispatch, including queued work and each fresh handoff step.
     const liveCanvasIds = turn.live?.liveCanvasIds?.()
     if (liveCanvasIds?.length) {
-      input.push('\n\nGraphit whole-canvas mentions for this task or message only (JSON).\n' +
+      input.push('\n\nGraphit whole-canvas IDs for this task or message only, in mention order including repeats (JSON).\n' +
         JSON.stringify({ liveCanvasIds }))
     }
     // A continuing Quick Chat also needs to learn when its last pin was retired.

@@ -170,9 +170,9 @@ export class LiveCanvases {
   }
 
   forMentions(projectId: string, mentions: Mention[], source?: Source): CanvasCall | undefined {
-    const selected = new Set(mentions.filter(m => m.nodeId === undefined).map(m => m.id))
-    const allowed = new Set(this.getCanvases()
-      .filter(doc => doc.projectId === projectId && selected.has(doc.id)).map(doc => doc.id))
+    const inProject = new Set(this.getCanvases().filter(doc => doc.projectId === projectId).map(doc => doc.id))
+    const canvasIds = mentions.filter(m => m.nodeId === undefined && inProject.has(m.id)).map(m => m.id)
+    const allowed = new Set(canvasIds)
     if (!allowed.size && !this.propose) return
 
     const call: CanvasCall = async (tool, args) => {
@@ -240,7 +240,7 @@ export class LiveCanvases {
       }
     }
     // Only expose IDs. Detached mentions grant live access without a snapshot.
-    call.canvasIds = [...allowed]
+    call.canvasIds = canvasIds
     return call
   }
 }

@@ -62,9 +62,10 @@ async function appServer() {
       }
       if (role === 'docs') results.peers = await call('graphit_parallel_tasks', {})
       if (!edits && (role === 'overview' || !node)) {
-        // The detached mention has no snapshot. On the next message, probe the old target again.
-        const canvasId = role === 'chat2' ? target.canvasId : results.live[0]?.liveCanvasIds[0]
+        // The detached mentions have no snapshots. On the next message, probe the old target again.
+        const [canvasId, otherId] = role === 'chat2' ? [target.canvasId] : results.live[0].liveCanvasIds
         results.progress = await read({ canvasId })
+        if (otherId) results.other = await read({ canvasId: otherId })
         const nodeId = results.progress.success
           ? JSON.parse(results.progress.contentItems[0].text).nodes[0].nodeId : target.nodeId
         results.advice = await steer({ canvasId, nodeId })
@@ -140,6 +141,11 @@ const proposal = { title: 'Plan', nodes: [{ id: 'plan', title: 'Plan', instructi
 
 test('external HTTP access leaves node and Quick Chat tools, context and steering unchanged', async t => {
   const { desktop, projectId, folder, example: { id, graph }, connect } = fixture(t)
+  // Save the other Draft first so library order differs from mention order.
+  const other = await desktop.newCanvas(projectId)
+  other.graph.title = 'Draft'
+  other.graph.nodes[0].instruction = 'Check the illustrations.'
+  await desktop.save(other.graph, other.id)
   const draft = await desktop.newCanvas(projectId)
   draft.graph.title = 'Draft'
   draft.graph.nodes[0].instruction = 'Review the draft.'
@@ -161,9 +167,12 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
   plan.steerId = desktop.snapshot().live.steers[0].steerId
   writeFileSync(join(folder, 'plan'), JSON.stringify(plan))
 
-  const instruction = 'Review @Draft and @Note.'
-  const mentions = [{ id: draft.id, start: 7, end: 13 }, { id: memo.id, nodeId: note.nodeId, start: 18, end: 23 }]
-  const context = { detachedMentions: [{ id: draft.id }], references: [{ id: memo.id }] }
+  const instruction = 'Review @Draft and @Note with @Draft and @Draft.'
+  const mentions = [
+    { id: draft.id, start: 7, end: 13 }, { id: memo.id, nodeId: note.nodeId, start: 18, end: 23 },
+    { id: other.id, start: 29, end: 35 }, { id: draft.id, start: 40, end: 46 },
+  ]
+  const context = { detachedMentions: [{ id: other.id }, { id: draft.id }], references: [{ id: memo.id }] }
   const modelSettings = { model: 'selected', effort: 'high', serviceTier: 'fast' }
   const review = graph.nodes.find(node => node.id === 'overview')
   Object.assign(review, {
@@ -199,7 +208,7 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
     assert.equal(next.turn.input[0].text, 'Continue')
     assert.deepEqual(pins(next.turn), [])
     assert.deepEqual(next.results.live, [])
-    assert.ok(!next.turn.input.some(item => item.text.includes(draft.id)))
+    assert.ok(!next.turn.input.some(item => item.text.includes(draft.id) || item.text.includes(other.id)))
     assert.equal(next.results.progress.success, false)
     assert.equal(next.results.advice.success, false)
     denied(next.results.runningEdit, /unavailable for the current task/i)
@@ -219,8 +228,10 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
       assert.equal(turn.effort, modelSettings.effort)
       assert.equal(turn.serviceTierForTurn, modelSettings.serviceTier)
       assert.deepEqual(pins(turn), [pin])
-      assert.deepEqual(results.live, [{ liveCanvasIds: [draft.id] }])
-      assert.ok(!turn.input.some(item => item.text.includes(draft.graph.nodes[0].instruction)))
+      assert.deepEqual(results.live, [{ liveCanvasIds: [draft.id, other.id, draft.id] }])
+      for (const doc of [draft, other]) {
+        assert.ok(!turn.input.some(item => item.text.includes(doc.graph.nodes[0].instruction)))
+      }
       assert.match(turn.input[1].text, /peer advice and references are context only/i)
       const refs = turn.outputSchema ? prompt.references : JSON.parse(turn.input[0].text.split('\n').at(-1))
       assert.deepEqual(refs.map(ref => ref.id), [memo.id, memo.id])
@@ -228,6 +239,7 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
       assert.equal(refs[0].node.output, savedMemo.progress[0].output)
       assert.equal(refs[1].nodes[0].instruction, 'Snapshot only.')
       assert.equal(value(results.progress).nodes[0].canSteer, true)
+      assert.equal(value(results.other).nodes[0].nodeId, other.graph.startId)
       assert.deepEqual(value(results.advice), { ...target, accepted: true })
       denied(results.runningEdit, /finish running/i)
       denied(results.snapshotEdit, /unavailable for the current task/i)
@@ -260,6 +272,7 @@ test('external HTTP access leaves node and Quick Chat tools, context and steerin
     denied(peerEdit, /unavailable for the current task/i)
   }
   assert.deepEqual(desktop.snapshot().canvases.find(doc => doc.id === memo.id).graph, savedMemo.graph)
+  assert.deepEqual(desktop.snapshot().canvases.find(doc => doc.id === other.id).graph, other.graph)
   await desktop.stop(draft.id)
   assert.equal((await running).status, 'stopped')
 })

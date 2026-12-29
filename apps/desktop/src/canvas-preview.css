@@ -1,0 +1,92 @@
+.canvas-preview {
+  --preview-glass: rgb(248 250 255 / 63%);
+  --preview-tint: rgb(127 110 244 / 15%);
+  --preview-mint: rgb(96 204 185 / 13%);
+  --preview-shine: #ffffffee;
+  --preview-rim: #7469a83b;
+  --preview-shadow: 0 18px 44px -9px #23255140, 0 3px 11px #19193614;
+  position: absolute;
+  inset: 0 auto auto 0;
+  z-index: 20;
+  pointer-events: none;
+  width: min(304px, 100% - 18px);
+  padding: 14px 15px;
+  border: 1px solid var(--preview-rim);
+  border-radius: 17px;
+  color: var(--ink);
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.46;
+  background:
+    radial-gradient(ellipse 90% 90% at 0 0, var(--preview-tint), transparent 90%),
+    radial-gradient(ellipse 90% 100% at 100% 100%, var(--preview-mint), transparent 85%),
+    linear-gradient(140deg, #ffffff13, transparent 48%), var(--preview-glass);
+  backdrop-filter: blur(12px) saturate(170%);
+  box-shadow: inset 0 1px 0 var(--preview-shine), inset 0 0 0 .5px var(--preview-rim), var(--preview-shadow);
+}
+@media (prefers-color-scheme: dark) {
+  .canvas-preview {
+    --preview-glass: rgb(35 37 65 / 63%);
+    --preview-tint: rgb(167 142 255 / 21%);
+    --preview-mint: rgb(86 212 197 / 11%);
+    --preview-shine: #ffffff38;
+    --preview-rim: #cfcaff43;
+    --preview-shadow: 0 18px 48px -8px #06061978, 0 3px 9px #0a0a2638;
+  }
+}
+@supports not (backdrop-filter: blur(12px)) {
+  .canvas-preview { background: var(--panel); }
+}
+.canvas-preview-summary, .canvas-preview-flag {
+  display: flex;
+  align-items: center;
+  line-height: 18px;
+}
+.canvas-preview-summary { gap: 8px; margin-bottom: 9px; }
+.canvas-preview-flag { gap: 5px; font-size: 12px; font-weight: 575; }
+.canvas-preview-excerpt {
+  min-height: 0;
+  max-height: 182px;
+  padding-right: 2px;
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--soft) 60%, var(--outline)) transparent;
+}
+.canvas-preview-excerpt:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+
+.completed-output {
+  --activity-clock-stroke: 1.85;
+  width: min(279px, 100% - 34px);
+  line-height: 1.52;
+}
+.completed-output:not(.tracking) { pointer-events: auto; }
+.completed-output .canvas-preview-summary { gap: 6px; cursor: default; }
+.completed-output .canvas-preview-flag { gap: 7px; font-size: 13px; font-weight: 650; color: var(--green); }
+.completed-output .status { width: 16px; height: 16px; }
+.completed-output .status svg { width: 70%; height: 70%; stroke-width: 3.25; }
+.completed-output .canvas-preview-excerpt {
+  max-height: 174px;
+  user-select: text;
+  cursor: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.completed-output ::selection { color: var(--panel); background: var(--focus); }
+
+@container (max-width: 660px) {
+  .completed-output { width: min(265px, 67%); padding: 12px; }
+  .completed-output .canvas-preview-excerpt { max-height: 120px; }
+}
+@container (max-width: 325px) {
+  .completed-output { font-size: 12px; }
+}
+@container (max-width: 318px) {
+  .completed-output .canvas-preview-flag { font-size: 12px; gap: 4px; }
+  .completed-output .activity-duration { font-size: 11px; gap: 3px; }
+}
+@container (max-width: 289px) {
+  .completed-output { width: 80%; }
+  .completed-output .activity-duration svg { display: none; }
+}

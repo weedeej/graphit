@@ -11,6 +11,7 @@ import type { BuildDecision } from './build-needs'
 import { CanvasGroup, GroupSelectionButton, type CanvasGroupNode } from './canvas-group-node'
 import { useCanvasGroups } from './canvas-groups'
 import { CanvasMiniMap, fittedMap, mapPosition, miniMapSize, type MapPlacement } from './canvas-minimap'
+import { CanvasPreview } from './canvas-preview'
 import './canvas-controls.css'
 import { Connection, wireAppearance, type Wire } from './canvas-wire'
 import { selectCardDetail } from './card-detail'
@@ -564,6 +565,7 @@ export function Canvas({ projectId, graph, groups: groupState, onGroupsChange, b
         <Background gap={20} size={1.15} color="var(--dot)" />
         <CanvasMiniMap onAdjust={adjust} placement={fullDetail && sideMap || mapPlacement} />
       </ReactFlow>
+      <CanvasPreview events={events} frame={frame} />
       <ZoomControls onAdjust={adjust} onActualSize={revealSelected} onFit={() => setFitCount(n => n + 1)} />
       <div className="toolbar">
         <button title="Undo (Ctrl+Z)" aria-label="Undo" onClick={undo} disabled={!undo}><Undo2 /></button>

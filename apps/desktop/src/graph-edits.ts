@@ -70,13 +70,15 @@ function replaceText(draft: Draft, text: string) {
 }
 
 export function updateNodeText(node: Step, edit: Partial<Pick<Step, 'title' | 'instruction' | 'mentions'>>) {
-  if (node.pending) throw new Error('Review this pending node before editing it.')
   const updated = { ...node }
   const mentions = { ...node.mentions }
   for (const field of ['title', 'instruction'] as const) {
     const text = edit[field] ?? node[field]
     const ranges = edit.mentions?.[field]
-    if (text === node[field] && ranges === undefined) continue
+    if (text === node[field]) {
+      if (ranges === undefined) continue
+      if (node.pending) throw new Error('Change the ' + field + ' text to edit its mentions on a pending node.')
+    }
     if (!validRanges(text, ranges)) throw new Error('Invalid ' + field + ' mention ranges.')
     updated[field] = text
     const next = ranges ?? replaceText({ text: node[field], mentions: mentions[field] ?? [] }, text)
@@ -86,7 +88,7 @@ export function updateNodeText(node: Step, edit: Partial<Pick<Step, 'title' | 'i
   if (mentions.title || mentions.instruction) updated.mentions = mentions
   else delete updated.mentions
   // A single edit may move a detached target between fields.
-  if (node.context?.detachedMentions) {
+  if (!node.pending && node.context?.detachedMentions) {
     updated.context = contextForMentions(node.context, [...(mentions.title ?? []), ...(mentions.instruction ?? [])])
     if (!updated.context) delete updated.context
   }

@@ -40,13 +40,9 @@ export function reviewedHistory(doc: GraphHistory, canvas: CanvasBase): GraphHis
   function keepDecision(graph: Graph): Graph {
     const nodes = graph.nodes.map(node => {
       const current = reviewed.get(node.id)
-      if (!current) return node
-      if (node.pending) return current
-      if (node.rejected && !current.rejected) {
-        const { rejected, ...accepted } = node
-        return accepted
-      }
-      return node
+      if (!current || (!node.pending && node.rejected === current.rejected)) return node
+      const { pending, rejected, ...task } = node
+      return current.rejected ? { ...task, rejected: current.rejected } : task
     })
     return { ...graph, nodes }
   }

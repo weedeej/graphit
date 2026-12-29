@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { editGraph } from '../src/graph-edits'
 import { checkGraph } from '../src/graph-store'
+import { editNodeInputs, type NodeInputPatch } from '../src/node-inputs'
 import { runOrder } from '../src/plan'
 import type { Graph } from '../src/shared'
 import { example } from './example.mjs'
@@ -49,6 +50,49 @@ test('text replacements retain unchanged mention targets and clear obsolete deta
   checkGraph(replaced)
   assert.equal(replaced.nodes[0].mentions, undefined)
   assert.deepEqual(replaced.nodes[0].context, { excludedPins: ['old'] })
+})
+
+test('pending text edits preserve review state, validate mentions and leave other inputs locked', () => {
+  const graph = structuredClone(example)
+  const [node, other] = graph.nodes
+  node.pending = true
+  node.agentCreated = true
+  const project = { id: 'project', folder: '.' }
+  const doc = { id: 'canvas', projectId: project.id, graph, progress: [], activity: [] }
+  const set = (patch: NodeInputPatch) => editNodeInputs(doc, node.id, patch, project, [doc])
+  const mention = { id: doc.id, nodeId: other.id, start: 0, end: 5 }
+  const patch = { title: 'Check files', instruction: '@Docs', mentions: { instruction: [mention] } }
+  const edited = set(patch)
+  checkGraph(edited)
+  assert.deepEqual(edited.nodes[0], { ...node, ...patch })
+  const revised = editGraph(edited, [], { kind: 'edit', nodeId: node.id, instruction: 'See @Docs' }).graph
+  checkGraph(revised)
+  assert.deepEqual(revised.nodes[0], {
+    ...node, title: patch.title, instruction: 'See @Docs', mentions: { instruction: [{ ...mention, start: 4, end: 9 }] },
+  })
+  assert.throws(() => set({ title: '@Docs', mentions: { title: [{ ...mention, end: 4 }] } }), /mention ranges/)
+  assert.throws(() => set({ title: '@Docs', mentions: { title: [{ ...mention, nodeId: node.id }] } }), /another node/)
+  assert.throws(() => set({ title: 'Change', needs: [] }), /pending/)
+  assert.throws(() => set({ instruction: 'Change', context: null }), /pending/)
+  assert.throws(() => editGraph(revised, [], { kind: 'remove', nodeIds: [node.id] }), /pending/)
+  doc.graph = edited
+  assert.throws(() => set({ title: 'Change', mentions: { instruction: [] } }), /pending/)
+  assert.throws(() => set({ instruction: '@Docs', mentions: { instruction: [] } }), /pending/)
+})
+
+test('clearing pending text drops its mentions without changing saved context', () => {
+  const graph = structuredClone(example)
+  const node = graph.nodes[0]
+  const target = { id: 'notes' }
+  node.pending = true
+  node.title = '@Notes'
+  node.mentions = { title: [{ ...target, start: 0, end: 6 }] }
+  node.context = { detachedMentions: [target] }
+  const cleared = editGraph(graph, [], { kind: 'edit', nodeId: node.id, title: '' }).graph
+  checkGraph(cleared)
+  assert.equal(cleared.nodes[0].title, '')
+  assert.equal(cleared.nodes[0].mentions, undefined)
+  assert.deepEqual(cleared.nodes[0].context, node.context)
 })
 
 test('removing a task removes its read-only additions and protects required producers', () => {

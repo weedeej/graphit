@@ -998,6 +998,33 @@ test('canvas proposal rejects malformed, disconnected or unauthorized input with
   assert.deepEqual(open().data, original)
 })
 
+test('canvas proposal edits allow mention changes only with the matching pending text', t => {
+  const { open } = setup(t)
+  const store = open()
+  const { id, graph } = store.proposeCanvas(store.data.projects[0].id, proposal)
+  const [, list, code] = graph.nodes
+  const save = (node: typeof code) => store.edit(id, { ...graph, nodes: graph.nodes.with(2, node) })
+  const mentions = {
+    title: [{ id, nodeId: list.id, start: 5, end: 16 }],
+    instruction: [{ id, nodeId: list.id, start: 7, end: 18 }],
+  }
+  const task = { ...code, title: 'Read @List files', instruction: 'Review @List files.', mentions }
+  const { pending, ...accepted } = task
+  for (const invalid of [
+    accepted, { ...accepted, rejected: true as const }, { ...task, x: task.x + 1 },
+    { ...task, modelSettings: {} }, { ...task, context: { references: [{ id }] } },
+    { ...task, needs: [{ kind: 'source' as const, producerIds: [list.id], reason: 'Read the listing.' }] },
+  ]) assert.throws(() => save(invalid), /pending/i)
+  assert.throws(() => save({ ...task, title: 'Read' }), /Invalid/)
+  save(task)
+  assert.throws(() => save({ ...task, mentions: { title: mentions.title } }), /pending/i)
+  assert.throws(() => save({ ...task, title: 'Read code', mentions: {} }), /pending/i)
+  assert.throws(() => save({ ...task, instruction: 'Read all files.', mentions: {} }), /pending/i)
+  const restored = open()
+  assert.deepEqual(restored.canvas(id).graph.nodes[2], task)
+  assert.deepEqual(restored.reviewCanvas(id, 'accept', code.id).graph.nodes[2], accepted)
+})
+
 test('canvas proposal keeps individual decisions and explicit model choices through review and reconsideration', t => {
   const { open } = setup(t)
   const store = open()
@@ -1020,13 +1047,12 @@ test('canvas proposal keeps individual decisions and explicit model choices thro
   edited.nodes[0].modelSettings = {}
   edited.nodes[1].instruction = 'List files by extension.'
   edited.nodes[1].modelSettings = { model: 'chosen' }
+  edited.nodes[2].instruction = 'Review the source by extension.'
   store.edit(id, edited)
   assert.throws(() => store.edit(id, { ...edited, edges: [] }))
   assert.throws(() => store.edit(id, { ...edited, nodes: edited.nodes.slice(0, -1) }))
-  const replaced = structuredClone(edited)
-  replaced.nodes[2].instruction = 'Changed without review.'
-  assert.throws(() => store.edit(id, replaced))
   const restored = open()
+  assert.deepEqual(restored.canvas(id).graph, edited)
   assert.throws(() => restored.begin(id, 'run'), /pending/i)
   const approved = restored.reviewCanvas(id, 'accept')
   assert.deepEqual(approved.graph.edges, graph.edges)
@@ -1035,6 +1061,7 @@ test('canvas proposal keeps individual decisions and explicit model choices thro
   assert.ok(approved.graph.nodes.every(node => !node.pending))
   assert.equal(approved.graph.nodes[0].title, 'Review docs')
   assert.equal(approved.graph.nodes[1].instruction, 'List files by extension.')
+  assert.equal(approved.graph.nodes[2].instruction, 'Review the source by extension.')
   assert.deepEqual(nodeChoices(restored, id), [{}, { model: 'chosen' }, agent])
   assert.deepEqual(approved.graph.nodes.filter(n => n.rejected).map(n => n.id), [docs.id])
   assert.throws(() => restored.edit(id, { ...graph, nodes: graph.nodes.map(({ pending, ...node }) => node) }))

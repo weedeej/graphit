@@ -255,7 +255,7 @@ For direct authoring, call `graphit_create_canvas` and edit the blank Start Node
 | --- | --- | --- |
 | `graphit_get_node` | `nodeId` | Returns `projectId`, `canvasId` and the saved `node`, including review flags. |
 | `graphit_add_node` | `x`, `y`, optional `title`, `instruction`, `port` | Returns the new `nodeId`. For a connected node, supply `port` as `{ id, outgoing }`. Use `true` to connect from the existing node and `false` to connect to it. |
-| `graphit_edit_node` | `nodeId`, `title` or `instruction` or both | Replaces the supplied fields. Use an empty string to clear a field. |
+| `graphit_edit_node` | `nodeId`, `title` or `instruction` or both | Replaces the supplied fields without changing the node's [review state](#propose-and-review-a-canvas). Use an empty string to clear a field. |
 | `graphit_move_nodes` | `positions` | Moves each `{ nodeId, x, y }` in the array to absolute canvas coordinates. |
 | `graphit_clean_graph` | None | Arranges multiple cards using the desktop layout. Connections and results stay intact. |
 | `graphit_undo_graph` | None | Undoes the most recent graph edit available to this key on this canvas. |
@@ -278,7 +278,9 @@ Undo and Redo restore graph data only. Removing an addition card leaves the comp
 
 Call `graphit_get_node_inputs` with `projectId`, `canvasId` and `nodeId`. Call `graphit_set_node_inputs` with the same IDs and the fields to change. Both return the IDs, `connectionId`, saved `title`, `instruction`, `mentions`, `context` and `needs`, plus the available `outputs`, `producerIds`, `pins` and `resultEvidence`.
 
-Send only the fields you want to change. Each supplied array replaces that selection. Send `[]` to clear it. Text edits can shift or remove mention ranges. Send `context: null` to restore the default context while keeping mentions and needs.
+Send only the fields you want to change. Each supplied array replaces that selection. Send `[]` to clear it. Send `context: null` to restore the default context while keeping mentions and needs.
+
+By default, both `graphit_edit_node` and `graphit_set_node_inputs` shift intact mention ranges and drop those touched by the edit. To supply ranges yourself, use `graphit_set_node_inputs`. A pending node accepts `mentions.title` or `mentions.instruction` only if the same call changes the corresponding `title` or `instruction` text.
 
 | Field to change | How to choose |
 | --- | --- |
@@ -293,7 +295,7 @@ Send only the fields you want to change. Each supplied array replaces that selec
 
 `outputs` follows the current run path. `producerIds` lists all directly connected parent tasks, including those outside that path. Update or remove a need before disconnecting its producer.
 
-Graphit validates the change as a single graph edit and reads back the saved selections. Pending nodes and running canvases stay locked.
+Graphit validates the change as a single graph edit and reads back the saved selections. If you include `context` or `needs` on a pending node, Graphit rejects the entire edit, including any text changes. The node's model settings also stay locked. Running canvases stay locked.
 
 ## Propose and review a canvas
 
@@ -301,9 +303,11 @@ To submit work for review, call `graphit_propose_canvas` with `projectId`, `titl
 
 Optional node `needs` entries contain `kind`, `producerIds` naming direct parents and `reason`. For `artifact` or `runtime`, also supply `target`. For `source`, omit it.
 
-The returned `canvas` contains newly assigned IDs. All nodes are pending. Inspect them with `graphit_get_canvas` or `graphit_get_node`. Pending work cannot run, and pending node content and graph structure stay locked during review.
+The returned `canvas` contains newly assigned IDs. All nodes are pending. Inspect them with `graphit_get_canvas` or `graphit_get_node`.
 
-Call `graphit_review_canvas` with `projectId`, `canvasId` and `decision` set to `accept` or `reject`. Supply a saved `nodeId` to review that node, or omit it to decide all remaining pending nodes. A canvas decision preserves earlier decisions. To reconsider a rejection, accept that node individually. Review returns the updated `canvas` without starting a run.
+To revise a pending node, call `graphit_edit_node` or [`graphit_set_node_inputs`](#inspect-and-change-node-inputs) with `projectId`, `canvasId` and the saved `nodeId`. Supply `title`, `instruction` or both. The node stays pending. While any node is pending, Graphit locks the canvas title and graph structure and blocks Run, Resume and Retry for the entire canvas.
+
+Call `graphit_review_canvas` with `projectId`, `canvasId` and `decision` set to `accept` or `reject`. Supply a saved `nodeId` to review that node, or omit it to decide all remaining pending nodes. Both decisions keep the edited text. A canvas decision preserves earlier decisions. To reconsider a rejection, accept that node individually. Review returns the updated `canvas` without starting a run. Each scheduled node needs nonblank instructions to run.
 
 ## Results, notes and follow-ups
 

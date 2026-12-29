@@ -152,7 +152,9 @@ export function editNodeInputs(doc: CanvasDoc, nodeId: string, patch: NodeInputP
   documents: CanvasDoc[]): Graph {
   if (doc.projectId !== project.id) throw new Error('Unknown canvas.')
   const before = task(doc.graph, nodeId)
-  if (before.pending) throw new Error('Review this pending node before editing it.')
+  if (before.pending && (patch.context !== undefined || patch.needs !== undefined)) {
+    throw new Error('Review this pending node before editing its context or needs.')
+  }
   const text = patch.title !== undefined || patch.instruction !== undefined ||
     patch.mentions?.title !== undefined || patch.mentions?.instruction !== undefined
   const context = patch.context && !Object.keys(patch.context).length ? undefined : patch.context

@@ -84,11 +84,16 @@ export function reviewedGraph(graph: Graph, decision: unknown, nodeId?: unknown)
   return { ...graph, nodes }
 }
 
-// The canvas model and the content of already reviewed nodes remain editable.
-function reviewStructure({ modelSettings, ...graph }: Graph) {
-  const nodes = graph.nodes.map(node => {
-    if (node.pending) return node
-    const { title, instruction, mentions, context, needs, modelSettings, inheritedModelSettings, ...fixed } = node
+// Pending nodes allow text edits and the mention ranges of each edited field.
+function reviewStructure({ modelSettings, ...graph }: Graph, other: Graph) {
+  const nodes = graph.nodes.map(({ title, instruction, mentions, ...node }, index) => {
+    if (node.pending) {
+      const locked = { ...mentions }
+      if (title !== other.nodes[index]?.title) delete locked.title
+      if (instruction !== other.nodes[index]?.instruction) delete locked.instruction
+      return { ...node, mentions: locked }
+    }
+    const { context, needs, modelSettings, inheritedModelSettings, ...fixed } = node
     return fixed
   })
   return { ...graph, nodes }
@@ -96,7 +101,7 @@ function reviewStructure({ modelSettings, ...graph }: Graph) {
 
 export function checkProposalEdit(before: Graph, after: Graph) {
   if (hasPending(before) || hasPending(after)) {
-    if (!isDeepStrictEqual(reviewStructure(before), reviewStructure(after))) {
+    if (!isDeepStrictEqual(reviewStructure(before, after), reviewStructure(after, before))) {
       throw new Error('Review pending nodes before changing the canvas structure.')
     }
   }

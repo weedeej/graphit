@@ -774,6 +774,8 @@ export function createExternalMcpServer(
 
   tool('graphit_set_node_inputs', 'write',
     'Update saved inputs using choices from graphit_get_node_inputs. References link snapshots by canvas id and optional nodeId. ' +
+    'On pending nodes, edit title, instruction or both and include mention ranges only for fields whose text changes. ' +
+    'Graphit rejects the entire edit if it includes context or needs on a pending node. ' +
     'Mention ranges cover @text in UTF-16 with an exclusive end. Detached whole-canvas mentions retain live access. ' +
     'Needs use direct parent IDs. Arrays replace, [] clears and null resets context.',
     { ...nodeIds, ...nodeFields, mentions, context, needs },
@@ -811,7 +813,8 @@ export function createExternalMcpServer(
     { ...canvasIds, ...coordinates, ...nodeFields, port: z.strictObject({ id, outgoing: z.boolean() }, { error: invalidArguments }).optional() },
     ({ projectId, canvasId, ...args }, scope) => edit(projectId, canvasId, scope, { kind: 'add', ...args }))
 
-  tool('graphit_edit_node', 'write', 'Set title, instruction or both on a node. An empty string clears the field.',
+  tool('graphit_edit_node', 'write',
+    'Set title, instruction or both, including on pending nodes. An empty string clears the field. Edits preserve review status.',
     { ...nodeIds, ...nodeFields },
     ({ projectId, canvasId, ...args }, scope) => edit(projectId, canvasId, scope, { kind: 'edit', ...args }))
 

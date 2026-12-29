@@ -236,6 +236,49 @@ const proposal = {
   edges: [{ source: 'draft', target: 'check' }, { source: 'draft', target: 'format' }],
 }
 
+for (const command of ['graphit_edit_node', 'graphit_set_node_inputs']) {
+  test(command + ' revises pending text in place and preserves review decisions through undo and redo', async t => {
+    const { desktop, call, denied } = await fixture(t)
+    const { canvas: { canvasId, graph } } = await call('graphit_propose_canvas', proposal)
+    const [draft, check, format] = graph.nodes
+    const target = { canvasId, nodeId: check.id }
+    await denied(command, { ...target, title: 'Bypass review', pending: false })
+    await denied(command, { ...target, nodeId: 'check', instruction: 'Use a proposal-local ID.' })
+    const first = { title: 'Check links', instruction: 'Verify the links in the draft.' }
+    const last = { title: 'Check sources', instruction: 'Verify the cited sources.' }
+    let expected = check
+    for (const patch of [{ title: first.title }, { instruction: first.instruction }, last]) {
+      const result = await call(command, { ...target, ...patch })
+      expected = { ...expected, ...patch }
+      const { canvas } = await call('graphit_get_canvas', { canvasId })
+      assert.equal(canvas.pending, true)
+      assert.deepEqual(canvas.graph, { ...graph, nodes: [draft, expected, format] })
+      if (command === 'graphit_edit_node') assert.deepEqual(result.canvas, canvas)
+      else assert.deepEqual(result, await call('graphit_get_node_inputs', target))
+    }
+    await desktop.reviewCanvas(canvasId, 'accept', draft.id)
+    const { canvas: mixed } = await call('graphit_review_canvas', { canvasId, nodeId: format.id, decision: 'reject' })
+    assert.deepEqual(mixed.graph.nodes[1], expected)
+    await denied('graphit_disconnect_nodes', { canvasId, source: draft.id, target: format.id })
+    const undo = async () => (await call('graphit_undo_graph', { canvasId })).canvas.graph
+    const redo = async () => (await call('graphit_redo_graph', { canvasId })).canvas.graph
+    const earlier = { ...mixed.graph, nodes: mixed.graph.nodes.with(1, { ...check, ...first }) }
+    assert.deepEqual(await undo(), earlier)
+    assert.deepEqual(await redo(), mixed.graph)
+    // Review with both an older and a newer revision in the edit history.
+    assert.deepEqual(await undo(), earlier)
+    const { canvas: accepted } = await call('graphit_review_canvas', { ...target, decision: 'accept' })
+    assert.equal(accepted.pending, false)
+    const approved = accepted.graph.nodes[1]
+    assert.deepEqual({ ...approved, pending: true }, earlier.nodes[1])
+    const revised = patch => ({ ...accepted.graph, nodes: accepted.graph.nodes.with(1, { ...approved, ...patch }) })
+    assert.deepEqual(await redo(), revised(last))
+    assert.deepEqual(await undo(), accepted.graph)
+    assert.deepEqual(await undo(), revised({ instruction: check.instruction }))
+    assert.deepEqual(await redo(), accepted.graph)
+  })
+}
+
 test('HTTP proposals remain pending until explicit node or canvas review and preserve individual decisions', async t => {
   const { host, desktop, call, denied } = await fixture(t)
   const { activeId } = desktop.snapshot()
@@ -252,7 +295,7 @@ test('HTTP proposals remain pending until explicit node or canvas review and pre
   assert.deepEqual((await call('graphit_get_canvas', { canvasId })).canvas, canvas)
   assert.deepEqual((await call('graphit_get_node', { canvasId, nodeId: check.id })).node, check)
   assert.deepEqual(desktop.snapshot(), before)
-  await denied('graphit_edit_node', { canvasId, nodeId: draft.id, instruction: 'Bypass review' })
+  await denied('graphit_set_node_inputs', { canvasId, nodeId: check.id, instruction: 'Remove needs.', needs: [] })
   await denied('graphit_add_node', { canvasId, x: 0, y: 0 })
   await denied('graphit_review_canvas', { canvasId, decision: 'accept', nodeId: 'draft' })
   await denied('graphit_review_canvas', { canvasId, decision: 'run' })
@@ -276,7 +319,15 @@ test('HTTP proposals remain pending until explicit node or canvas review and pre
   const { canvas: second } = await call('graphit_propose_canvas', proposal)
   const { canvas: declined } = await call('graphit_review_canvas', { canvasId: second.canvasId, decision: 'reject' })
   assert.ok(declined.graph.nodes.every(n => n.rejected && !n.pending))
-  const { canvas: outstanding } = await call('graphit_propose_canvas', proposal)
+  const { canvas: third } = await call('graphit_propose_canvas', proposal)
+  const target = { canvasId: third.canvasId, nodeId: third.graph.startId }
+  const title = '@Draft'
+  const mentions = { title: [{ id: canvasId, nodeId: draft.id, start: 0, end: title.length }] }
+  await call('graphit_set_node_inputs', { ...target, title, mentions })
+  await denied('graphit_set_node_inputs', { ...target, mentions: { title: [] } })
+  const instruction = 'Revise the draft.'
+  const { canvas: outstanding } = await call('graphit_edit_node', { ...target, instruction })
+  assert.deepEqual(outstanding.graph.nodes[0], { ...third.graph.nodes[0], title, mentions, instruction })
   host.restart()
   const restored = host.desktop.snapshot()
   assert.equal(restored.activeId, activeId)
@@ -335,6 +386,9 @@ test('HTTP graph and review commands reject malformed graphs, mismatched targets
     const selected = { ...scope, canvasId: canvas.id, nodeId: canvas.graph.startId }
     await denied('graphit_get_node', selected)
     await denied('graphit_edit_node', { ...selected, title: 'Changed' })
+    const proposed = { ...scope, canvasId: pending.id, nodeId: pending.graph.startId }
+    await denied('graphit_edit_node', { ...proposed, title: 'Changed' })
+    await denied('graphit_set_node_inputs', { ...proposed, instruction: 'Changed' })
     await denied('graphit_review_canvas', { ...scope, canvasId: pending.id, decision: 'accept' })
   }
   await denied('graphit_propose_canvas', { ...proposal, projectId: project.id })

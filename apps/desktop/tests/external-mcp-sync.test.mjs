@@ -73,6 +73,46 @@ async function fixture(t) {
   return { host, desktop, projectId, activeId, workers, connect, disconnect: () => client.close() }
 }
 
+test('HTTP launches only reviewed revisions and locks both text commands during execution', async t => {
+  const { desktop, workers, connect } = await fixture(t)
+  const call = await connect()
+  const { canvas: { canvasId, graph } } = await call('graphit_propose_canvas', {
+    title: 'Pages',
+    nodes: [
+      { id: 'draft', title: 'Draft', instruction: 'Write a page.' },
+      { id: 'publish', title: 'Publish', instruction: 'Publish the page.' },
+    ],
+    edges: [{ source: 'draft', target: 'publish' }],
+  })
+  const node = { canvasId, nodeId: graph.startId }
+  const title = 'Choose', instruction = 'Choose a page.'
+  await call('graphit_edit_node', { ...node, title })
+  await call('graphit_set_node_inputs', { ...node, instruction })
+  const { canvas: pending } = await call('graphit_review_canvas', { canvasId, nodeId: graph.nodes[1].id, decision: 'reject' })
+  assert.deepEqual(pending.graph.nodes[0], { ...graph.nodes[0], title, instruction })
+  const before = desktop.snapshot()
+  await call('graphit_start_run', { canvasId, requestId: 'start' }, /pending/i)
+  await call('graphit_resume_run', { canvasId, requestId: 'resume' }, /pending/i)
+  await call('graphit_retry_node', { ...node, requestId: 'retry' }, /pending/i)
+  assert.deepEqual(desktop.snapshot(), before)
+
+  const reviewed = await desktop.reviewCanvas(canvasId, 'accept')
+  const { runId, dispatchId } = await call('graphit_start_run', { canvasId, requestId: 'start' })
+  const prompt = () => desktop.snapshot().live.prompts.find(item => item.canvasId === canvasId)
+  try {
+    await t.waitFor(() => assert.equal(prompt()?.nodeId, node.nodeId), { timeout: 30_000 })
+    await call('graphit_edit_node', { ...node, title: 'Changed' }, /unavailable/i)
+    await call('graphit_set_node_inputs', { ...node, instruction: 'Changed.' }, /unavailable/i)
+    assert.deepEqual((await call('graphit_get_canvas', { canvasId })).canvas.graph, reviewed.graph)
+    const { id, attemptId } = prompt()
+    await desktop.answerPrompt(id, attemptId, { action: 'send', values: { page: 'Home' } })
+    assert.equal((await call('graphit_wait_run', { canvasId, runId, dispatchId })).status, 'completed')
+    assert.deepEqual(workers(), ['launch', instruction].sort())
+  } finally {
+    await desktop.stop(canvasId)
+  }
+})
+
 test('HTTP reconnect reads desktop changes across a live run and Quick Chat without repeating work or switching tabs', async t => {
   const { host, desktop, projectId, activeId, workers, connect, disconnect } = await fixture(t)
   const events = [], external = []

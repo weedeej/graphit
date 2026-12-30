@@ -76,6 +76,7 @@ export function validBuildDecisions(run: RunState, decisions: BuildDecision[]) {
       (d.build !== undefined && !validVerifiedBuild(d.build))) return false
     const ready = d.need.producerIds.every(id => tasks.get(id) === 'completed')
     switch (d.state) {
+      case 'declared': return d.need.kind !== 'source' && !d.build
       case 'restarting':
       case 'confirmed': return ready && d.need.kind === 'runtime' && !!d.build?.capabilities.includes(d.need.target)
       case 'satisfied': return d.need.kind === 'artifact' ? ready && !!d.build : !d.build
@@ -235,7 +236,7 @@ export function settleRun(run: RunState, stop: boolean, endedAt?: number): RunSt
   const complete = !run.pendingDecisions.length && scheduled.every(node => node.status === 'completed')
   const failed = scheduled.some(node => node.status === 'failed')
   const waiting = new Set(run.buildDecisions?.filter(d =>
-    d.need.kind === 'runtime' && d.state !== 'satisfied').map(d => d.childId))
+    d.need.kind === 'runtime' && d.state !== 'satisfied' && d.state !== 'declared').map(d => d.childId))
   const buildDecisions = stop ? [] : run.buildDecisions?.flatMap<BuildDecision>(decision => {
     const { childId, need, state } = decision
     // A launch in flight at shutdown is neither a live runtime nor permission
@@ -243,7 +244,7 @@ export function settleRun(run: RunState, stop: boolean, endedAt?: number): RunSt
     if (state === 'restarting') return [{
       childId, need, state: 'failed', reason: 'The runtime restart was interrupted. Resume to check again.',
     }]
-    return state === 'confirmed' || state === 'satisfied' || state === 'failed' ? [decision] : []
+    return state === 'declared' || state === 'confirmed' || state === 'satisfied' || state === 'failed' ? [decision] : []
   })
   return {
     ...run,

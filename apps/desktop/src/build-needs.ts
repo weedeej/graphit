@@ -21,7 +21,7 @@ export class BuildError extends Error {}
 
 type Request = { childId: string; need: ChildNeed }
 export type BuildDecision = Request & {
-  state: 'waiting' | 'build' | 'building' | 'anticipated' | 'confirmed' | 'restarting' | 'satisfied' | 'failed'
+  state: 'declared' | 'waiting' | 'build' | 'building' | 'anticipated' | 'confirmed' | 'restarting' | 'satisfied' | 'failed'
   reason: string
   build?: VerifiedBuild
 }
@@ -54,6 +54,12 @@ type Job = { result: Promise<void>; finished?: number }
 type Batch = { checks: AbortController; builds: Promise<void>[] }
 type Restart = { result: Promise<NodeRuntime>; runtime?: NodeRuntime }
 const loaded: Check = { state: 'satisfied', reason: 'The running app already has this capability. No restart needed.' }
+const sourceOnly: Check = { state: 'satisfied', reason: 'Only source is required. No build needed.' }
+const projectNeed: Check = { state: 'declared', reason: 'The consuming task must verify this project requirement.' }
+
+export function declaredNeed(childId: string, need: ChildNeed): BuildDecision {
+  return { childId, need, ...(need.kind === 'source' ? sourceOnly : projectNeed) }
+}
 
 function failure(error: unknown, reason: string): Check {
   return { state: 'failed', reason: error instanceof BuildError && text(error.message) ? error.message : reason }
@@ -82,9 +88,9 @@ export class BuildNeeds {
 
   private async inspect(need: ChildNeed, expected?: BuildTarget,
     { replacement = false, signal = this.signal } = {}): Promise<Check> {
-    if (need.kind === 'source') return { state: 'satisfied', reason: 'Only source is required. No build needed.' }
+    if (need.kind === 'source') return sourceOnly
     const { backend } = this
-    if (!backend) return { state: 'failed', reason: 'No build provider is available for this workspace.' }
+    if (!backend) return projectNeed
     const pending = !this.producersReady(need)
     try {
       if (need.kind === 'runtime' && !replacement) {
@@ -298,6 +304,9 @@ export class BuildNeeds {
     if (this.signal.aborted) return false
     const requests = this.requests.filter(request => request.childId === childId)
     if (!requests.length) return true
+    // A project declaration is context for the task. Only an explicit backend
+    // can verify it before dispatch or supply a replacement runtime.
+    if (!this.backend) return requests.every(request => this.producersReady(request.need))
     this.selected.delete(childId)
     try {
       const checks = await this.verify(requests)
@@ -325,8 +334,9 @@ export class BuildNeeds {
   // Undefined selects the built-in runner. False leaves the checkpoint untouched.
   admit(childId: string): NodeRuntime | undefined | false {
     const requests = this.requests.filter(request => request.childId === childId)
-    if (this.signal.aborted || requests.some(request => !this.producersReady(request.need) ||
-      this.decisions.get(request)?.state !== 'satisfied')) return false
+    if (this.signal.aborted || requests.some(request => !this.producersReady(request.need))) return false
+    if (!this.backend) return
+    if (requests.some(request => this.decisions.get(request)?.state !== 'satisfied')) return false
     const runtime = this.selected.get(childId)
     try {
       for (const { need } of requests) {

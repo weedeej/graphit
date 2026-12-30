@@ -1,4 +1,4 @@
-// Run node tests/build-dispatch.test.mjs with GRAPHIT_TEST_DIST pointing to the interim build.
+// Run node tests/build-dispatch.test.mjs after building the desktop.
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -27,7 +27,7 @@ function appServer() {
   })
 }
 
-test('the desktop publishes child decisions and blocks an unavailable artifact before provider dispatch', async t => {
+test('the desktop passes project needs to the child without launching builds or claiming verification', async t => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'graphit-build-dispatch-')))
   const profile = join(root, 'profile')
   const folder = join(root, 'Guide')
@@ -46,7 +46,7 @@ test('the desktop publishes child decisions and blocks an unavailable artifact b
   }))
   const source = { kind: 'source', producerIds: ['draft'], reason: 'Read the draft.' }
   const runtime = {
-    kind: 'runtime', target: 'graphit_canvas_progress', producerIds: ['draft'], reason: 'Check live progress.',
+    kind: 'runtime', target: 'Private HTTPS preview', producerIds: ['draft'], reason: 'Check live progress.',
   }
   const archive = {
     kind: 'artifact', target: 'guide.zip', producerIds: ['source', 'runtime'], reason: 'Inspect the archive.',
@@ -79,24 +79,27 @@ test('the desktop publishes child decisions and blocks an unavailable artifact b
   await page.waitForFunction(() => window.updates.some(update => update.status !== 'running'))
   const updates = await page.evaluate(() => window.updates)
   const { run, usageAttempts } = JSON.parse(readFileSync(path, 'utf8'))
-  assert.equal(run.status, 'interrupted')
+  assert.equal(run.status, 'completed')
   assert.ok(updates.every(update => update.canvasId === id && update.dispatchId === run.dispatchId))
   assert.ok(updates.some(update => update.status === 'running' &&
-    update.buildDecisions.some(d => d.childId === 'archive' && d.state === 'waiting')))
-  assert.ok(!updates.some(update => update.buildDecisions.some(d => ['anticipated', 'confirmed'].includes(d.state))))
+    update.buildDecisions.some(d => d.childId === 'archive' && d.state === 'declared')))
+  assert.ok(updates.every(update => update.buildDecisions.every(d =>
+    d.state === (d.need.kind === 'source' ? 'satisfied' : 'declared'))))
   assert.equal(updates.at(-1).status, run.status)
   assert.deepEqual(updates.at(-1).buildDecisions, run.buildDecisions)
   assert.ok(run.buildDecisions.every(d => d.reason.trim() && !d.build))
   assert.deepEqual(Object.fromEntries(run.buildDecisions.map(d => [d.childId, [d.need, d.state]])), {
-    source: [source, 'satisfied'], runtime: [runtime, 'satisfied'], archive: [archive, 'failed'],
+    source: [source, 'satisfied'], runtime: [runtime, 'declared'], archive: [archive, 'declared'],
   })
-  const admitted = ['draft', 'runtime', 'source']
+  const admitted = ['archive', 'draft', 'runtime', 'source']
   const turns = readFileSync(join(folder, 'turns'), 'utf8').trim().split('\n')
+  assert.equal(turns[0], 'draft')
+  assert.equal(turns.at(-1), 'archive')
   assert.deepEqual(turns.sort(), admitted)
   assert.deepEqual(usageAttempts.map(attempt => attempt.nodeId).sort(), admitted)
 
   if (process.env.GRAPHIT_TEST_SCREENSHOTS) {
-    await page.getByRole('button', { name: 'Resume', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Run', exact: true }).waitFor()
     await page.getByRole('article').filter({ hasText: 'Check archive' }).click()
     await page.getByRole('group', { name: 'Needs', exact: true }).getByText(archive.target).waitFor()
     for (const colorScheme of ['light', 'dark']) {

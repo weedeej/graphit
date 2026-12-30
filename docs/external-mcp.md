@@ -236,7 +236,8 @@ The run view includes the following information.
 
 - `progress.completed` and `progress.total` count nodes on the run path. `nodes` includes each node's status, parents, attempts, usage and available output and handoff steps. `activeSteps` identifies running nodes and available step details. A retry can finish while downstream work remains. Check `mode.retry` for the selected node.
 - `failed` lists failed nodes and available output. `blocked` includes reasons and `blockedBy` IDs. `requests` identifies live input, approval and elicitation requests by ID, node and attempt. Use [the live turn](#guide-a-live-turn-or-answer-a-question) to inspect a node's pending requests.
-- `buildDecisions` gives the child, declared need, state and reason. `activity` and `editedPaths` cover this dispatch. Reported edits come from completed tool activity.
+- `buildDecisions` gives the child, need, state and reason. A `declared` artifact or runtime need is a requirement for the child to verify. The declaration alone provides no evidence of availability and triggers no automatic build or restart. Source-only needs use `satisfied` because they require no build. All children still wait for their parents to complete.
+- `activity` and `editedPaths` cover this dispatch. Reported edits come from completed tool activity.
 - `attempts` and `usage` include retained attempts from the same run across retries and resumes. Missing token counts or `estimatedUsd` mean the value is unavailable.
 
 The waits return `events` in revision order. Their `kind` can be `run-started`, `progress`, `activity`, `usage`, `build-decisions`, `prompt`, `run-stopping` or `run-ended`. Repeated updates to an activity entry or usage attempt share a single latest event. Read its current content in the returned view using `entryId` or `attemptId`.

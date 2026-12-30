@@ -19,6 +19,7 @@ $target = Join-Path $temporary $name
 $executable = Join-Path $target 'Graphit.exe'
 $uninstaller = Join-Path $target 'Uninstall Graphit.exe'
 $sample = Join-Path $target 'resources\app\dist\main.cjs'
+$legacyWorker = Join-Path $target 'resources\app\dist\node-runtime.cjs'
 $unrelated = Join-Path $target 'resources\app\dist\keep.txt'
 
 function Invoke-GraphitSetup {
@@ -44,18 +45,22 @@ New-Item -Path $target -ItemType Directory | Out-Null
 try {
     Invoke-GraphitSetup
     Assert-GraphitPayload
+    if (Test-Path -LiteralPath $legacyWorker) { throw 'Setup shipped the retired worker.' }
+    Set-Content -LiteralPath $legacyWorker -Value 'old worker'
     Set-Content -LiteralPath $unrelated -Value 'keep'
     Set-Content -LiteralPath $sample -Value 'old'
     $lock = [IO.File]::Open($executable, 'Open', 'Read', 'Read')
     try {
         Invoke-GraphitSetup -ExpectFailure
         if ((Get-Content -LiteralPath $sample) -ne 'old') { throw 'Setup touched a busy app.' }
+        if ((Get-Content -LiteralPath $legacyWorker) -ne 'old worker') { throw 'Setup touched a busy worker.' }
     } finally {
         $lock.Dispose()
     }
 
     Invoke-GraphitSetup
     Assert-GraphitPayload
+    if (Test-Path -LiteralPath $legacyWorker) { throw 'Upgrade left the retired worker in place.' }
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -WindowStyle Hidden -PassThru -Wait
     $leftovers = @(Get-ChildItem -LiteralPath $target -Recurse -Force -File)
     if ($process.ExitCode -ne 0 -or $leftovers.Count -ne 1 -or

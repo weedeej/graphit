@@ -8,6 +8,7 @@ OutFile "Graphit-Setup-${VERSION}.exe"
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Graphit"
 !define UNINSTALLER "Uninstall Graphit.exe"
 !define OWNER ".graphit-install.ini"
+!define LEGACY_WORKER "resources\app\dist\node-runtime.cjs"
 InstallDir "${HOME}"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Graphit"
@@ -151,6 +152,11 @@ Section "Graphit"
   !insertmacro LockApp commit discard
   !insertmacro Backup "Graphit.exe"
   !insertmacro ReleaseLock
+  ; Retire the old bundled worker only on a managed upgrade. A failed
+  ; replacement restores it alongside the rest of the previous version.
+  ${If} $Upgrade == 1
+    !insertmacro Backup "${LEGACY_WORKER}"
+  ${EndIf}
   !insertmacro ManagedFiles Backup
   !insertmacro CreateDirectories
   !insertmacro ManagedFiles Replace
@@ -182,6 +188,7 @@ Section "Graphit"
   restore:
     !insertmacro ReleaseLock
     !insertmacro ManagedFiles Restore
+    !insertmacro Restore "${LEGACY_WORKER}"
     !insertmacro Restore "Graphit.exe"
   discard:
     RMDir /r "$Stage"

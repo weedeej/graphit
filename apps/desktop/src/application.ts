@@ -3,12 +3,12 @@ import { isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { applyChatProgress, chatInstruction, type DesktopSession, type LiveChat } from './background'
 import { BrowserPreviews } from './browser-preview'
+import { declaredNeed } from './build-needs'
 import { chatInput, chatPrompt, stepReferences, validRanges, type Draft } from './canvas-mentions'
 import { codexStatus, createChat, listModels, type Live } from './codex'
 import { adoptExperiments, compareExperiments, listExperimentGroups } from './comparison'
 import { steerActivity, steeringText } from './codex-activity'
 import type { CodexAnswer, CodexResponder } from './codex-request'
-import { desktopBuilds } from './desktop-builds'
 import { completedEdits, nodeResultEdits, resultBranch } from './experiment'
 import { ExternalTargetError, parseExternalTarget, resolveExternalTarget, targetUnavailable } from './external-targets'
 import { gitAccess, type GitAccess } from './git-access'
@@ -32,7 +32,7 @@ import { editNodeInputs, pinChoices as chatPins, readNodeInputs, type NodeInputP
 import { pinChoices, pinResult } from './pin-sources'
 import { checkResume, RunReadinessError } from './plan'
 import { pinsFor } from './project-pins'
-import { graphitCheckout, projectRules, type GraphitSource } from './project-rules'
+import { projectRules, type GraphitSource } from './project-rules'
 import { decisionKind, PromptRegistry, sameTarget } from './prompt-registry'
 import { boundProvider, ProviderStore } from './providers'
 import { checkChatSelections } from './quick-chat'
@@ -189,6 +189,26 @@ function eventStream({ defer = false } = {}) {
   return { subscribe, publish, clear: () => subscriptions.clear() }
 }
 
+// Older desktop runs could stop before a task started because an automatic
+// build or worker switch failed. Retire those blockers for every client while
+// preserving the dispatch, checkpoints and any actual task failures.
+function restoreProjectNeeds({ run }: CanvasDoc) {
+  if (!run?.buildDecisions || (run.status !== 'interrupted' && run.status !== 'failed')) return
+  const blocked = new Set<string>()
+  run.buildDecisions = run.buildDecisions.map(decision => {
+    if (decision.state !== 'failed' && decision.state !== 'confirmed') return decision
+    blocked.add(decision.childId)
+    return declaredNeed(decision.childId, decision.need)
+  })
+  if (!blocked.size) return
+  const completed = new Set(run.nodes.filter(node => node.status === 'completed').map(node => node.nodeId))
+  for (const node of run.nodes) {
+    if (node.status === 'waiting' && blocked.has(node.nodeId) && node.parents.every(id => completed.has(id))) {
+      node.status = 'ready'
+    }
+  }
+}
+
 function runMode(mode: unknown): RunMode {
   if (mode === 'run' || mode === 'resume') return mode
   if (mode && typeof mode === 'object' && 'retry' in mode && typeof mode.retry === 'string') {
@@ -315,6 +335,7 @@ export function createApplication({
     if (!store) {
       store = new LibraryStore(userData, canvasModelAvailable,
         canvas => send('canvas-edited', canvas, 'checkpoints'))
+      store.data.canvases.forEach(restoreProjectNeeds)
       completionTimer = setInterval(completeInactiveCanvases, minute)
       completionTimer.unref()
     }
@@ -596,7 +617,6 @@ export function createApplication({
       await runGraph(runGraphSnapshot, folder, emit, controller.signal, respond, {
         mode, plan, onUsage, onActivity, mentionContext, resolveProvider: providers.resolve,
         modelPreferences: { agentNode: agentNodeSettings ?? undefined },
-        buildBackend: desktopBuilds(folder, graphitCheckout(folder, sourceRoot), userData),
         onBuildDecisions(decisions) {
           if (!active()) return
           const first = !store.canvas(canvasId).run?.buildDecisions

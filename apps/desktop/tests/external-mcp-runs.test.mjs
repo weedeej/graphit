@@ -1,6 +1,6 @@
 // node --test tests/external-mcp-runs.test.mjs
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Client, InMemoryTransport, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -275,6 +275,39 @@ test('duplicate launches on a closed canvas replay across restarts and stale sto
   assert.equal(canvas().run.id, fresh.runId)
   await host.desktop.stop(target.canvasId)
   await settled('stopped')
+})
+
+test('a saved automatic build failure retires without unblocking work behind a real failed parent', async t => {
+  const { host, target, client, connect, credentials, check, canvas } = await fixture(t, { Connection: 'close' })
+  const need = { kind: 'runtime', target: 'Private preview', producerIds: ['check'], reason: 'Review before release.' }
+  const plan = structuredClone(graph)
+  plan.nodes[2].needs = [need]
+  const run = host.desktop.run(plan, target.canvasId, 'run', { graph })
+  await check('failed')
+  await run
+  await client.close()
+  host.shutdown()
+  const path = join(host.userData, 'canvases', target.canvasId, 'canvas.json')
+  const old = JSON.parse(readFileSync(path, 'utf8'))
+  old.run.buildDecisions = [{ childId: 'publish', need, state: 'failed', reason: 'Could not start worker.' }]
+  writeFileSync(path, JSON.stringify(old))
+  host.restart()
+  const { call } = await connect(credentials)
+  const view = await call(get, target)
+  assert.equal(view.status, 'failed')
+  assert.deepEqual(view.failed.map(n => n.nodeId), ['check'])
+  assert.deepEqual(view.blocked, [{ nodeId: 'publish', reason: 'dependency', blockedBy: ['check'] }])
+  assert.equal(view.nodes.find(n => n.nodeId === 'publish').status, 'waiting')
+  assert.deepEqual(view.buildDecisions, canvas().run.buildDecisions)
+  assert.equal(view.buildDecisions[0].state, 'declared')
+  assert.deepEqual(canvas().progress, old.progress)
+  const started = await call(resume, { ...target, requestId: 'continue' })
+  assert.equal(started.runId, old.run.id)
+  await check('completed')
+  const completed = await call(wait, dispatch(started))
+  assert.equal(completed.status, 'completed')
+  assert.deepEqual(completed.blocked, [])
+  assert.deepEqual(completed.nodes[0].attemptIds, old.run.nodes[0].attemptIds)
 })
 
 test('failed work blocks children, Retry runs one node, then Resume matches a completed desktop run', async t => {

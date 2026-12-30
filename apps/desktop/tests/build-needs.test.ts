@@ -256,11 +256,25 @@ test('a replacement with changed inputs, wrong packaging or missing capability c
   }
 })
 
-test('unsupported declarations and failed builds stay blocked and publish only user-facing diagnostics', async () => {
-  for (const error of [undefined, new BuildError('Unknown target.'), new Error('secret command output')]) {
+test('project declarations wait for every producer without claiming an artifact or runtime is verified', async () => {
+  const { manager, done, latest } = setup([source, artifact, runtime])
+  await manager.start()
+  done.add('docs')
+  assert.equal(await manager.ready('overview'), false)
+  assert.equal(manager.admit('overview'), false)
+  done.add('structure')
+  assert.equal(await manager.ready('overview'), true)
+  assert.equal(manager.admit('overview'), undefined)
+  assert.deepEqual(latest().map(d => [d.need, d.state, d.build]), [
+    [source, 'satisfied', undefined], [artifact, 'declared', undefined], [runtime, 'declared', undefined],
+  ])
+})
+
+test('unsupported declarations and failed builds stay blocked with an explicit backend and publish only user-facing diagnostics', async () => {
+  for (const error of [new BuildError('Unknown target.'), new Error('secret command output')]) {
     const { backend } = workspace()
     backend.build = async () => { throw error }
-    const { manager, done, latest } = setup([artifact], error ? backend : undefined)
+    const { manager, done, latest } = setup([artifact], backend)
     await manager.start()
     done.add('docs')
     assert.equal(await manager.ready('overview'), false)

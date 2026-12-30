@@ -61,22 +61,24 @@ function setup(t: TestContext, graph: Graph) {
   return { run, turns, events, usage, decisions, controller, spawn }
 }
 
-test('a missing backend keeps the child and its dependents waiting while source-only work runs', async t => {
+test('Resume runs project checks and their dependents without rebuilding the app or repeating the producer', async t => {
   const { run, turns, events, usage, decisions, spawn } = setup(t, {
     title: 'Review',
-    nodes: [task('edit'), task('review', source), task('preview', artifact), task('report')],
+    nodes: [task('edit'), task('review', source), task('preview', artifact, runtime), task('report')],
     edges: [
       { source: 'edit', target: 'review' }, { source: 'edit', target: 'preview' },
       { source: 'preview', target: 'report' },
     ],
   })
   await run(undefined, saved)
-  assert.deepEqual(turns, ['review'])
-  assert.equal(spawn.mock.callCount(), 1)
-  assert.deepEqual(new Set(usage.map(item => item.nodeId)), new Set(['review']))
-  assert.ok(events.every(item => item.nodeId === 'review'))
-  assert.equal(events.at(-1)?.status, 'completed')
-  assert.equal(decisions.at(-1)?.find(item => item.childId === 'preview')?.state, 'failed')
+  const pending = ['review', 'preview', 'report']
+  assert.deepEqual(new Set(turns), new Set(pending))
+  assert.equal(spawn.mock.callCount(), pending.length)
+  assert.deepEqual(new Set(usage.map(item => item.nodeId)), new Set(pending))
+  assert.deepEqual(new Set(events.filter(event => event.status === 'completed').map(item => item.nodeId)), new Set(pending))
+  assert.deepEqual(decisions.at(-1)?.filter(item => item.childId === 'preview').map(item => [item.need, item.state]), [
+    [artifact, 'declared'], [runtime, 'declared'],
+  ])
 })
 
 test('siblings wait for every producer and share a verified build before either starts', async t => {

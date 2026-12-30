@@ -237,6 +237,54 @@ async function checkBuildContext(turn: Turn, expected: Omit<AgentBuildDecision, 
   assert.deepEqual(JSON.parse(refreshed.contentItems[0].text), { buildDecisions: turn.buildDecisions })
 }
 
+test('declared project checks follow their producer and consumer through a handoff without granting authority', async t => {
+  const canvas = structuredClone(review)
+  const common = { producerIds: ['edit'], reason: 'Verify this release candidate.' }
+  const needs: ChildNeed[] = [
+    { ...common, kind: 'artifact', target: 'Rehearsal Compose definition and volume mappings' },
+    { ...common, kind: 'runtime', target: 'Private HTTPS rehearsal' },
+  ]
+  canvas.nodes[0].needs = needs
+  canvas.nodes.unshift({ id: 'edit', title: 'Edit', instruction: 'Prepare the inputs.', x: 0, y: 0 })
+  canvas.edges.unshift({ source: 'edit', target: 'check' })
+  const { turns, run } = harness(t, canvas)
+  const finished = run()
+  await drain()
+  async function checkRequirements(turn: Turn) {
+    assert.deepEqual(turn.buildDecisions?.map(({ reason, ...decision }) => decision),
+      needs.map(need => ({ childId: 'check', need, state: 'declared' })))
+    const guidance = turn.input.slice(1).join('\n')
+    assert.match(guidance, /unverified project requirements/i)
+    assert.match(guidance, /verify the requirement/i)
+    assert.match(guidance, /grant no permissions/i)
+    assert.doesNotMatch(guidance, /scheduler alone|restart|relaunch/i)
+    const refreshed = await turn.refreshBuilds()
+    assert.deepEqual(JSON.parse(refreshed.contentItems[0].text), { buildDecisions: turn.buildDecisions })
+  }
+  const producer = turns.get('edit')!
+  await checkRequirements(producer)
+  assert.ok(!turns.has('check'))
+  producer.finish()
+  await drain()
+  const consumer = turns.get('check')!
+  await checkRequirements(consumer)
+  assert.ok((await consumer.handoff(handoff)).success)
+  consumer.finish()
+  for (const focus of handoff.steps) {
+    await drain()
+    const step = turns.get('check')!
+    assert.equal(step.step?.focus, focus)
+    await checkRequirements(step)
+    step.finish()
+  }
+  await drain()
+  const report = turns.get('report')!
+  assert.equal(report.buildDecisions, undefined)
+  assert.ok(!report.tools.includes('graphit_build_decisions'))
+  report.finish()
+  await finished
+})
+
 test('build decisions at a join scope producer steps and show verified requirements when the child resumes', async t => {
   const canvas = structuredClone(graph)
   const preview: ChildNeed = {

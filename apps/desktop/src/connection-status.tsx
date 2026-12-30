@@ -36,7 +36,7 @@ export function connectionStatuses(graph: Graph, numbers: Map<string, number>, d
   const statuses = new Map<Edge, WireStatus>()
   const restarts = new Map<string, Edge>()
   for (const { childId, need, state, reason, build } of decisions ?? []) {
-    if (need.kind === 'source' || state === 'satisfied' || state === 'waiting') continue
+    if (need.kind === 'source' || state === 'declared' || state === 'satisfied' || state === 'waiting') continue
     const kind = state === 'failed' ? (need.kind === 'runtime' ? 'runtimeFailure' : 'failure')
       : state === 'build' || state === 'building' ? 'build' : 'restart'
     // Pick a real producer link once, even when several capabilities share the replacement at a join.

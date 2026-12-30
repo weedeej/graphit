@@ -2,6 +2,7 @@ import { isAbsolute, sep } from 'node:path'
 import { McpServer, ProtocolError, ProtocolErrorCode, type ListToolsResult } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { version } from '../package.json'
+import { needsDescription } from './child-needs'
 import {
   evidenceSelection, exactResult, externalResult, passage, pinFields, resultIds, resultNotes, selectionGuidance, steeringSelection,
 } from './external-results'
@@ -30,7 +31,7 @@ const needFields = { producerIds: z.array(nonblank).nonempty(), reason: nonblank
 const needs = z.array(z.union([
   z.strictObject({ kind: z.literal('source'), ...needFields }, { error: invalidArguments }),
   z.strictObject({ kind: z.enum(['artifact', 'runtime']), target: nonblank, ...needFields }, { error: invalidArguments }),
-])).optional()
+])).optional().describe(needsDescription)
 const proposedNode = z.strictObject({
   id: nonblank, title: nonblank, instruction: nonblank, needs,
 }, { error: invalidArguments })
@@ -507,7 +508,8 @@ export function createExternalMcpServer(
   }
 
   tool('graphit_get_run', 'read',
-    'Read run and node progress, timing, active steps, outstanding requests, blocked and failed work, activity including subagents, edits, builds and usage. ' +
+    'Read run and node progress, timing, active steps, outstanding requests, blocked and failed work, activity including subagents, edits, project needs and usage. ' +
+    'A declared build decision describes an unverified project requirement. ' +
     'Omit both runId and dispatchId for the latest dispatch or supply both to require an exact match.',
     { ...canvasIds, runId: nonblank.optional(), dispatchId: nonblank.optional() },
     (target, scope) => observe(target, scope, () => application.getRun(target)))

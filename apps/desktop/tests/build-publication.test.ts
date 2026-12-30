@@ -98,6 +98,21 @@ test('interrupted checks, Stop and late callbacks never carry a decision into a 
   assert.deepEqual(buildDecisionsFor(canvas, 'files'), [])
 })
 
+test('project declarations survive interruption without making a running agent wait for a runtime', t => {
+  const { store, id, publish, open } = setup(t)
+  const needs: BuildDecision[] = [
+    { childId: 'docs', need: runtime, state: 'declared', reason: 'Check the preview.' },
+    { childId: 'structure', need: artifact, state: 'declared', reason: 'Inspect the guide.' },
+  ]
+  publish(needs)
+  store.checkpoint(id, { nodeId: 'files', status: 'completed', output: 'Ready.' })
+  store.checkpoint(id, { nodeId: 'docs', status: 'running' })
+  const restored = open().canvas(id)
+  assert.equal(restored.run?.status, 'interrupted')
+  assert.equal(restored.run?.nodes.find(n => n.nodeId === 'docs')?.status, 'stopped')
+  assert.deepEqual(buildDecisionsFor(restored, 'files'), needs)
+})
+
 test('a saved decision cannot claim an undeclared need or readiness without matching evidence', t => {
   const { store, id, canvas, path, profile, publish } = setup(t)
   assert.throws(() => publish([confirmed]), /Invalid build decision/)
@@ -106,6 +121,7 @@ test('a saved decision cannot claim an undeclared need or readiness without matc
     { ...confirmed, childId: 'overview' },
     { ...confirmed, need: { ...runtime, target: 'another capability' } },
     { ...confirmed, reason: '' },
+    { ...confirmed, state: 'declared' },
     { ...confirmed, build: { ...build, capabilities: ['unrelated'] } },
     { ...satisfied, build: undefined },
   ]) {

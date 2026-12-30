@@ -1,11 +1,12 @@
-import { cp, mkdir, mkdtemp, open, readFile, readdir, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { cp, mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 // Under ELECTRON_RUN_AS_NODE the bare ESM import resolves to the built-in API.
 import electron from 'electron/index.js'
 import { NtExecutable, NtExecutableResource, Resource } from 'resedit'
 import { windowsIcons } from './windows-icons.mjs'
 
 if (process.platform !== 'win32') throw new Error('Build Graphit.exe on Windows.')
+if (process.argv.length !== 2) throw new Error('Usage: npm run package')
 const repository = resolve(import.meta.dirname, '../../..')
 const release = join(repository, 'release')
 const { name, productName, version, main } = JSON.parse(await readFile('package.json', 'utf8'))
@@ -26,19 +27,6 @@ async function releaseDirectory() {
   return output
 }
 
-export async function packageIntermediate(staging, dist) {
-  if (productName !== 'Graphit' || main !== 'dist/main.cjs') {
-    throw new Error('Intermediate packages require Graphit.exe with the dist/main.cjs entry point.')
-  }
-  if (!isAbsolute(staging) || !isAbsolute(dist) ||
-      /^(?:apps[\\/]desktop[\\/])?(dist|release)([\\/]|$)/i.test(relative(repository, staging))) {
-    throw new Error('Expected separate absolute staging and desktop paths.')
-  }
-  const output = join(staging, 'Graphit')
-  await mkdir(output)
-  await packageGraphit(output, dist)
-}
-
 async function packageGraphit(output, dist) {
   const app = join(output, 'resources', 'app')
   await mkdir(app, { recursive: true })
@@ -49,6 +37,8 @@ async function packageGraphit(output, dist) {
     filter: (path) => path !== electron && path !== debugLog && basename(path) !== 'default_app.asar',
   })
   await cp(dist, join(app, 'dist'), { recursive: true })
+  // A reused release folder can contain a worker from an earlier package.
+  await rm(join(app, 'dist', 'node-runtime.cjs'), { force: true })
   await writeFile(join(app, 'package.json'), JSON.stringify({ name, productName, publisher, version, main }))
 
   const exe = NtExecutable.from(await readFile(electron), { ignoreCert: true })
@@ -89,7 +79,4 @@ async function packageGraphit(output, dist) {
   console.log('Built ' + resolve(output, executable))
 }
 
-if (process.argv[1] && !relative(process.argv[1], import.meta.filename)) {
-  if (process.argv.length !== 2) throw new Error('Use build.mjs --intermediate for on-demand packaging.')
-  await packageGraphit(await releaseDirectory(), 'dist')
-}
+await packageGraphit(await releaseDirectory(), 'dist')

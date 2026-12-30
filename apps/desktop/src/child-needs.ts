@@ -5,6 +5,9 @@ export type ChildNeed =
   | { kind: 'source'; producerIds: string[]; reason: string }
   | { kind: 'artifact' | 'runtime'; target: string; producerIds: string[]; reason: string }
 
+export const needsDescription = 'Use source for edits alone. For artifact or runtime, name the project output or capability in target. ' +
+  'These declarations tell the consuming task what to verify. They do not trigger a build or grant permissions.'
+
 function text(value: unknown): value is string {
   return typeof value === 'string' && !!value.trim() && !value.includes('\0')
 }

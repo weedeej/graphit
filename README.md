@@ -111,11 +111,13 @@ Quick Chat uses the same handoff process in a temporary chat. After a handoff, y
 
 Codex subagents inherit the model settings of the node or Quick Chat that launched them. The **Agent-Created Nodes** default applies only to canvas tasks.
 
-### Build on demand
+### Project needs
 
-In **Needs**, choose **Source** when a child only needs its parents’ edits. For **Built artifact**, the Graphit monorepo root, `apps/desktop` and the sibling planning workspace `graphit-workspace` support the exact names `main.cjs`, `preload.cjs`, `renderer.js`, `Graphit` (desktop bundle) and `Graphit.exe` (Windows package). Only `Graphit.exe` requests packaging. Graphit waits for the listed producers and shares verified outputs under `intermediate-builds` in its profile. It rechecks inputs and outputs before dispatch. These builds leave `apps/desktop/dist`, `release` and the release version unchanged.
+In **Needs**, select the directly connected parents that supply a requirement and explain why the child needs it. Choose **Source** for edits, **Built artifact** for an output such as a deployment bundle, or **Loaded capability** for something that must be available at runtime, such as a private HTTPS preview.
 
-For **Loaded capability**, use the exact name from [the node runtime registry](apps/desktop/src/runtime-capabilities.json), such as `graphit_canvas_progress`. Add new node features to the registry alongside their implementation. If the active runtime lacks a required feature, Graphit waits for the producers, restarts only the dependent node’s worker from a verified build and checks the feature before continuing the same run. The desktop and work already in progress keep running. If startup or verification fails, Graphit keeps the prior runtime and saved checkpoints. Fix the issue and click **Resume** to try again.
+Graphit shares each requirement with the producers and the child. The child waits for its parents to complete, then checks the required artifact or capability in the project. A declaration alone grants no permissions and triggers no automatic build or restart.
+
+If an earlier version interrupted a run because it could not find a build recipe, use **Resume** to continue from valid saved results.
 
 ## Stop, retry and resume
 

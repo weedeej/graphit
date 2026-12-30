@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { agentBuildDecisions } from './agent-build-decisions'
+import { needsDescription } from './child-needs'
 import type { GraphEdit } from './graph-edits'
 import { graphToolFields } from './graph-tool-inputs'
 import { runOrder, startNodeId } from './plan'
@@ -16,7 +17,7 @@ const progressTools = [
     name: 'graphit_canvas_progress',
     description: 'For a whole canvas explicitly referenced in this task, message or new user steering, ' +
       'refresh progress, node statuses, outputs, live activity and build decisions. Filter by nodeId. ' +
-      'Pending or rejected work is unauthorized. Decisions are informational. Only the scheduler handles build handoffs.',
+      'Pending or rejected work is unauthorized. Decisions are informational. Declared needs are unverified.',
     inputSchema: {
       type: 'object', additionalProperties: false, required: ['canvasId'], properties: referenceIds,
     },
@@ -88,8 +89,7 @@ const needFields = {
 
 const needs = {
   type: 'array',
-  description: 'Optional inputs from directly connected parents. Use their local IDs in producerIds and explain why. ' +
-    'Use source for edits alone. Use artifact or runtime only when a specific supported build output or loaded capability is required, with its exact target.',
+  description: 'Optional inputs from directly connected parents. Use their local IDs in producerIds and explain why. ' + needsDescription,
   items: {
     anyOf: [
       {

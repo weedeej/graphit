@@ -36,7 +36,7 @@ async function payload(folder) {
       /^(chrome_(100|200)_percent\.pak|resources\.pak|icudtl\.dat|snapshot_blob\.bin|v8_context_snapshot\.bin)$/.test(path) ||
       /^(d3dcompiler_47|dxcompiler|dxil|ffmpeg|libEGL|libGLESv2|vk_swiftshader|vulkan-1)\.dll$/.test(path) ||
       /^locales\\[\w-]+\.pak$/.test(path) ||
-      /^resources\\app\\(package\.json|dist\\(icon\.(png|svg)|index\.html|inter-[\w-]+\.woff2|(main|node-runtime|preload)\.cjs|renderer\.(css|js)))$/.test(path)
+      /^resources\\app\\(package\.json|dist\\(icon\.(png|svg)|index\.html|inter-[\w-]+\.woff2|(main|preload)\.cjs|renderer\.(css|js)))$/.test(path)
     )) {
       files.push(path)
     } else {

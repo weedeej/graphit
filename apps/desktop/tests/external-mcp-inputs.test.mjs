@@ -1,6 +1,6 @@
 // node --test tests/external-mcp-inputs.test.mjs
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
@@ -31,7 +31,7 @@ async function fixture(t) {
     requestInit: { headers: { Authorization: 'Bearer ' + token } },
   }))
   const { tools } = await client.listTools()
-  for (const name of [read, write]) {
+  for (const name of [read, write, 'graphit_start_run', 'graphit_wait_run']) {
     const tool = tools.find(tool => tool.name === name)
     assert.ok(tool, name + ' must be discoverable with project access')
     assert.equal(tool.inputSchema.additionalProperties, false)
@@ -266,7 +266,7 @@ test('graph history locks during a run and undoing a reported addition preserves
   assert.deepEqual(canvas().progress, [])
 })
 
-test('both clients still require an unavailable artifact after detaching the producer output and reopening', async t => {
+test('both clients pass the artifact need independently of detached producer output after reopening', async t => {
   const { host, folder, target, set, canvas } = await fixture(t)
   simulateCodex(t, folder)
   const context = { excludedParents: ['structure'] }
@@ -278,11 +278,51 @@ test('both clients still require an unavailable artifact after detaching the pro
   assert.deepEqual(child.needs, [artifact])
   for (const caller of [host.desktop, host.external]) {
     const result = await caller.run(graph, target.canvasId, 'run')
-    assert.equal(result.status, 'interrupted')
+    assert.equal(result.status, 'completed')
     assert.deepEqual(result.buildDecisions.map(({ childId, need, state }) => [childId, need, state]),
-      [[target.nodeId, artifact, 'failed']])
-    assert.deepEqual(canvas().progress.map(item => item.nodeId).sort(), ['docs', 'files', 'structure'])
+      [[target.nodeId, artifact, 'declared']])
+    const { progress } = canvas()
+    assert.deepEqual(progress.map(item => item.nodeId).sort(), ['docs', 'files', 'overview', 'structure'])
+    const prompt = JSON.parse(JSON.parse(progress.find(item => item.nodeId === target.nodeId).output).input[0])
+    assert.deepEqual(prompt.buildDecisions, result.buildDecisions)
+    assert.deepEqual(prompt.upstream.map(({ id }) => id), ['docs'])
   }
+})
+
+test('HTTP and desktop launches treat desktop build names as project needs even in the source checkout', async t => {
+  const { host, desktop, folder, target, set, call, canvas } = await fixture(t)
+  simulateCodex(t, folder)
+  // A disposable source checkout with a build script that would record any launch.
+  const root = join(folder, 'apps', 'desktop')
+  const marker = join(root, 'invoked')
+  for (const dir of ['src', 'scripts', 'assets']) mkdirSync(join(root, dir), { recursive: true })
+  for (const path of ['../../package.json', '../../package-lock.json', 'package.json', 'tsconfig.json',
+    'src/main.ts', 'src/renderer.tsx', 'src/preload.ts', 'src/index.html', 'assets/icon.svg']) {
+    writeFileSync(join(root, path), '{}')
+  }
+  writeFileSync(join(root, 'src/runtime-capabilities.json'), JSON.stringify(['Project preview']))
+  for (const script of ['build', 'package']) {
+    writeFileSync(join(root, 'scripts', script + '.mjs'),
+      "import { writeFileSync } from 'node:fs'; writeFileSync(" + JSON.stringify(marker) + ", 'called')")
+  }
+  const { projectId, canvasId, nodeId } = target
+  const needs = [
+    { ...artifact, target: 'Graphit.exe' },
+    { ...runtime, target: 'Project preview' },
+  ]
+  await set({ needs })
+  const { runId, dispatchId } = await call('graphit_start_run', { projectId, canvasId, requestId: 'check-needs' })
+  const result = await call('graphit_wait_run', { projectId, canvasId, runId, dispatchId })
+  assert.equal(result.status, 'completed')
+  assert.deepEqual(result.blocked, [])
+  assert.deepEqual(result.buildDecisions.map(d => [d.childId, d.need, d.state]),
+    needs.map(need => [nodeId, need, 'declared']))
+  assert.deepEqual(result.buildDecisions, canvas().run.buildDecisions)
+  const local = await desktop.run(canvas().graph, canvasId, 'run')
+  assert.equal(local.status, 'completed')
+  assert.deepEqual(local.buildDecisions, result.buildDecisions)
+  assert.equal(existsSync(marker), false)
+  assert.equal(existsSync(join(host.userData, 'intermediate-builds')), false)
 })
 
 test('desktop and external runs deliver identical worker inputs for desktop and HTTP selections', async t => {
@@ -342,7 +382,7 @@ test('desktop and external runs deliver identical worker inputs for desktop and 
   ])
   assert.deepEqual(received.graphPosition.parents, ['docs', 'structure'])
   assert.deepEqual(received.resultEvidence, evidence)
-  assert.deepEqual(received.buildDecisions.map(item => [item.need, item.state]), [[source, 'satisfied'], [runtime, 'satisfied']])
+  assert.deepEqual(received.buildDecisions.map(item => [item.need, item.state]), [[source, 'satisfied'], [runtime, 'declared']])
   assert.deepEqual(received.references.map(ref => ref.id), [memo.id, notes.id, canvasId])
   assert.equal(received.references[0].node.output, output)
   assert.equal(received.references[1].nodes[0].instruction, 'Reference material.')

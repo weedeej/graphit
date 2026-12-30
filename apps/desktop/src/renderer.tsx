@@ -62,7 +62,8 @@ function handoffProgress({ run, busy }: Document, results: ReadonlyMap<string, P
   const failure = run.buildDecisions.find(d => d.state === 'failed')
   if (failure) return { nodeId: failure.childId, status: 'failed', output: failure.reason }
   if (busy && run.status === 'running') {
-    const checking = run.buildDecisions.find(d => d.state !== 'satisfied' && d.need.producerIds.every(completed))
+    const checking = run.buildDecisions.find(d =>
+      d.state !== 'declared' && d.state !== 'satisfied' && d.need.producerIds.every(completed))
     if (checking) return { nodeId: checking.childId, status: 'running' }
   }
 }

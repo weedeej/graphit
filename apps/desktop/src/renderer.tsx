@@ -111,10 +111,21 @@ function Editor({ doc, project, workspace, choose, viewports, tour }: EditorProp
   const selected = graph.nodes.find(node => node.id === selection)
   const order = useMemo(() => runOrder(graph), [graph])
   const results = useMemo(() => new Map(progress.map(p => [p.nodeId, p])), [progress])
+  const previousLogs = useRef<ReturnType<typeof cardActivity>>(null)
   const { liveActivity, subagents } = useMemo(() => {
     const history = { activity, activityScope, progress, usageAttempts, run: doc.run }
-    return { liveActivity: cardActivity(history), subagents: cardSubagents(history) }
+    const liveActivity = cardActivity(history)
+    // Regrouping the canvas history creates fresh arrays. Preserve unchanged
+    // logs so streaming on one card doesn't re-render or measure its siblings.
+    for (const [id, entries] of liveActivity) {
+      const prior = previousLogs.current?.get(id)
+      if (prior && prior.length === entries.length && entries.every((item, i) => item === prior[i])) {
+        liveActivity.set(id, prior)
+      }
+    }
+    return { liveActivity, subagents: cardSubagents(history) }
   }, [activity, activityScope, progress, usageAttempts, doc.run])
+  useLayoutEffect(() => { previousLogs.current = liveActivity }, [liveActivity])
   // Resolve the target against each live snapshot. A missing worker must never
   // turn into a sibling with the same name, or fall back to the parent's list.
   const [target, setSubagentSelection] = useState<SubagentSelection>(null)

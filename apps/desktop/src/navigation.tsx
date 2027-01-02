@@ -395,7 +395,7 @@ function QuickChat({ chat, visible, minimize, onBranched, close: dismiss, worksp
               {activity.map(item => (
                 <div key={item.id} className="activity-item" {...(item === runningTool && waitingStatus)}>
                   <ActivityEntry item={item} active={status === 'waiting' && running} live={status === 'waiting'}
-                    followUp={{ projectId: project.id, source }} />
+                    followUp={item.status === 'failed' ? { projectId: project.id, source } : undefined} />
                 </div>
               ))}
               {reply && (status === 'waiting' ? <div className="output agent"><AgentReply text={reply} /></div> : (

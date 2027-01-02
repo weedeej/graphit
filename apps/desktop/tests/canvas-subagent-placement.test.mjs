@@ -156,6 +156,80 @@ test('both card logs follow bursts through row placement and completion until th
   await t.waitFor(() => visible(build, 'Check links'))
 })
 
+test('streaming replacements on ten cards keep a paused reader and follow the other workers', async t => {
+  const nodes = Array.from({ length: 10 }, (_, i) => ({
+    id: 'task' + i, title: 'Task ' + i, instruction: 'Review the changes.', x: 0, y: i * 256,
+  }))
+  const workers = nodes.flatMap(({ id }) => Array.from({ length: 10 }, (_, i) =>
+    lifecycle(id, id + '-attempt', String(i), 'Reader ' + i, 'running', true)))
+  const notes = workers.map(({ nodeId, attemptId, id, subagent }) => ({
+    nodeId, attemptId, id: id + ':comment', kind: 'commentary', subagent: { ...subagent, lifecycle: false },
+    text: 'Subagent ' + subagent.name + ' · Checking changes.',
+  }))
+  const { page, log, button } = await openCanvas(t, {
+    graph: { title: 'Review', nodes, edges: [] },
+    run: { mode: 'run', status: 'running', dispatchId: 'run' },
+    progress: nodes.map(({ id }) => ({ nodeId: id, status: 'running' })),
+    activity: [...workers, ...notes],
+  })
+  const reader = log('Task 4')
+  const following = log('Task 5')
+  const paused = await reader.evaluate(el => { el.scrollTop /= 2; return el.scrollTop })
+  assert.ok(paused > 0)
+  const more = button('Show all Task 5 subagents')
+  await more.click()
+  const list = page.getByRole('list', { name: 'Subagents' })
+  await list.getByRole('button', { name: 'Reader 9, In progress' }).click()
+  const inspector = page.getByRole('log', { name: 'Reader 9 activity' })
+  await inspector.getByText('Checking changes.').waitFor()
+  await page.evaluate(entries => entries.forEach(window.activity), notes.map(item => ({
+    ...item, text: item.text + ' Finished reviewing the changes in ' + item.nodeId + '.',
+  })))
+  await inspector.getByText(/Finished reviewing the changes in task5/).waitFor()
+  await following.getByText(/Reader 9 .*Finished reviewing the changes in task5/).waitFor()
+  await reader.getByText(/Reader 9 .*Finished reviewing the changes in task4/).waitFor()
+  assert.equal(await reader.evaluate(el => el.scrollTop), paused)
+  assert.ok(await following.evaluate(el => el.scrollTop + el.clientHeight === el.scrollHeight))
+  assert.equal(await following.getByText(/Finished reviewing/).count(), 10)
+  assert.equal(await inspector.getByText(/Finished reviewing/).count(), 1)
+})
+
+test('a streaming worker can grow, shrink and regrow its card without moving its neighbor', async t => {
+  const nodes = [
+    { id: 'review', title: 'Review', instruction: 'Check the draft.', x: 0, y: 0 },
+    { id: 'publish', title: 'Publish', instruction: 'Publish the result.', x: 0, y: 256 },
+  ]
+  const worker = lifecycle('review', 'draft', 'reader', 'Reader', 'running', true)
+  const { page, button, log } = await openCanvas(t, {
+    graph: { title: 'Release', nodes, edges: [] },
+    run: { mode: 'run', status: 'running', dispatchId: 'run' },
+    progress: [{ nodeId: 'review', status: 'running' }], activity: [worker],
+  })
+  await page.getByTitle('Actual size').click()
+  const row = page.getByRole('group', { name: 'Review subagents' })
+  const review = button('Review')
+  await t.waitFor(() => checkPosition(review, row, false))
+  const short = await review.boundingBox()
+  const neighbor = await button('Publish').boundingBox()
+  const replace = text => page.evaluate(item => window.activity(item), {
+    nodeId: worker.nodeId, attemptId: worker.attemptId, id: worker.id + ':comment', kind: 'commentary',
+    subagent: { ...worker.subagent, lifecycle: false }, text,
+  })
+  for (const topic of ['Layout', 'Typography']) {
+    await replace('Subagent Reader · ' + (topic + ' checks are in progress. ').repeat(20))
+    await t.waitFor(() => checkPosition(review, row, true))
+    const tall = await review.boundingBox()
+    assert.ok(tall.height > short.height)
+    await replace('Subagent Reader · ' + topic + ' checks passed.')
+    await log('Review').getByText(new RegExp(topic + ' checks passed')).waitFor()
+    await t.waitFor(async () => assert.ok((await review.boundingBox()).height < tall.height))
+    await replace('')
+    await t.waitFor(() => checkPosition(review, row, false))
+    assert.deepEqual(await review.boundingBox(), short)
+    assert.deepEqual(await button('Publish').boundingBox(), neighbor)
+  }
+})
+
 for (const pan of [false, true]) {
   const expected = pan ? 'preserves a deliberate pan' : 'clears the toolbar at Actual size'
   test('a growing subagent row ' + expected, async t => {

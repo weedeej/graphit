@@ -103,6 +103,14 @@ function Task({ data, isConnectable }: NodeProps<TaskNode>) {
   useLayoutEffect(() => {
     const element = card.current!
     if (!placement && !element.hasAttribute('data-subagents')) return
+    // The normal log needs at least as much room as the compact one. If the
+    // log alone still exceeds the entire capped card, removing its compact
+    // styles would reflow every entry just to measure the same height again.
+    if (placement && placement === element.dataset.subagents && state === 'running' && !questions &&
+        maxHeight && element.style.height === maxHeight + 'px') {
+      const feed = element.querySelector<HTMLElement>('.task-activity')
+      if (feed && feed.scrollHeight > maxHeight) return
+    }
     // A temporarily larger viewport clamps scrollTop even if the observer
     // never sees that size. Keep the reader and any focused answer in place.
     const scrollers = Array.from(element.querySelectorAll<HTMLElement>('.task-activity, .task-questions'),

@@ -125,7 +125,8 @@ export function ActivityPanel({ doc, title: canvasTitle, results, waiting, selec
           <div className="activity-item" key={JSON.stringify([item.nodeId, item.id])}>
             {(item.nodeId !== activity[index - 1]?.nodeId || source !== rows[index - 1]?.source) && link(item.nodeId, source)}
             <ActivityEntry item={item} live={live} active={live && !waiting(item.nodeId)}
-              followUp={{ projectId: doc.projectId, source: canvasTitle + ' · ' + nodeName(item.nodeId) }} />
+              followUp={item.status === 'failed'
+                ? { projectId: doc.projectId, source: canvasTitle + ' · ' + nodeName(item.nodeId) } : undefined} />
           </div>
         ))}
         {progress.filter(event => !logged.has(event)).map(event => link(event.nodeId, event))}
@@ -274,7 +275,7 @@ export function Inspector({ doc, node, event, activity, locked, source, changeCo
   const running = doc.busy && event?.status === 'running'
   const entries = activityRows(doc, activity, () => event).map(({ item, live }) => (
     <ActivityEntry key={item.id} item={item} live={live} active={live && !questions}
-      followUp={{ projectId: doc.projectId, source: origin }} />
+      followUp={item.status === 'failed' ? { projectId: doc.projectId, source: origin } : undefined} />
   ))
   if (live) {
     const status = questions ? waitingLabel : 'Running'

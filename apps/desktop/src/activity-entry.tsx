@@ -1,5 +1,5 @@
 import { ArrowRight } from 'lucide-react'
-import { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, type HTMLAttributes, type Ref } from 'react'
+import { memo, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, type HTMLAttributes, type Ref } from 'react'
 import { ActivityDuration, ObserveDuration } from './activity-duration'
 import { AgentReply } from './agent-reply'
 import { FailedCheckAction } from './result-actions'
@@ -77,7 +77,9 @@ function editedPathCount(paths: Activity['editedPaths']) {
   )).size
 }
 
-export function ActivityEntry({ item, active, live = active, followUp }: ActivityEntryProps) {
+// Streaming replaces one record at a time. Leave the other rows mounted and
+// let their live clocks update independently through ActivityDuration.
+export const ActivityEntry = memo(function ActivityEntry({ item, active, live = active, followUp }: ActivityEntryProps) {
   if (item.kind === 'commentary') return <div className="output commentary"><AgentReply text={item.text} /></div>
   if (item.kind === 'prompt-reply') return <div className="output steer user"><strong>You answered</strong></div>
   if (item.kind === 'steer') return (
@@ -106,4 +108,4 @@ export function ActivityEntry({ item, active, live = active, followUp }: Activit
       {item.status === 'failed' && followUp && <FailedCheckAction {...followUp} text={item.text} draftKey={item} />}
     </>
   )
-}
+})

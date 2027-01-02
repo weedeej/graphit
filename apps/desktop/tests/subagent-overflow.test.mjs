@@ -190,6 +190,47 @@ async function clickCenter(target) {
   await target.page().mouse.click(x + width / 2, y + height / 2)
 }
 
+test('both sibling rows stay clickable at Actual size and after Fit graph', async t => {
+  const siblings = ['Review', 'Publish']
+  const nodes = [
+    { id: 'Start', title: 'Start', instruction: 'Collect the draft.', x: 0, y: 128 },
+    ...siblings.map((id, i) => ({ id, title: id, instruction: 'Check the draft.', x: 414, y: 256 * i })),
+  ]
+  const workers = siblings.flatMap(id => Array.from({ length: 10 }, (_, i) =>
+    lifecycle(id, id + '-attempt', String(i), id + ' worker ' + i, 'completed')))
+  const { page, button } = await openCanvas(t, {
+    graph: { title: 'Release', nodes, edges: siblings.map(target => ({ source: 'Start', target })) },
+    run: { mode: 'run', status: 'completed', dispatchId: 'run' },
+    progress: nodes.map(({ id }) => ({ nodeId: id, status: 'completed', output: 'Draft checked.\nChanges saved.' })),
+    activity: workers,
+  })
+  const list = page.getByRole('list', { name: 'Subagents' })
+  async function checkRows(actual) {
+    for (const id of siblings) {
+      const row = page.getByRole('group', { name: id + ' subagents' })
+      const more = row.getByRole('button', { name: /Show all/ })
+      const robot = row.getByRole('button', { name: id + ' worker 0, Completed' })
+      await t.waitFor(async () => {
+        const card = await button(id).boundingBox()
+        const strip = await row.boundingBox()
+        if (actual && id === 'Review') assert.ok(strip.y >= card.y && strip.y + strip.height <= card.y + card.height)
+        else assert.equal(Math.round(strip.y), Math.round(card.y + card.height))
+      })
+      await clickCenter(robot)
+      await page.getByRole('complementary', { name: id + ' worker 0' }).waitFor()
+      await clickCenter(more)
+      await list.getByRole('button', { name: id + ' worker 9, Completed' }).waitFor()
+      await page.keyboard.press('Escape')
+      await list.waitFor({ state: 'hidden' })
+    }
+  }
+  await page.getByTitle('Actual size').click()
+  await checkRows(true)
+  await page.setViewportSize({ width: 1440, height: 580 })
+  await button('Fit graph').click()
+  await checkRows(false)
+})
+
 test('overflow and the promoted robot remain clickable at Actual size after resizing to the minimum window', async t => {
   const workers = Array.from({ length: 11 }, (_, i) => agent(String(i), 'Reader ' + i, 'running'))
   const { page, row, more, list } = await review(t, workers, { publishY: -176 })
